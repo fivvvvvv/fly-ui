@@ -1,4 +1,3 @@
-import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   ImportLocalSkillInputSchema,
@@ -7,7 +6,7 @@ import {
   SwitchSkillInputSchema,
 } from '@shared/ipc/schemas'
 import type { DesignSkillSummary } from '@shared/types/domain'
-import { type MainIpcDependencies, makePhaseStub, parseOrThrow } from './shared'
+import { type ResolvedIpcDependencies, makePhaseStub, parseOrThrow } from './shared'
 
 const BUNDLED_SKILLS: DesignSkillSummary[] = [
   {
@@ -80,8 +79,8 @@ const MOCK_MARKET_SKILLS: DesignSkillSummary[] = [
   },
 ]
 
-export function registerSkillHandlers(deps: MainIpcDependencies): void {
-  const { ipcMain, database } = deps
+export function registerSkillHandlers(deps: ResolvedIpcDependencies): void {
+  const { ipcMain, workspaceStore } = deps
 
   ipcMain.handle(IPC_CHANNELS.SKILL_LIST_INSTALLED, () => {
     return BUNDLED_SKILLS
@@ -89,9 +88,7 @@ export function registerSkillHandlers(deps: MainIpcDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, (_e, raw) => {
     const input = parseOrThrow(SwitchSkillInputSchema, raw)
-    const updated = database.updateProjectSkill(input.projectId, input.skillSlug)
-    if (!updated) throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${input.projectId} not found`)
-    return updated
+    return workspaceStore.updateActiveSkill(input.projectId, input.skillSlug, input.inheritTokens)
   })
 
   ipcMain.handle(IPC_CHANNELS.SKILL_SEARCH_HUB, (_e, raw) => {

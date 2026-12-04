@@ -6,6 +6,7 @@ export const IPC_CHANNELS = {
   PROJECT_LIST_RECENT: 'project:listRecent',
   PROJECT_GET_META: 'project:getMeta',
   PROJECT_UPDATE_TOKENS: 'project:updateTokens',
+  PROJECT_PICK_DIRECTORY: 'project:pickDirectory',
 
   // skill:*
   SKILL_LIST_INSTALLED: 'skill:listInstalled',

@@ -7,10 +7,10 @@ import {
   StartBriefInputSchema,
 } from '@shared/ipc/schemas'
 import type { AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
-import { type AgentRunController, type MainIpcDependencies, parseOrThrow } from './shared'
+import { type AgentRunController, type ResolvedIpcDependencies, parseOrThrow } from './shared'
 
-export function registerAgentHandlers(deps: MainIpcDependencies): AgentRunController {
-  const { ipcMain, database } = deps
+export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunController {
+  const { ipcMain, workspaceStore } = deps
   const activeRuns = new Map<string, NodeJS.Timeout[]>()
 
   const emit = (ev: AgentStreamEvent) => deps.emitAgentEvent?.(ev)
@@ -109,7 +109,12 @@ export function registerAgentHandlers(deps: MainIpcDependencies): AgentRunContro
 
   ipcMain.handle(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, (_e, raw) => {
     const input = parseOrThrow(ConfirmBriefInputSchema, raw)
-    database.updateProjectTokens(input.projectId, { accent: input.accent })
+    workspaceStore.updateTokens(input.projectId, { accent: input.accent })
+    workspaceStore.appendSessionMessage(input.projectId, {
+      role: 'system',
+      text: `已确认 Design Brief（${input.variantCount} 个 Variant）`,
+      textEn: `Confirmed Design Brief (${input.variantCount} Variant(s))`,
+    })
     const runId = `run-${randomUUID().slice(0, 8)}`
     scheduleMockAgentRun(
       runId,
@@ -121,6 +126,10 @@ export function registerAgentHandlers(deps: MainIpcDependencies): AgentRunContro
 
   ipcMain.handle(IPC_CHANNELS.AGENT_SEND_PROMPT, (_e, raw) => {
     const input = parseOrThrow(SendPromptInputSchema, raw)
+    workspaceStore.appendSessionMessage(input.projectId, {
+      role: 'user',
+      text: input.prompt,
+    })
     const runId = `run-${randomUUID().slice(0, 8)}`
     const snippet = input.prompt.slice(0, 72)
     scheduleMockAgentRun(runId, snippet, snippet)

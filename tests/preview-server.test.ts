@@ -84,4 +84,26 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
     expect(html).not.toContain('HIJACKED_NEXT_ELEMENT')
     expect(html).toContain('0.8 ms')
   })
+
+  it('isolates served artboards to the active project when activateProject switches projects', async () => {
+    server.activateProject('proj-a', [
+      { artboardId: 'ab-v1', html: '<html><body><h1>Proj A</h1></body></html>' },
+    ])
+    const resA1 = await fetch(`${baseUrl}/artboard/proj-a/ab-v1/`)
+    expect(resA1.status).toBe(200)
+    expect(await resA1.text()).toContain('Proj A')
+
+    const resDemo = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
+    expect(resDemo.status).toBe(404)
+
+    server.activateProject('proj-b', [
+      { artboardId: 'ab-v1', html: '<html><body><h1>Proj B</h1></body></html>' },
+    ])
+    const resB = await fetch(`${baseUrl}/artboard/proj-b/ab-v1/`)
+    expect(resB.status).toBe(200)
+    expect(await resB.text()).toContain('Proj B')
+
+    const resA2 = await fetch(`${baseUrl}/artboard/proj-a/ab-v1/`)
+    expect(resA2.status).toBe(404)
+  })
 })

@@ -15,6 +15,7 @@ import type {
   MountRepoInputSchema,
   OpenProjectInputSchema,
   PatchElementInputSchema,
+  PickDirectoryInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
   SearchSkillHubInputSchema,
@@ -68,6 +69,9 @@ export interface FlyApi {
     listRecent(): Promise<ProjectMeta[]>
     getMeta(input: z.infer<typeof OpenProjectInputSchema>): Promise<ProjectMeta>
     updateTokens(input: z.infer<typeof UpdateTokensInputSchema>): Promise<ProjectMeta>
+    pickDirectory(
+      input?: z.infer<typeof PickDirectoryInputSchema>,
+    ): Promise<{ canceled: boolean; path: string | null }>
   }
   skill: {
     listInstalled(): Promise<DesignSkillSummary[]>

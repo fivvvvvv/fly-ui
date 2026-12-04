@@ -1,76 +1,75 @@
-import { randomUUID } from 'node:crypto'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   CreateProjectInputSchema,
   MountRepoInputSchema,
   OpenProjectInputSchema,
+  PickDirectoryInputSchema,
   UpdateTokensInputSchema,
 } from '@shared/ipc/schemas'
-import { type MainIpcDependencies, parseOrThrow, seedProjectArtboards } from './shared'
+import {
+  type ResolvedIpcDependencies,
+  parseOrThrow,
+  syncPreviewForProject,
+} from './shared'
 
-export function registerProjectHandlers(deps: MainIpcDependencies): void {
-  const { ipcMain, database, previewServer } = deps
+export function registerProjectHandlers(deps: ResolvedIpcDependencies): void {
+  const { ipcMain, workspaceStore, previewServer } = deps
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_LIST_RECENT, () => {
-    return database.listProjects()
+    return workspaceStore.listRecentProjects()
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_GET_META, (_e, raw) => {
     const input = parseOrThrow(OpenProjectInputSchema, raw)
-    const proj = database.getProject(input.projectId)
+    const proj = workspaceStore.getProjectMeta(input.projectId)
     if (!proj) throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${input.projectId} not found`)
     return proj
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_OPEN, (_e, raw) => {
     const input = parseOrThrow(OpenProjectInputSchema, raw)
-    const proj = database.getProject(input.projectId)
-    if (!proj) throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${input.projectId} not found`)
-    for (const item of database.listArtboards(proj.id)) {
-      previewServer.registerArtboard({
-        projectId: proj.id,
-        artboardId: item.artboard.id,
-        html: item.html,
-      })
-    }
+    const proj = workspaceStore.openProject(input.projectId)
+    syncPreviewForProject(workspaceStore, previewServer, proj.id)
     return proj
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_CREATE, (_e, raw) => {
     const input = parseOrThrow(CreateProjectInputSchema, raw)
-    const id = `proj-${randomUUID().slice(0, 8)}`
-    const proj = database.createProject({
-      id,
+    const proj = workspaceStore.createProject({
       name: input.name,
       mode: input.mode,
-      rootPath: input.rootPath ?? `fly-ui://projects/${id}`,
+      rootPath: input.rootPath,
       activeSkillSlug: input.activeSkillSlug,
     })
-    seedProjectArtboards(database, previewServer, id)
+    syncPreviewForProject(workspaceStore, previewServer, proj.id)
     return proj
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_MOUNT_REPO, (_e, raw) => {
     const input = parseOrThrow(MountRepoInputSchema, raw)
-    const id = `repo-${randomUUID().slice(0, 8)}`
     const folderName =
-      input.name ?? (input.repoPath.split('/').filter(Boolean).pop() || 'Mounted Repo')
-    const proj = database.createProject({
-      id,
+      input.name ?? (input.repoPath.split(/[\\/]/).filter(Boolean).pop() || 'Mounted Repo')
+    const proj = workspaceStore.createProject({
       name: folderName,
       mode: 'repo',
       rootPath: input.repoPath,
       activeSkillSlug: 'superdesign',
     })
-    seedProjectArtboards(database, previewServer, id)
+    syncPreviewForProject(workspaceStore, previewServer, proj.id)
     return proj
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, (_e, raw) => {
     const input = parseOrThrow(UpdateTokensInputSchema, raw)
-    const updated = database.updateProjectTokens(input.projectId, input.tokens)
-    if (!updated) throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${input.projectId} not found`)
-    return updated
+    return workspaceStore.updateTokens(input.projectId, input.tokens)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PROJECT_PICK_DIRECTORY, async (_e, raw) => {
+    const input = parseOrThrow(PickDirectoryInputSchema, raw)
+    if (!deps.pickDirectory) {
+      return { canceled: true, path: null }
+    }
+    return deps.pickDirectory(input ?? undefined)
   })
 }
