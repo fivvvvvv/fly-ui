@@ -86,7 +86,7 @@ Fly-UI 的 **Workbench Chrome** 定位为 **“精密中性工作室 × 局部�
 
 ### 4.1 排印与几何刻度
 - **字体栈**：UI 采用 `'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif`；代码与数值采用 `'JetBrains Mono', 'SF Mono', ui-monospace, monospace`；所有尺寸/坐标/缩放比/Token/配额强制启用 `tabular-nums`。
-- **空间与圆角**：`4px` 基准栅格；融合顶栏 `40px`（macOS 左留 `76px` 红绿灯安全区）；圆角严格限定 `6px`（小控件）、`10px`（内卡）、`12px`（确认卡/浮层）、`14px`（棱镜输入坞与大型模态窗）。
+- **空间与圆角**：`4px` 基准栅格；融合顶栏 `40px`（macOS 左留 `76px` 红绿灯安全区，Windows 右留 `138px` 原生窗口控制区）；圆角严格限定 `6px`（小控件）、`10px`（内卡）、`12px`（确认卡/浮层）、`14px`（棱镜输入坞与大型模态窗）。
 - **动效铁律**：所有面板与抽屉过渡采用 `150ms–220ms` 阻尼曲线 `cubic-bezier(0.22, 1, 0.36, 1)`；画布缩放平移零延迟；全局尊重 `prefers-reduced-motion`；空闲静置 `0fps`。
 
 ### 4.2 `Design Mode` vs `Interact Mode` 与右侧三标签检查器

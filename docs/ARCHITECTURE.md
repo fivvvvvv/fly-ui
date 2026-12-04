@@ -346,10 +346,10 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 
 ### 7.2 本地持久化与敏感凭证加密
 - **应用全局数据目录**（macOS `~/Library/Application Support/Fly-UI/`，Windows `%APPDATA%/Fly-UI/`）：
-  - `app.db`（SQLite，推荐 `better-sqlite3`）：保存项目索引、Skill 注册表缓存、MCP 服务配置、模型路由策略（不含明文密钥）、运行审计日志；
+  - `app.db`（SQLite，采用 `better-sqlite3` WAL 模式）：保存项目索引、**`artboards` 表（复合主键 `(project_id, id)`，持久化画板坐标、Snapshot 与静态 HTML 文本补丁）**、偏好配置、Skill 注册表缓存、MCP 服务配置与模型路由策略（不含明文密钥）；
   - `runtimes/`：按需静默托管的便携 Python 运行环境与依赖缓存；
   - `skills/`：用户在线安装与更新后的第三方 Skill 包目录。
-- **敏感凭证零明文落盘**：所有大模型 API Key、自定义中转 Token、Figma MCP OAuth Access/Refresh Token 及第三方 MCP Auth Header，统一通过 Electron 原生 **`safeStorage.encryptString()`**（底层调用 macOS Keychain / Windows DPAPI）加密后存储，内存外绝不出现明文。
+- **敏感凭证零明文落盘**：所有大模型 API Key、自定义中转 Token、Figma MCP OAuth Access/Refresh Token 及第三方 MCP Auth Header，统一通过主进程 **`createSafeStorageCipher`** 适配层加密存储（优先调用 Electron 45+ 异步 `safeStorage.encryptStringAsync()` / `decryptStringAsync()` 零弃用警告，低版本运行时平滑回退至同步接口）；对需密钥的服务商前置拦截 `SECRET_REQUIRED`，当加密能力不可用时拒绝静默明文落盘。
 
 ### 7.3 Skill 分级安全沙箱与便携运行时自愈
 
@@ -402,7 +402,8 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
   - `useCanvasStore`：舞台缩放/平移矩阵、`Design Mode` / `Interact Mode` 状态、选中画板与元素 `data-fly-loc` 及计算样式、就地悬浮操作条状态；
   - `useAgentStore`：当前激活 **Design Skill**、流式消息、**Design Brief** 确认卡草案、长提示词附件芯片列表、工具执行与 CDP 自检步骤日志、L2 安全授权队列；
   - `useWorkbenchStore`：当前布局模式（`dock | split | focus`）、抽屉/检查器开关、Split 左栏宽度、`760px` 大写作浮层状态、**Studio Companion** 角色与情绪态；
-  - `useSettingsStore`：模型路由表、已装 Skill 列表、MCP 连接与配额状态、中英双语（`i18next`）、四套冷暖 **App Theme**（`obsidian | warm | crystal | alabaster`）与像素伴侣显隐开关。
+  - `useHistoryStore`：50 步 **Canvas Stage** 操作历史（元素样式/文案补丁、`Project Tokens` 与 **Artboard** 坐标移动的 `Undo/Redo`）；
+  - `useSettingsStore`：模型路由表、已装 Skill 列表、MCP 连接与配额状态、中英双语（`i18next`）、四套冷暖 **App Theme**（`obsidian | warm | crystal | alabaster`）、系统深浅色同步与像素伴侣显隐开关。
 
 ---
 
@@ -412,15 +413,19 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 
 ```text
 fly-ui/
-├── AGENTS.md                       # Agent 工作流与仓库约定入口
+├── AGENTS.md                       # 极薄导航指针（工作流、领域、架构与校验入口）
+├── CODING_STANDARDS.md             # /code-review 读取的判断性编码标准
 ├── GLOSSARY.md                     # 单上下文项目领域词汇表
+├── biome.json                      # 确定性代码检查配置
+├── .github/workflows/ci.yml        # macOS & Windows 双平台 CI 矩阵
+├── scripts/                        # 跨平台运行器与护栏脚本 (check-guardrails.mjs / run-vitest.mjs)
 ├── docs/
 │   ├── ARCHITECTURE.md             # 本文档（系统总体架构与实施路线图）
 │   ├── DESIGN_SYSTEM.md            # UI 设计系统规范（四套色盘、三布局、棱镜与伴侣标尺）
 │   ├── adr/                        # 架构决策记录（0001, 0002, ...）
-│   ├── agents/                     # Agent 技能与 Issue Tracker 操作约定
+│   ├── agents/                     # Agent 工作流、Issue Tracker 与分诊标签约定
 │   └── design-prototype/           # 已验收的 V2 五场景高保真可交互视觉原型
-├── resources/                      # 打包随应用分发的静态资源
+├── resources/                      # (Phase 2+) 打包随应用分发的静态 Skill 与预热运行时资产
 │   ├── skills/                     # 合规预置开源 Skill 初始包及 Preset 清单
 │   │   ├── ui-ux-pro-max/
 │   │   ├── frontend-design/
@@ -430,37 +435,40 @@ fly-ui/
 │   ├── shared/                     # Main & Renderer 共享契约（纯 TS，零 Node/DOM 依赖）
 │   │   ├── types/                  # Project, Artboard, Tokens, Skill, MCP, ModelRoute 类型
 │   │   ├── ipc/                    # 强类型 IPC 通道定义与校验 Schema (Zod)
-│   │   └── constants/              # 默认预设、视口规格、四套 App Theme 与错误码
+│   │   ├── constants/              # 默认预设、视口规格、四套 App Theme 与错误码
+│   │   └── utils/                  # 跨进程共用的纯计算工具（如 MCP 配额统计与 Hex 校验）
 │   ├── main/                       # Electron 主进程（核心引擎）
-│   │   ├── index.ts                # 应用生命周期、无边框融合窗口与安全策略初始化
-│   │   ├── ipc/                    # 按领域拆分的 IPC Handlers
-│   │   ├── agent/                  # 内置 Agent Runtime、Orchestrator、Tool Registry、ModelRouter
-│   │   ├── skill/                  # SKILL.md 解析、SkillHub/ClawHub/GitHub 客户端、Preset 适配器、TS BM25 兜底
-│   │   ├── sandbox/                # 分级权限拦截器、便携 Python 托管、受限子进程执行器
-│   │   ├── preview/                # 分层 Artifact 识别、静态服务、Vite/esbuild 管理、源码插桩插件
-│   │   ├── ast/                    # HTML/JSX/Tailwind AST 双向精准 Patch 引擎
-│   │   ├── cdp/                    # 离屏 WebContentsView 池、直连 CDP 截屏与视觉体检诊断
-│   │   ├── mcp/                    # MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP 生命周期
-│   │   ├── export/                 # PNG/SVG/Figma MCP/工程压缩包/仓内 Diff 回写与资产本地化管线
-│   │   └── storage/                # SQLite 配置存储、safeStorage 密钥库、.fly-ui/ 内容寻址快照仓
+│   │   ├── index.ts                # 应用生命周期、无边框融合窗口、nativeTheme 同步与安全策略
+│   │   ├── ipc/                    # 按领域拆分的 IPC Handlers（project/skill/agent/canvas/cdp/mcp/export/settings）
+│   │   ├── demo/                   # Phase 1 内置离线示例工程数据与静态预览模板
+│   │   ├── agent/                  # (Phase 2+) 内置 Agent Runtime、Orchestrator、Tool Registry、ModelRouter
+│   │   ├── skill/                  # (Phase 2+) SKILL.md 解析、SkillHub/ClawHub 客户端、Preset 与 TS BM25
+│   │   ├── sandbox/                # (Phase 2+) 分级权限拦截器、便携 Python 托管、受限子进程执行器
+│   │   ├── preview/                # 本地静态隔离 HTTP 服务 (127.0.0.1) 与安全 Preview Bridge（Phase 3 扩展 Vite 池）
+│   │   ├── ast/                    # (Phase 4+) HTML/JSX/Tailwind AST 双向精准 Patch 引擎
+│   │   ├── cdp/                    # (Phase 5+) 离屏 WebContentsView 池、直连 CDP 截屏与视觉体检诊断
+│   │   ├── mcp/                    # (Phase 5+) MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP
+│   │   ├── export/                 # (Phase 5+) PNG/SVG/Figma MCP/工程压缩包与资产本地化管线
+│   │   └── storage/                # SQLite 配置与 artboards 存储、异步 safeStorage 适配与密文仓库
 │   ├── preload/
 │   │   └── index.ts                # contextBridge 安全暴露 window.flyApi
 │   └── renderer/                   # React 19 + Tailwind CSS + Radix UI + Zustand 前端工作台
-│       ├── app/                    # 顶层布局、四套 App Theme、i18n 初始化与全局快捷键
+│       ├── app/                    # 顶层布局、四套 App Theme、i18n 初始化与全局快捷键保护
 │       ├── components/
 │       │   └── ui/                 # Radix 无头原语 + studio-controls 精密设计工具控件集
 │       ├── features/
 │       │   ├── workbench/          # 融合顶栏、三布局无重载容器 (Dock / Split / Focus) 与命令面板
-│       │   ├── composer/           # 三态弹性 Prismatic Composer、760px PRD 编辑器与 Studio Companion
+│       │   ├── composer/           # 三态弹性 Prismatic Composer、760px PRD 编辑器、附件芯片与 Studio Companion
 │       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片、Design/Interact 模式与 Snapshot 胶片条
 │       │   ├── inspector/          # 右侧三标签检查器 (样式 / Project Tokens / 源码定位)
-│       │   ├── design-flow/        # 对话抽屉、Design Brief 确认卡、CDP 自检胶囊、L2 安全授权卡
-│       │   ├── skill-hub/          # Skill 市场检索、一键安装/切换/导入弹窗
-│       │   ├── export-modal/       # PNG/SVG/Figma MCP/代码工程统一导出面板
-│       │   └── settings/           # 按需 2 步模型连接卡、分层路由容灾、精密光学仪表与 MCP 宿主管理
-│       └── stores/                 # Zustand 状态切片
+│       │   ├── design-flow/        # 对话抽屉、Design Brief 确认卡、CDP 自检胶囊
+│       │   ├── skill-hub/          # Skill 市场检索与切换弹窗 (Phase 1 契约占位)
+│       │   ├── export-modal/       # PNG/SVG/Figma MCP/代码工程统一导出面板 (Phase 1 契约占位)
+│       │   └── settings/           # 按需 2 步模型连接卡、分层路由与外观语言设置
+│       ├── utils/                  # 指针流光、跨平台快捷键与附件读取辅助
+│       └── stores/                 # Zustand 状态切片（含 50 步 Undo/Redo 历史切片）
+├── tests/                          # Vitest 契约/存储/预览单元测试 + tests/e2e/verify-electron.mjs CDP 黑盒 E2E
 ├── electron.vite.config.ts
-├── electron-builder.yml            # macOS (dmg/arm64+x64) & Windows (nsis) 打包配置
 └── package.json
 ```
 
@@ -470,9 +478,9 @@ fly-ui/
 
 按“先打通主链路、再叠加高可用与可视化编辑、最后打通全链路导出与打包”的原则划分为 6 个可独立验收的阶段：
 
-### Phase 1：桌面底座、配置安全、多布局 UI 与无限画布骨架
-- **目标**：初始化 `electron-vite` + React 19 + TS + Tailwind + Radix UI + Zustand 工程；严格按 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) 与 V2 原型落地融合式无边框顶栏、**三布局无重载切换（`Canvas Dock` / `Studio Split` / `Dialogue Focus`）**、四套冷暖中性 **App Theme** 与中英双语；实现三态弹性 **Prismatic Composer**（指针跟随 `1.5px` 棱镜边、`760px` PRD 大写作浮层、超长粘贴芯片化）与状态联动 **Studio Companion**；落地 SQLite 全局存储、`safeStorage` 系统级密钥加密与 2 步模型连接卡；完成自研无限 **Canvas Stage**（支持 `Design Mode` / `Interact Mode` 切换）与隔离 `iframe` 多画板本地静态预览骨架（附离线内置示例项目）。
-- **验收标准（DoD）**：在 macOS 稳定启动无边框融合窗口，API Key 经 `safeStorage` 加密落盘；三布局切换时画板 `iframe` 零重载、四套主题与中英双语实时热切换；画布可同时承载 2~3 张隔离 `iframe` 静态 HTML 画板并 60fps 平滑缩放、切换桌面/平板/手机视口。
+### Phase 1：桌面底座、配置安全、多布局 UI 与无限画布骨架 `[已封板验收]`
+- **目标**：初始化 `electron-vite` + React 19 + TS + Tailwind + Radix UI + Zustand 工程；严格按 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) 与 V2 原型落地融合式无边框顶栏（macOS & Windows 控制安全区 + `nativeTheme` 实时同步）、**三布局无重载切换（`Canvas Dock` / `Studio Split` / `Dialogue Focus`）**、四套冷暖中性 **App Theme** 与 100% 中英双语；实现三态弹性 **Prismatic Composer**（指针跟随 `1.5px` 棱镜流光、`760px` PRD 大写作浮层、粘贴超长文本芯片化与真实附件）及状态联动 **Studio Companion**；落地 SQLite 全局配置与 `artboards` 持久化、异步 `safeStorage` 兼容加密与 2 步模型连接卡；完成自研无限 **Canvas Stage**（支持 `Design Mode` / `Interact Mode`、50 步 `Undo/Redo`、安全 `postMessage` 来源绑定）与隔离 `iframe` 多画板本地静态预览骨架（附离线内置示例项目）。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + `check-guardrails.mjs`、18 条单元测试（存储/异步兼容加密/HTML 补丁边界/IPC Zod 契约/快捷键隔离）、启用生产压缩与严格 CSP 的 `electron-vite build`，以及隔离 `FLY_UI_USER_DATA_DIR` 下实机启动 Electron 的原生 CDP 黑盒端到端验证（`tests/e2e/verify-electron.mjs`：0 Console Error、0 弃用警告、棱镜折射与空闲 `0fps`、三布局 `iframe` 零重载、叠层避让与双语零残留），并配齐 macOS + Windows 双平台 CI。
 
 ### Phase 2：Skill 引擎、安全沙箱与内置 Agent Runtime
 - **目标**：实现通用 `SKILL.md` 解析、预置三大 Skill（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 Preset 清单、对接 `skillhub.cn` / 本地导入；实现内置 Agent Runtime、分层模型路由与主备自动故障切换；落地分级安全沙箱、按需便携 Python 托管与内置 TS BM25 离线兜底；完成 `.fly-ui/` 与 `tokens.json` 项目规范。

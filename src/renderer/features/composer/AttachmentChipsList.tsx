@@ -27,7 +27,19 @@ export const AttachmentChipsList: React.FC<AttachmentChipsListProps> = ({
           key={chip.id}
           className="attach-chip"
           data-testid={`attach-chip-${chip.id}`}
-          onClick={() => onSelect?.(chip)}
+          role={onSelect ? 'button' : undefined}
+          tabIndex={onSelect ? 0 : undefined}
+          onClick={onSelect ? () => onSelect(chip) : undefined}
+          onKeyDown={
+            onSelect
+              ? (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onSelect(chip)
+                  }
+                }
+              : undefined
+          }
         >
           {chip.kind === 'image' && chip.previewDataUrl ? (
             <img

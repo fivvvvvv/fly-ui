@@ -11,3 +11,15 @@
 ### Domain docs
 
 采用单上下文（single-context）布局（根目录 `GLOSSARY.md` 与 `docs/adr/`）。详见 `docs/agents/domain.md`。
+
+### Workflow
+
+规划、拆票、独立会话实现与 `/retro` 复盘流程（含文档三层分工与 Matt Skills 路由）详见 `docs/agents/workflow.md`。
+
+### Architecture & design
+
+Electron 进程边界、IPC 契约、模块布局与视觉系统红线详见 `docs/ARCHITECTURE.md` 与 `docs/DESIGN_SYSTEM.md`。
+
+### Verification & standards
+
+提交前运行 `npm run check:ci`（静态类型 + Lint/护栏 + 单测 + 生产构建）或 `npm run check`（含实机 CDP E2E）；代码审查判断标准见 `CODING_STANDARDS.md`。

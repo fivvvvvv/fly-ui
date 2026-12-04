@@ -163,14 +163,35 @@ class CdpClient {
     await this.clickAt(rect.x, rect.y)
   }
 
+  async rightClickSelector(selector) {
+    const rect = await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`)
+    assert.ok(rect, `Selector not found for rightClickSelector: ${selector}`)
+    await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      el?.dispatchEvent(new MouseEvent('contextmenu', { clientX: ${rect.x}, clientY: ${rect.y}, bubbles: true, cancelable: true }));
+    })()`)
+  }
+
   close() {
     this.ws.close()
   }
 }
 
 function launchElectron() {
-  const proc = spawn('./node_modules/.bin/electron', ['.', `--remote-debugging-port=${CDP_PORT}`], {
+  const electronBin = join(
+    REPO_ROOT,
+    'node_modules',
+    '.bin',
+    process.platform === 'win32' ? 'electron.cmd' : 'electron',
+  )
+  const proc = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
     cwd: REPO_ROOT,
+    shell: process.platform === 'win32',
     env: {
       ...process.env,
       FLY_UI_USER_DATA_DIR: userDataDir,
@@ -561,15 +582,15 @@ async function run() {
     assert.equal(await cdp.eval(`document.querySelector('[data-testid="studio-companion"]')?.getAttribute('data-mood')`), 'idle')
 
     // ContextMenu toggles Studio Companion
-    await cdp.eval(`document.querySelector('[data-testid="prism-shell"]').dispatchEvent(new MouseEvent('contextmenu', { clientX: 500, clientY: 780, bubbles: true, cancelable: true }))`)
-    await sleep(150)
-    await cdp.eval(`document.querySelector('[data-testid="ctx-toggle-companion"]')?.click()`)
-    await sleep(150)
+    await cdp.rightClickSelector('[data-testid="prism-shell"]')
+    await sleep(250)
+    await cdp.clickSelector('[data-testid="ctx-toggle-companion"]')
+    await sleep(250)
     assert.equal(await cdp.eval(`Boolean(document.querySelector('[data-testid="studio-companion"]'))`), false)
-    await cdp.eval(`document.querySelector('[data-testid="prism-shell"]').dispatchEvent(new MouseEvent('contextmenu', { clientX: 500, clientY: 780, bubbles: true, cancelable: true }))`)
-    await sleep(150)
-    await cdp.eval(`document.querySelector('[data-testid="ctx-toggle-companion"]')?.click()`)
-    await sleep(150)
+    await cdp.rightClickSelector('[data-testid="prism-shell"]')
+    await sleep(250)
+    await cdp.clickSelector('[data-testid="ctx-toggle-companion"]')
+    await sleep(250)
     assert.equal(await cdp.eval(`Boolean(document.querySelector('[data-testid="studio-companion"]'))`), true)
 
     // I) Empty API Key blocked + async safeStorage persistence

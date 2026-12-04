@@ -10,8 +10,11 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron ./node_modules/vitest/vitest.mjs run",
+    "lint": "biome lint && node scripts/check-guardrails.mjs",
+    "test": "node scripts/run-vitest.mjs",
     "test:e2e": "node tests/e2e/verify-electron.mjs",
+    "check:ci": "npm run typecheck && npm run lint && npm test && npm run build",
+    "check": "npm run check:ci && npm run test:e2e",
     "rebuild:electron": "electron-rebuild -f -w better-sqlite3",
     "postinstall": "electron-rebuild -f -w better-sqlite3"
   },
@@ -27,6 +30,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@electron/rebuild": "^4.2.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/better-sqlite3": "^7.6.13",

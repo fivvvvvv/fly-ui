@@ -60,8 +60,7 @@ function findElementInnerSpan(
   tagScanner.lastIndex = innerStart
 
   let depth = 1
-  let token: RegExpExecArray | null
-  while ((token = tagScanner.exec(html)) !== null) {
+  for (let token = tagScanner.exec(html); token !== null; token = tagScanner.exec(html)) {
     const isClosing = token[1] === '/'
     const isSelfClosing = token[0].endsWith('/>')
     if (isClosing) {
