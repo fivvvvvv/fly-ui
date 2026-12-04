@@ -9,12 +9,14 @@ import {
 } from '@shared/constants/workbench'
 import type {
   AppPreferences,
+  Artboard,
   McpServerSummary,
   ModelRouteConfig,
   ProjectMeta,
   ProjectTokens,
+  Snapshot,
 } from '@shared/types/domain'
-import { DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
+import { createDemoArtboards, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
 
 export interface AppDatabaseOptions {
   dbPath: string
@@ -30,6 +32,28 @@ interface ProjectRow {
   tokens_json: string
   created_at: string
   updated_at: string
+}
+
+interface ArtboardRow {
+  id: string
+  project_id: string
+  title: string
+  title_en: string
+  parent_id: string | null
+  variant_label: string | null
+  origin_label: string | null
+  origin_label_en: string | null
+  source_file: string
+  preview_path: string
+  x: number
+  y: number
+  width: number
+  height: number
+  snapshots_json: string
+  active_snapshot_id: string
+  theme_mode: 'light' | 'dark'
+  html_content: string
+  sort_order: number
 }
 
 interface ModelRouteRow {
@@ -88,6 +112,30 @@ export class AppDatabase {
         tokens_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS artboards (
+        id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        title_en TEXT NOT NULL,
+        parent_id TEXT,
+        variant_label TEXT,
+        origin_label TEXT,
+        origin_label_en TEXT,
+        source_file TEXT NOT NULL,
+        preview_path TEXT NOT NULL,
+        x REAL NOT NULL,
+        y REAL NOT NULL,
+        width REAL NOT NULL,
+        height REAL NOT NULL,
+        snapshots_json TEXT NOT NULL,
+        active_snapshot_id TEXT NOT NULL,
+        theme_mode TEXT NOT NULL CHECK(theme_mode IN ('light', 'dark')),
+        html_content TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(project_id, id),
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
       );
 
       CREATE TABLE IF NOT EXISTS secrets (
@@ -151,7 +199,7 @@ export class AppDatabase {
     const now = new Date().toISOString()
 
     this.db
-      .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, ?)')
+      .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)')
       .run(now)
 
     // Seed offline demo project if projects table is empty
@@ -172,6 +220,25 @@ export class AppDatabase {
           createdAt: now,
           updatedAt: now,
         })
+
+      const bundles = createDemoArtboards(DEMO_PROJECT_ID)
+      bundles.forEach((b, idx) => {
+        this.saveArtboard(b.artboard, b.html, idx)
+      })
+    } else {
+      // Backfill demo artboards if upgrading an existing Phase 1 DB
+      const abCount = (
+        this.db
+          .prepare('SELECT COUNT(*) as c FROM artboards WHERE project_id = ?')
+          .get(DEMO_PROJECT_ID) as { c: number }
+      ).c
+      const demoProj = this.getProject(DEMO_PROJECT_ID)
+      if (demoProj && abCount === 0) {
+        const bundles = createDemoArtboards(DEMO_PROJECT_ID)
+        bundles.forEach((b, idx) => {
+          this.saveArtboard(b.artboard, b.html, idx)
+        })
+      }
     }
 
     // Seed default preferences
@@ -216,13 +283,14 @@ export class AppDatabase {
     }
   }
 
-  getPreferences(): AppPreferences {
+  getPreferences(systemDefaultTheme?: AppTheme): AppPreferences {
     const row = this.db
       .prepare('SELECT value_json FROM app_preferences WHERE key = ?')
       .get('preferences') as { value_json: string } | undefined
     const parsed = row ? (JSON.parse(row.value_json) as Partial<AppPreferences>) : {}
+    const fallbackTheme = systemDefaultTheme ?? this.defaultTheme
     return {
-      theme: parsed.themeExplicit ? (parsed.theme ?? this.defaultTheme) : this.defaultTheme,
+      theme: parsed.themeExplicit ? (parsed.theme ?? fallbackTheme) : fallbackTheme,
       themeExplicit: Boolean(parsed.themeExplicit),
       locale: parsed.locale ?? 'zh',
       layout: parsed.layout ?? 'dock',
@@ -311,6 +379,122 @@ export class AppDatabase {
       .prepare('UPDATE projects SET active_skill_slug = ?, updated_at = ? WHERE id = ?')
       .run(skillSlug, now, projectId)
     return this.getProject(projectId)
+  }
+
+  listArtboards(projectId: string): Array<{ artboard: Artboard; html: string }> {
+    const rows = this.db
+      .prepare('SELECT * FROM artboards WHERE project_id = ? ORDER BY sort_order ASC, rowid ASC')
+      .all(projectId) as ArtboardRow[]
+    return rows.map((row) => ({
+      artboard: this.mapArtboardRow(row),
+      html: row.html_content,
+    }))
+  }
+
+  listAllArtboardsForPreview(): Array<{ projectId: string; artboardId: string; html: string }> {
+    const rows = this.db
+      .prepare('SELECT id, project_id, html_content FROM artboards')
+      .all() as Array<{ id: string; project_id: string; html_content: string }>
+    return rows.map((r) => ({
+      projectId: r.project_id,
+      artboardId: r.id,
+      html: r.html_content,
+    }))
+  }
+
+  getArtboard(projectId: string, artboardId: string): { artboard: Artboard; html: string } | null {
+    const row = this.db
+      .prepare('SELECT * FROM artboards WHERE project_id = ? AND id = ?')
+      .get(projectId, artboardId) as ArtboardRow | undefined
+    if (!row) return null
+    return {
+      artboard: this.mapArtboardRow(row),
+      html: row.html_content,
+    }
+  }
+
+  saveArtboard(artboard: Artboard, htmlContent: string, sortOrder?: number): void {
+    const order =
+      sortOrder ??
+      (
+        this.db
+          .prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 as nextOrder FROM artboards WHERE project_id = ?')
+          .get(artboard.projectId) as { nextOrder: number }
+      ).nextOrder
+
+    this.db
+      .prepare(
+        `INSERT INTO artboards (
+          id, project_id, title, title_en, parent_id, variant_label, origin_label, origin_label_en,
+          source_file, preview_path, x, y, width, height, snapshots_json, active_snapshot_id,
+          theme_mode, html_content, sort_order
+        ) VALUES (
+          @id, @projectId, @title, @titleEn, @parentId, @variantLabel, @originLabel, @originLabelEn,
+          @sourceFile, @previewPath, @x, @y, @width, @height, @snapshotsJson, @activeSnapshotId,
+          @themeMode, @htmlContent, @sortOrder
+        )
+        ON CONFLICT(project_id, id) DO UPDATE SET
+          title = excluded.title,
+          title_en = excluded.title_en,
+          parent_id = excluded.parent_id,
+          variant_label = excluded.variant_label,
+          origin_label = excluded.origin_label,
+          origin_label_en = excluded.origin_label_en,
+          x = excluded.x,
+          y = excluded.y,
+          width = excluded.width,
+          height = excluded.height,
+          snapshots_json = excluded.snapshots_json,
+          active_snapshot_id = excluded.active_snapshot_id,
+          html_content = excluded.html_content`,
+      )
+      .run({
+        id: artboard.id,
+        projectId: artboard.projectId,
+        title: artboard.title,
+        titleEn: artboard.titleEn,
+        parentId: artboard.parentId,
+        variantLabel: artboard.variantLabel ?? null,
+        originLabel: artboard.originLabel ?? null,
+        originLabelEn: artboard.originLabelEn ?? null,
+        sourceFile: artboard.sourceFile,
+        previewPath: artboard.previewPath,
+        x: artboard.x,
+        y: artboard.y,
+        width: artboard.width,
+        height: artboard.height,
+        snapshotsJson: JSON.stringify(artboard.snapshots),
+        activeSnapshotId: artboard.activeSnapshotId,
+        themeMode: artboard.themeMode,
+        htmlContent,
+        sortOrder: order,
+      })
+  }
+
+  updateArtboardPosition(projectId: string, artboardId: string, x: number, y: number): boolean {
+    const info = this.db
+      .prepare('UPDATE artboards SET x = ?, y = ? WHERE project_id = ? AND id = ?')
+      .run(x, y, projectId, artboardId)
+    return info.changes > 0
+  }
+
+  updateArtboardSnapshot(
+    projectId: string,
+    artboardId: string,
+    activeSnapshotId: string,
+  ): Artboard | null {
+    const info = this.db
+      .prepare('UPDATE artboards SET active_snapshot_id = ? WHERE project_id = ? AND id = ?')
+      .run(activeSnapshotId, projectId, artboardId)
+    if (info.changes === 0) return null
+    return this.getArtboard(projectId, artboardId)?.artboard ?? null
+  }
+
+  updateArtboardHtml(projectId: string, artboardId: string, html: string): boolean {
+    const info = this.db
+      .prepare('UPDATE artboards SET html_content = ? WHERE project_id = ? AND id = ?')
+      .run(html, projectId, artboardId)
+    return info.changes > 0
   }
 
   listModelRoutes(): ModelRouteConfig[] {
@@ -438,6 +622,28 @@ export class AppDatabase {
       tokens: JSON.parse(row.tokens_json) as ProjectTokens,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+    }
+  }
+
+  private mapArtboardRow(row: ArtboardRow): Artboard {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      title: row.title,
+      titleEn: row.title_en,
+      parentId: row.parent_id,
+      variantLabel: row.variant_label ?? undefined,
+      originLabel: row.origin_label ?? undefined,
+      originLabelEn: row.origin_label_en ?? undefined,
+      sourceFile: row.source_file,
+      previewPath: row.preview_path,
+      x: row.x,
+      y: row.y,
+      width: row.width,
+      height: row.height,
+      snapshots: JSON.parse(row.snapshots_json) as Snapshot[],
+      activeSnapshotId: row.active_snapshot_id,
+      themeMode: row.theme_mode,
     }
   }
 }

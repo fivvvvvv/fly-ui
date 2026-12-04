@@ -52,7 +52,8 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
           className="icon-btn"
           style={{ width: 24, height: 24 }}
           onClick={() => setLeftDrawerOpen(false)}
-          aria-label="Close drawer"
+          aria-label={t('aria_close')}
+          data-testid="close-drawer-btn"
         >
           <X size={13} />
         </button>
@@ -82,7 +83,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                   <span className="truncate">{isZh ? ab.title : ab.titleEn}</span>
                 </span>
                 <span className="tree-meta tabular">
-                  {isVariant ? 'Variant' : `${ab.snapshots.length} ${isZh ? '快照' : 'snaps'}`}
+                  {isVariant ? 'Variant' : `${ab.snapshots.length} ${isZh ? 'Snapshot' : 'snaps'}`}
                 </span>
               </button>
             )
@@ -102,7 +103,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
               <div className="phase-head">
                 <div className="phase-head-left">
                   <span className="status-dot" />
-                  <span className="phase-title">{m.text}</span>
+                  <span className="phase-title">{isZh ? m.text : (m.textEn ?? m.text)}</span>
                 </div>
                 <span className="phase-badge">{m.badge ?? 'DONE'}</span>
               </div>
@@ -110,7 +111,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                 <div className="phase-body">
                   {m.steps.map((st) => (
                     <div key={st.id} className="phase-step">
-                      <span>{st.title}</span>
+                      <span>{isZh ? st.title : (st.titleEn ?? st.title)}</span>
                       <span className="tabular" style={{ color: 'var(--text-muted)' }}>
                         {st.durationLabel}
                       </span>
@@ -231,11 +232,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
 
         {/* Low-Noise Phase Timeline Capsule */}
         <div className="phase-capsule">
-          <button
-            type="button"
-            className="phase-head"
-            onClick={toggleCdpCapsule}
-          >
+          <button type="button" className="phase-head" onClick={toggleCdpCapsule}>
             <div className="phase-head-left">
               <span className="status-dot" />
               <span className="phase-title">{t('phase_summary')}</span>
@@ -246,15 +243,21 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
             <div className="phase-body">
               <div className="phase-step">
                 <span>{t('step_1')}</span>
-                <span className="tabular" style={{ color: 'var(--text-muted)' }}>0.2s</span>
+                <span className="tabular" style={{ color: 'var(--text-muted)' }}>
+                  0.2s
+                </span>
               </div>
               <div className="phase-step">
                 <span>{t('step_2')}</span>
-                <span className="tabular" style={{ color: 'var(--text-muted)' }}>0.8s</span>
+                <span className="tabular" style={{ color: 'var(--text-muted)' }}>
+                  0.8s
+                </span>
               </div>
               <div className="phase-step">
                 <span>{t('step_3')}</span>
-                <span className="tabular" style={{ color: 'var(--status-live)' }}>READY</span>
+                <span className="tabular" style={{ color: 'var(--status-live)' }}>
+                  READY
+                </span>
               </div>
             </div>
           )}
@@ -276,7 +279,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                 style={{ height: 24, fontSize: 11 }}
                 onClick={() => {
                   setSecurityCardVisible(false)
-                  showToast(isZh ? '已拒绝越界操作，切换内置 TS BM25 兜底' : 'Denied & fell back to TS BM25')
+                  showToast(t('toast_deny_sandbox'))
                 }}
               >
                 {t('sec_deny')}
@@ -287,7 +290,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                 style={{ height: 24, fontSize: 11 }}
                 onClick={() => {
                   setSecurityCardVisible(false)
-                  showToast(isZh ? '已授予本次 L2 沙箱权限（Mock）' : 'Allowed once (Mock)')
+                  showToast(t('toast_allow_sandbox'))
                 }}
               >
                 {t('sec_allow')}

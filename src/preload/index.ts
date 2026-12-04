@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { FlyApi } from '@shared/ipc/api'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import type { AgentStreamEvent } from '@shared/types/domain'
+import type { AgentStreamEvent, AppPreferences } from '@shared/types/domain'
 
 const flyApi: FlyApi = {
   project: {
@@ -73,6 +73,15 @@ const flyApi: FlyApi = {
     setLocale: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_LOCALE, input),
     setTheme: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_THEME, input),
     setPreferences: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, input),
+    onThemeSync: (listener) => {
+      const wrapped = (_event: IpcRendererEvent, payload: AppPreferences) => {
+        listener(payload)
+      }
+      ipcRenderer.on(IPC_CHANNELS.SETTINGS_THEME_SYNC, wrapped)
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_THEME_SYNC, wrapped)
+      }
+    },
   },
 }
 

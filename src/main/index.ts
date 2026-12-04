@@ -1,5 +1,7 @@
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import { APP_THEME_METADATA, type AppTheme } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { AgentStreamEvent } from '@shared/types/domain'
 import { registerIpcHandlers } from './ipc/registerHandlers'
@@ -17,17 +19,49 @@ let mainWindow: BrowserWindow | null = null
 let database: AppDatabase | null = null
 let previewServer: StaticPreviewServer | null = null
 
-function createElectronSafeStorageCipher(): SecretCipher {
+function getSystemDefaultTheme(): AppTheme {
+  return nativeTheme.shouldUseDarkColors ? 'obsidian' : 'crystal'
+}
+
+function createElectronSafeStorageCipher(encryptionAvailable: boolean): SecretCipher {
   return {
-    backendName: safeStorage.isEncryptionAvailable() ? 'safeStorage' : 'unavailable',
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    encryptString: (plaintext: string) => safeStorage.encryptString(plaintext),
-    decryptString: (encrypted: Buffer) => safeStorage.decryptString(encrypted),
+    backendName: encryptionAvailable ? 'safeStorage' : 'unavailable',
+    isEncryptionAvailableAsync: () => safeStorage.isAsyncEncryptionAvailable(),
+    encryptStringAsync: (plaintext: string) => safeStorage.encryptStringAsync(plaintext),
+    decryptStringAsync: (encrypted: Buffer) => safeStorage.decryptStringAsync(encrypted),
   }
 }
 
-function createMainWindow(): BrowserWindow {
+function applyWindowThemeColors(win: BrowserWindow | null, theme: AppTheme): void {
+  if (!win || win.isDestroyed()) return
+  const meta = APP_THEME_METADATA[theme]
+  win.setBackgroundColor(meta.sidebarBg)
+  if (process.platform !== 'darwin' && typeof win.setTitleBarOverlay === 'function') {
+    win.setTitleBarOverlay({
+      color: meta.sidebarBg,
+      symbolColor: meta.symbolColor,
+      height: 40,
+    })
+  }
+}
+
+function isAllowedRendererNavigation(targetUrl: string): boolean {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (!app.isPackaged && devUrl) {
+    try {
+      return new URL(targetUrl).origin === new URL(devUrl).origin
+    } catch {
+      return false
+    }
+  }
+
+  const prodEntryUrl = pathToFileURL(join(__dirname, '../renderer/index.html')).href
+  return targetUrl === prodEntryUrl || targetUrl.startsWith(`${prodEntryUrl}#`)
+}
+
+function createMainWindow(initialTheme: AppTheme): BrowserWindow {
   const isMac = process.platform === 'darwin'
+  const meta = APP_THEME_METADATA[initialTheme]
 
   const win = new BrowserWindow({
     width: 1440,
@@ -35,7 +69,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1024,
     minHeight: 680,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111216' : '#EBF0F7',
+    backgroundColor: meta.sidebarBg,
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
@@ -44,8 +78,8 @@ function createMainWindow(): BrowserWindow {
       : {
           titleBarStyle: 'hidden' as const,
           titleBarOverlay: {
-            color: nativeTheme.shouldUseDarkColors ? '#111216' : '#EBF0F7',
-            symbolColor: nativeTheme.shouldUseDarkColors ? '#F4F4F6' : '#0F172A',
+            color: meta.sidebarBg,
+            symbolColor: meta.symbolColor,
             height: 40,
           },
         }),
@@ -62,7 +96,14 @@ function createMainWindow(): BrowserWindow {
     win.show()
   })
 
-  // Prevent arbitrary top-level window navigation; open external http(s) links in OS browser
+  // Prevent arbitrary top-level navigation inside the main Workbench Chrome window
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!isAllowedRendererNavigation(navigationUrl)) {
+      event.preventDefault()
+    }
+  })
+
+  // Prevent new Electron windows; open external http(s) links safely in OS browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       shell.openExternal(url).catch(() => {})
@@ -87,10 +128,11 @@ function createMainWindow(): BrowserWindow {
 async function bootstrap(): Promise<void> {
   const userDataPath = app.getPath('userData')
   const dbPath = join(userDataPath, 'app.db')
-  const defaultTheme = nativeTheme.shouldUseDarkColors ? 'obsidian' : 'crystal'
+  const defaultTheme = getSystemDefaultTheme()
 
   database = new AppDatabase({ dbPath, defaultTheme })
-  const cipher = createElectronSafeStorageCipher()
+  const encryptionAvailable = await safeStorage.isAsyncEncryptionAvailable()
+  const cipher = createElectronSafeStorageCipher(encryptionAvailable)
   const secretStore = new SafeStorageSecretStore(database.db, cipher)
   previewServer = new StaticPreviewServer()
   await previewServer.start()
@@ -102,19 +144,38 @@ async function bootstrap(): Promise<void> {
     previewServer,
     platform: process.platform,
     userDataPath,
-    encryptionAvailable: cipher.isEncryptionAvailable(),
+    encryptionAvailable,
+    systemDefaultTheme: defaultTheme,
     emitAgentEvent: (event: AgentStreamEvent) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC_CHANNELS.AGENT_STREAM_EVENT, event)
       }
     },
+    onThemeUpdated: (theme: AppTheme) => {
+      applyWindowThemeColors(mainWindow, theme)
+    },
   })
 
-  mainWindow = createMainWindow()
+  const initialPrefs = database.getPreferences(defaultTheme)
+  mainWindow = createMainWindow(initialPrefs.theme)
+
+  nativeTheme.on('updated', () => {
+    if (!database) return
+    const sysTheme = getSystemDefaultTheme()
+    const current = database.getPreferences(sysTheme)
+    if (!current.themeExplicit) {
+      const synced = database.updatePreferences({ theme: sysTheme, themeExplicit: false })
+      applyWindowThemeColors(mainWindow, synced.theme)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.SETTINGS_THEME_SYNC, synced)
+      }
+    }
+  })
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createMainWindow()
+      const prefs = database?.getPreferences(getSystemDefaultTheme())
+      mainWindow = createMainWindow(prefs?.theme ?? getSystemDefaultTheme())
     }
   })
 }

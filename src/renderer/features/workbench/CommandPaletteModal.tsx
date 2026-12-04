@@ -1,15 +1,17 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { StudioDialog } from '../../components/ui/StudioPrimitives'
+import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+import { formatShortcut } from '../../utils/shortcuts'
 
 interface CommandPaletteModalProps {
   onFitStage: () => void
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitStage }) => {
-  const { i18n } = useTranslation()
+  const { t } = useTranslation()
   const open = useWorkbenchStore((s) => s.cmdkOpen)
   const setOpen = useWorkbenchStore((s) => s.setCmdkOpen)
   const setLayout = useWorkbenchStore((s) => s.setLayout)
@@ -22,115 +24,136 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
   const setTheme = useSettingsStore((s) => s.setTheme)
   const setLocale = useSettingsStore((s) => s.setLocale)
   const locale = useSettingsStore((s) => s.preferences.locale)
+  const companionVisible = useSettingsStore((s) => s.preferences.companionVisible)
+  const platform = useSettingsStore((s) => s.runtime.platform)
   const toggleCompanionVisible = useSettingsStore((s) => s.toggleCompanionVisible)
 
   const [query, setQuery] = useState('')
-  const isZh = i18n.language === 'zh'
+  const [activeIndex, setActiveIndex] = useState(0)
 
   const commands = useMemo(
     () => [
       {
         id: 'expand-prd',
-        label: isZh
-          ? '展开 760px 长篇 PRD / 提示词大编辑器'
-          : 'Open 760px Expanded PRD Editor',
-        kbd: '⌘⇧E',
+        label: t('cmdk_expand_prd'),
+        kbd: formatShortcut(platform, 'mod+shift+e'),
         run: () => setExpandedPrdOpen(true),
       },
       {
         id: 'lay-dock',
-        label: isZh
-          ? '布局：Canvas Dock（满屏画布 + 底部宽坞）'
-          : 'Layout: Canvas Dock (Full Canvas + Floating Dock)',
-        kbd: '⌘1',
+        label: t('cmdk_lay_dock'),
+        kbd: formatShortcut(platform, 'mod+1'),
         run: () => setLayout('dock'),
       },
       {
         id: 'lay-split',
-        label: isZh
-          ? '布局：Studio Split（可拖拽宽度三栏）'
-          : 'Layout: Studio Split (Resizable 3-Column)',
-        kbd: '⌘2',
+        label: t('cmdk_lay_split'),
+        kbd: formatShortcut(platform, 'mod+2'),
         run: () => setLayout('split'),
       },
       {
         id: 'lay-focus',
-        label: isZh
-          ? '布局：Dialogue Focus（宽幅长文构思模式）'
-          : 'Layout: Dialogue Focus (Wide Briefing + Rail)',
-        kbd: '⌘3',
+        label: t('cmdk_lay_focus'),
+        kbd: formatShortcut(platform, 'mod+3'),
         run: () => setLayout('focus'),
       },
       {
         id: 'fit-stage',
-        label: isZh ? 'Canvas Stage：居中适应全部 Artboard' : 'Canvas Stage: Fit All Artboards',
-        kbd: '⌘0',
+        label: t('cmdk_fit_stage'),
+        kbd: formatShortcut(platform, 'mod+0'),
         run: () => onFitStage(),
       },
       {
+        id: 'undo',
+        label: t('cmdk_undo'),
+        kbd: formatShortcut(platform, 'mod+z'),
+        run: () => {
+          useHistoryStore
+            .getState()
+            .undo()
+            .then((ok) => {
+              if (ok) showToast(t('toast_undone'))
+            })
+            .catch(() => {})
+        },
+      },
+      {
+        id: 'redo',
+        label: t('cmdk_redo'),
+        kbd: formatShortcut(platform, 'mod+shift+z'),
+        run: () => {
+          useHistoryStore
+            .getState()
+            .redo()
+            .then((ok) => {
+              if (ok) showToast(t('toast_redone'))
+            })
+            .catch(() => {})
+        },
+      },
+      {
         id: 'theme-obsidian',
-        label: isZh ? 'App Theme：冷黑曜石 (Obsidian)' : 'App Theme: Obsidian Dark',
+        label: t('cmdk_theme_obsidian'),
         kbd: 'Theme',
         run: () => setTheme('obsidian'),
       },
       {
         id: 'theme-warm',
-        label: isZh ? 'App Theme：暖炭灰 (Warm Charcoal)' : 'App Theme: Warm Charcoal',
+        label: t('cmdk_theme_warm'),
         kbd: 'Theme',
         run: () => setTheme('warm'),
       },
       {
         id: 'theme-crystal',
-        label: isZh ? 'App Theme：清透冰晶 (Crystal)' : 'App Theme: Daylight Crystal',
+        label: t('cmdk_theme_crystal'),
         kbd: 'Theme',
         run: () => setTheme('crystal'),
       },
       {
         id: 'theme-alabaster',
-        label: isZh ? 'App Theme：暖雪花石膏 (Alabaster)' : 'App Theme: Warm Alabaster',
+        label: t('cmdk_theme_alabaster'),
         kbd: 'Theme',
         run: () => setTheme('alabaster'),
       },
       {
         id: 'lang-toggle',
-        label: isZh ? '切换界面语言为 English' : 'Switch Interface Language to 简体中文',
+        label: t('cmdk_lang_toggle'),
         kbd: 'i18n',
         run: () => setLocale(locale === 'zh' ? 'en' : 'zh'),
       },
       {
         id: 'toggle-pet',
-        label: isZh
-          ? '显示 / 隐藏像素伴侣（Studio Companion）'
-          : 'Show / Hide Studio Companion',
-        kbd: 'Pet',
+        label: t('cmdk_toggle_pet'),
+        kbd: 'Companion',
         run: async () => {
           await toggleCompanionVisible()
-          showToast(isZh ? '已切换 Studio Companion 显示状态' : 'Toggled Studio Companion')
+          showToast(!companionVisible ? t('toast_companion_shown') : t('toast_companion_hidden'))
         },
       },
       {
         id: 'setup',
-        label: isZh ? '2 步连接 AI 模型与加密配置...' : '2-Step AI Model Setup & Preferences...',
+        label: t('cmdk_setup'),
         kbd: 'Key',
         run: () => setSetupModalOpen(true),
       },
       {
         id: 'skill',
-        label: isZh ? '切换 Design Skill 基底...' : 'Switch Design Skill Base...',
+        label: t('cmdk_skill'),
         kbd: 'Skill',
         run: () => setSkillModalOpen(true),
       },
       {
         id: 'export',
-        label: isZh ? '打开统一导出中心' : 'Open Unified Export Center',
+        label: t('cmdk_export'),
         kbd: 'Export',
         run: () => setExportModalOpen(true),
       },
     ],
     [
-      isZh,
+      companionVisible,
       locale,
       onFitStage,
+      platform,
       setExpandedPrdOpen,
       setExportModalOpen,
       setLayout,
@@ -139,11 +162,24 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
       setSkillModalOpen,
       setTheme,
       showToast,
+      t,
       toggleCompanionVisible,
     ],
   )
 
   const filtered = commands.filter((c) => c.label.toLowerCase().includes(query.toLowerCase()))
+
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [query, open])
+
+  const executeIndex = (idx: number) => {
+    const cmd = filtered[idx]
+    if (!cmd) return
+    setOpen(false)
+    setQuery('')
+    cmd.run()
+  }
 
   return (
     <StudioDialog
@@ -160,23 +196,32 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
         autoFocus
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder={
-          isZh
-            ? '输入命令：切换布局、切换 App Theme、展开 PRD 写作、切换伴侣...'
-            : 'Type a command: layout, App Theme, PRD editor, Studio Companion...'
-        }
+        placeholder={t('cmdk_ph')}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            setActiveIndex((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0))
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault()
+            setActiveIndex((i) =>
+              filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
+            )
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            executeIndex(activeIndex)
+          }
+        }}
+        data-testid="cmdk-input"
       />
       <div className="cmdk-list">
-        {filtered.map((cmd) => (
+        {filtered.map((cmd, idx) => (
           <button
             key={cmd.id}
             type="button"
-            className="cmdk-item"
-            onClick={() => {
-              setOpen(false)
-              setQuery('')
-              cmd.run()
-            }}
+            className={`cmdk-item ${idx === activeIndex ? 'active' : ''}`}
+            onMouseEnter={() => setActiveIndex(idx)}
+            onClick={() => executeIndex(idx)}
+            data-testid={`cmdk-item-${cmd.id}`}
           >
             <span>{cmd.label}</span>
             <span className="kbd">{cmd.kbd}</span>

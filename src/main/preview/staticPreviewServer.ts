@@ -8,6 +8,10 @@ export interface RegisteredArtboardHtml {
   html: string
 }
 
+function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
 /**
  * Local loopback-only HTTP server (127.0.0.1:<port>) serving isolated static
  * Artboard previews with lightweight fly-preview-bridge injection.
@@ -38,18 +42,25 @@ export class StaticPreviewServer {
     const k = this.key(projectId, artboardId)
     const html = this.pages.get(k)
     if (!html) return false
-    if (typeof patch.text === 'string') {
-      // Lightweight Phase 1 in-memory sync (AST bidirectional sync comes in Phase 4)
-      const escapedLoc = loc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const regex = new RegExp(
-        `(data-fly-loc="${escapedLoc}"[^>]*>[\\s\\S]*?<span class="editable-text">)([\\s\\S]*?)(<\\/span>)`,
-      )
-      if (regex.test(html)) {
-        const sanitized = patch.text.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        this.pages.set(k, html.replace(regex, `$1${sanitized}$3`))
-        return true
-      }
+    if (typeof patch.text !== 'string') {
+      return html.includes(`data-fly-loc="${loc}"`)
     }
+
+    const escapedLoc = loc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const regex = new RegExp(
+      `(data-fly-loc="${escapedLoc}"[^>]*>[\\s\\S]*?<span class="editable-text">)([\\s\\S]*?)(<\\/span>)`,
+    )
+    if (!regex.test(html)) {
+      return false
+    }
+
+    const sanitized = escapeHtmlText(patch.text)
+    // Function replacer prevents $-pattern injection ($1, $', $&, $$)
+    const updated = html.replace(
+      regex,
+      (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
+    )
+    this.pages.set(k, updated)
     return true
   }
 

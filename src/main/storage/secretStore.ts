@@ -3,9 +3,9 @@ import { ERROR_CODES } from '@shared/constants/workbench'
 import type { SecretStatusResult } from '@shared/ipc/api'
 
 export interface SecretCipher {
-  isEncryptionAvailable(): boolean
-  encryptString(plaintext: string): Buffer
-  decryptString(encrypted: Buffer): string
+  isEncryptionAvailableAsync(): Promise<boolean>
+  encryptStringAsync(plaintext: string): Promise<Buffer>
+  decryptStringAsync(encrypted: Buffer): Promise<{ shouldReEncrypt: boolean; result: string }>
   readonly backendName: 'safeStorage' | 'unavailable'
 }
 
@@ -35,16 +35,21 @@ export class SafeStorageSecretStore {
     private readonly cipher: SecretCipher,
   ) {}
 
-  setSecret(keyId: string, plaintext: string): SecretStatusResult {
-    if (!this.cipher.isEncryptionAvailable()) {
+  async setSecret(keyId: string, plaintext: string): Promise<SecretStatusResult> {
+    const trimmed = plaintext.trim()
+    if (!trimmed) {
+      throw new SecretStoreError(ERROR_CODES.INVALID_PAYLOAD, 'Secret plaintext cannot be empty.')
+    }
+
+    if (!(await this.cipher.isEncryptionAvailableAsync())) {
       throw new SecretStoreError(
         ERROR_CODES.ENCRYPTION_UNAVAILABLE,
         'System safeStorage encryption is unavailable on this machine; refusing to store plaintext secrets.',
       )
     }
 
-    const encrypted = this.cipher.encryptString(plaintext)
-    const masked = maskSecret(plaintext)
+    const encrypted = await this.cipher.encryptStringAsync(trimmed)
+    const masked = maskSecret(trimmed)
     const now = new Date().toISOString()
 
     this.db
@@ -73,7 +78,7 @@ export class SafeStorageSecretStore {
     }
   }
 
-  hasSecret(keyId: string): SecretStatusResult {
+  async hasSecret(keyId: string): Promise<SecretStatusResult> {
     const row = this.db
       .prepare(
         `SELECT key_id, masked_hint, encryption_backend
@@ -84,18 +89,20 @@ export class SafeStorageSecretStore {
       | { key_id: string; masked_hint: string; encryption_backend: 'safeStorage' | 'unavailable' }
       | undefined
 
+    const available = await this.cipher.isEncryptionAvailableAsync()
+
     return {
       keyId,
       exists: Boolean(row),
       masked: row ? row.masked_hint : null,
-      encryptionBackend: this.cipher.isEncryptionAvailable() ? this.cipher.backendName : 'unavailable',
+      encryptionBackend: available ? this.cipher.backendName : 'unavailable',
     }
   }
 
   /**
    * Internal main-process decryption helper (never exposed directly over IPC).
    */
-  getSecretPlaintext(keyId: string): string | null {
+  async getSecretPlaintext(keyId: string): Promise<string | null> {
     const row = this.db
       .prepare(
         `SELECT encrypted_blob
@@ -108,14 +115,18 @@ export class SafeStorageSecretStore {
       return null
     }
 
-    if (!this.cipher.isEncryptionAvailable()) {
+    if (!(await this.cipher.isEncryptionAvailableAsync())) {
       throw new SecretStoreError(
         ERROR_CODES.ENCRYPTION_UNAVAILABLE,
         'System safeStorage decryption is unavailable.',
       )
     }
 
-    return this.cipher.decryptString(Buffer.from(row.encrypted_blob))
+    const decrypted = await this.cipher.decryptStringAsync(Buffer.from(row.encrypted_blob))
+    if (decrypted.shouldReEncrypt) {
+      await this.setSecret(keyId, decrypted.result)
+    }
+    return decrypted.result
   }
 
   deleteSecret(keyId: string): boolean {

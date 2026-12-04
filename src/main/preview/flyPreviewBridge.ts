@@ -10,6 +10,15 @@ export function buildPreviewBridgeScript(artboardId: string): string {
   var mode = 'design';
   var selectedEl = null;
 
+  var parentOrigin = '*';
+  try {
+    if (document.referrer && /^https?:\\/\\//i.test(document.referrer)) {
+      parentOrigin = new URL(document.referrer).origin;
+    }
+  } catch (err) {
+    parentOrigin = '*';
+  }
+
   var style = document.createElement('style');
   style.setAttribute('data-fly-bridge-style', 'true');
   style.textContent = [
@@ -22,7 +31,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
 
   function post(payload) {
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage(payload, '*');
+      window.parent.postMessage(payload, parentOrigin);
     }
   }
 
@@ -77,6 +86,10 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     });
   }
 
+  document.addEventListener('pointerenter', function () {
+    post({ type: 'FLY_IFRAME_POINTER_ENTER', artboardId: ARTBOARD_ID });
+  });
+
   document.addEventListener('click', function (e) {
     if (mode !== 'design') return;
     var target = e.target && e.target.closest ? e.target.closest('[data-fly-loc]') : null;
@@ -106,9 +119,21 @@ export function buildPreviewBridgeScript(artboardId: string): string {
   }, { passive: false });
 
   window.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && mode === 'interact') {
+    if (e.key === 'Escape') {
       e.preventDefault();
-      post({ type: 'FLY_EXIT_INTERACT', artboardId: ARTBOARD_ID });
+      if (mode === 'interact') {
+        post({ type: 'FLY_EXIT_INTERACT', artboardId: ARTBOARD_ID });
+      } else {
+        clearSelected();
+        post({
+          type: 'FLY_SHORTCUT',
+          key: 'Escape',
+          code: 'Escape',
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false
+        });
+      }
       return;
     }
     if (e.code === 'Space' && mode === 'design') {
@@ -116,7 +141,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       post({ type: 'FLY_SPACE_KEY', pressed: true });
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && ['1', '2', '3', '0', 'k', 'K', 'e', 'E'].includes(e.key)) {
+    if ((e.metaKey || e.ctrlKey) && ['1', '2', '3', '0', '[', ']', 'k', 'K', 'e', 'E', 'z', 'Z', 'y', 'Y'].includes(e.key)) {
       e.preventDefault();
       post({
         type: 'FLY_SHORTCUT',
@@ -135,7 +160,12 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     }
   });
 
+  window.addEventListener('blur', function () {
+    post({ type: 'FLY_SPACE_KEY', pressed: false });
+  });
+
   window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return;
     var msg = e.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'FLY_SET_MODE') {
@@ -175,7 +205,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
 export function injectPreviewBridge(html: string, artboardId: string): string {
   const bridge = buildPreviewBridgeScript(artboardId)
   if (html.includes('</body>')) {
-    return html.replace('</body>', `${bridge}\n</body>`)
+    return html.replace('</body>', () => `${bridge}\n</body>`)
   }
   return `${html}\n${bridge}`
 }

@@ -22,7 +22,7 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
     await server.stop()
   })
 
-  it('binds exclusively to 127.0.0.1 and injects fly-preview-bridge on HTTP serve only', async () => {
+  it('binds exclusively to 127.0.0.1 and injects secure fly-preview-bridge on HTTP serve only', async () => {
     expect(baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
 
     const res = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
@@ -32,9 +32,9 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
 
     const servedHtml = await res.text()
     expect(servedHtml).toContain('data-fly-bridge="true"')
+    expect(servedHtml).toContain('e.source !== window.parent')
     expect(servedHtml).toContain('Kino Studio')
 
-    // Raw HTML remains clean without preview bridge residue
     const rawHtml = server.getRawHtml(DEMO_PROJECT_ID, 'ab-v1')
     expect(rawHtml).not.toBeNull()
     expect(rawHtml).not.toContain('data-fly-bridge="true"')
@@ -47,21 +47,29 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
     expect(postRes.status).toBe(405)
 
     const traversalRes = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/../secret`)
-    // URL normalization or explicit traversal check blocks non-matching paths
     expect([403, 404]).toContain(traversalRes.status)
 
     const missingRes = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/nonexistent/`)
     expect(missingRes.status).toBe(404)
   })
 
-  it('updates in-memory element text via patchElementHtml safely', async () => {
+  it('escapes &, <, > and $-patterns safely in patchElementHtml and returns false for unknown loc', async () => {
+    const payload = `Price $1 & $' $$ <script>alert(1)</script>`
     const ok = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', 'Hero.tsx:26:6', {
-      text: '精密音频制作 <script>alert(1)</script>',
+      text: payload,
     })
     expect(ok).toBe(true)
 
     const res = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
     const html = await res.text()
-    expect(html).toContain('精密音频制作 &lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).toContain(
+      `Price $1 &amp; $' $$ &lt;script&gt;alert(1)&lt;/script&gt;`,
+    )
+    expect(html).not.toContain('<script>alert(1)</script>')
+
+    const missing = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', 'Nonexistent.tsx:99:1', {
+      text: 'should fail',
+    })
+    expect(missing).toBe(false)
   })
 })

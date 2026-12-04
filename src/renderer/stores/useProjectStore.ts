@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Artboard, ProjectMeta, ProjectTokens } from '@shared/types/domain'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
+import { useHistoryStore } from './useHistoryStore'
 
 interface ProjectState {
   currentProject: ProjectMeta | null
@@ -12,11 +13,13 @@ interface ProjectState {
   loadInitialProject: () => Promise<void>
   openProject: (projectId: string) => Promise<void>
   setActiveArtboardId: (artboardId: string) => void
-  updateProjectTokens: (patch: Partial<ProjectTokens>) => Promise<void>
+  updateProjectTokens: (patch: Partial<ProjectTokens>, recordHistory?: boolean) => Promise<void>
+  applyTokensDirect: (tokens: ProjectTokens) => Promise<void>
   forkVariant: (sourceArtboardId: string) => Promise<Artboard | null>
   rollbackSnapshot: (artboardId: string, snapshotId: string) => Promise<void>
   switchActiveSkill: (skillSlug: string, inheritTokens: boolean) => Promise<void>
-  updateArtboardPosition: (artboardId: string, x: number, y: number) => void
+  setArtboardLocalPosition: (artboardId: string, x: number, y: number) => void
+  commitArtboardPosition: (artboardId: string, x: number, y: number) => Promise<void>
 }
 
 function applyProjectTokensCss(tokens: ProjectTokens): void {
@@ -67,6 +70,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       window.flyApi.canvas.listArtboards({ projectId }),
     ])
     applyProjectTokensCss(proj.tokens)
+    useHistoryStore.getState().clear()
     set({
       currentProject: proj,
       artboards,
@@ -77,15 +81,36 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   setActiveArtboardId: (artboardId) => set({ activeArtboardId: artboardId }),
 
-  updateProjectTokens: async (patch) => {
+  updateProjectTokens: async (patch, recordHistory = true) => {
     const cur = get().currentProject
     if (!cur) return
+    const prevTokens: ProjectTokens = { ...cur.tokens }
     const optimisticTokens: ProjectTokens = { ...cur.tokens, ...patch }
+    if (recordHistory) {
+      useHistoryStore.getState().push({
+        kind: 'tokens',
+        projectId: cur.id,
+        before: prevTokens,
+        after: optimisticTokens,
+      })
+    }
     applyProjectTokensCss(optimisticTokens)
     set({ currentProject: { ...cur, tokens: optimisticTokens } })
     const updated = await window.flyApi.project.updateTokens({
       projectId: cur.id,
       tokens: patch,
+    })
+    set({ currentProject: updated })
+  },
+
+  applyTokensDirect: async (tokens) => {
+    const cur = get().currentProject
+    if (!cur) return
+    applyProjectTokensCss(tokens)
+    set({ currentProject: { ...cur, tokens } })
+    const updated = await window.flyApi.project.updateTokens({
+      projectId: cur.id,
+      tokens,
     })
     set({ currentProject: updated })
   },
@@ -135,13 +160,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set({ currentProject: updated })
   },
 
-  updateArtboardPosition: (artboardId, x, y) => {
-    const cur = get().currentProject
+  setArtboardLocalPosition: (artboardId, x, y) => {
     set((s) => ({
       artboards: s.artboards.map((a) => (a.id === artboardId ? { ...a, x, y } : a)),
     }))
-    if (cur) {
-      window.flyApi.canvas.updatePosition({ projectId: cur.id, artboardId, x, y }).catch(() => {})
-    }
+  },
+
+  commitArtboardPosition: async (artboardId, x, y) => {
+    const cur = get().currentProject
+    if (!cur) return
+    await window.flyApi.canvas.updatePosition({ projectId: cur.id, artboardId, x, y })
   },
 }))

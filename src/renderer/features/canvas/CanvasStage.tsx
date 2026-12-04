@@ -3,13 +3,16 @@ import { useTranslation } from 'react-i18next'
 import { Clock, GitFork, Play, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
-import { useAgentStore } from '../../stores/useAgentStore'
+import type { ShortcutKeyLike } from '../../utils/shortcuts'
 import { useCanvasStore } from '../../stores/useCanvasStore'
+import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
 import {
+  findArtboardByIframeSource,
   getArtboardIframe,
+  getPreviewOrigin,
   postToAllArtboardIframes,
   postToArtboardIframe,
   registerArtboardIframe,
@@ -18,9 +21,13 @@ import {
 interface CanvasStageProps {
   stageViewportRef: React.RefObject<HTMLElement | null>
   onFitStage: () => void
+  onShortcutFromIframe: (keyLike: ShortcutKeyLike) => void
 }
 
-export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) => {
+export const CanvasStage: React.FC<CanvasStageProps> = ({
+  stageViewportRef,
+  onShortcutFromIframe,
+}) => {
   const { t, i18n } = useTranslation()
   const isZh = i18n.language === 'zh'
 
@@ -30,7 +37,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
   const setActiveArtboardId = useProjectStore((s) => s.setActiveArtboardId)
   const forkVariant = useProjectStore((s) => s.forkVariant)
   const rollbackSnapshot = useProjectStore((s) => s.rollbackSnapshot)
-  const updateArtboardPosition = useProjectStore((s) => s.updateArtboardPosition)
+  const setArtboardLocalPosition = useProjectStore((s) => s.setArtboardLocalPosition)
+  const commitArtboardPosition = useProjectStore((s) => s.commitArtboardPosition)
 
   const zoom = useCanvasStore((s) => s.zoom)
   const panX = useCanvasStore((s) => s.panX)
@@ -48,7 +56,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
   const toggleInteractMode = useCanvasStore((s) => s.toggleInteractMode)
   const exitInteractMode = useCanvasStore((s) => s.exitInteractMode)
   const setSelectedElement = useCanvasStore((s) => s.setSelectedElement)
-  const updateSelectedElementComputed = useCanvasStore((s) => s.updateSelectedElementComputed)
   const setInlineAiOpen = useCanvasStore((s) => s.setInlineAiOpen)
   const toggleFilmstrip = useCanvasStore((s) => s.toggleFilmstrip)
   const setSpacePressed = useCanvasStore((s) => s.setSpacePressed)
@@ -63,30 +70,47 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
   const setSetupModalOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
   const setRightInspectorOpen = useWorkbenchStore((s) => s.setRightInspectorOpen)
   const setInspectorTab = useWorkbenchStore((s) => s.setInspectorTab)
-  const setExpandedPrdOpen = useWorkbenchStore((s) => s.setExpandedPrdOpen)
-  const setCmdkOpen = useWorkbenchStore((s) => s.setCmdkOpen)
-  const setLayout = useWorkbenchStore((s) => s.setLayout)
   const showToast = useWorkbenchStore((s) => s.showToast)
   const setCompanionMood = useWorkbenchStore((s) => s.setCompanionMood)
 
-  const sendPrompt = useAgentStore((s) => s.sendPrompt)
-
   const [inlinePrompt, setInlinePrompt] = useState('')
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
-  const dragArtboardRef = useRef<{ id: string; startX: number; startY: number; abX: number; abY: number } | null>(
-    null,
-  )
+  const dragArtboardRef = useRef<{
+    id: string
+    startX: number
+    startY: number
+    abX: number
+    abY: number
+    curX: number
+    curY: number
+  } | null>(null)
 
   const vpSpec = VIEWPORT_SPECS[viewportPreset]
   const hasConfiguredKey = modelRoutes.some((r) => r.hasSecret)
 
-  const zoomAtClientPoint = useCallback(
-    (deltaY: number, clientX: number, clientY: number) => {
+  const processWheelGesture = useCallback(
+    (
+      deltaX: number,
+      deltaY: number,
+      ctrlKey: boolean,
+      metaKey: boolean,
+      clientX: number,
+      clientY: number,
+    ) => {
       const vp = stageViewportRef.current
       if (!vp) return
+      const state = useCanvasStore.getState()
+
+      // Pinch-to-zoom (ctrl/meta) or mouse-wheel vertical step zooms around cursor;
+      // Trackpad two-finger scroll pans smoothly.
+      const shouldZoom = ctrlKey || metaKey || (deltaX === 0 && Math.abs(deltaY) >= 40)
+      if (!shouldZoom) {
+        setTransform(state.zoom, state.panX - deltaX, state.panY - deltaY)
+        return
+      }
+
       const rect = vp.getBoundingClientRect()
       const factor = deltaY < 0 ? 1.07 : 0.935
-      const state = useCanvasStore.getState()
       const nextZoom = Math.min(2.0, Math.max(0.35, state.zoom * factor))
       const relX = clientX - rect.left
       const relY = clientY - rect.top
@@ -99,16 +123,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
     [setTransform, stageViewportRef],
   )
 
-  // Listen for postMessage events from isolated Artboard iframes
+  // Native non-passive wheel listener (eliminates React synthetic passive wheel warnings)
+  useEffect(() => {
+    const vp = stageViewportRef.current
+    if (!vp) return
+    const onNativeWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.artboard-node.interact-mode')) return
+      e.preventDefault()
+      processWheelGesture(e.deltaX, e.deltaY, e.ctrlKey, e.metaKey, e.clientX, e.clientY)
+    }
+    vp.addEventListener('wheel', onNativeWheel, { passive: false })
+    return () => vp.removeEventListener('wheel', onNativeWheel)
+  }, [processWheelGesture, stageViewportRef])
+
+  // Listen for postMessage events ONLY from registered isolated Artboard iframes
   useEffect(() => {
     const onMessage = (ev: MessageEvent<IframeToParentMessage>) => {
+      const expectedOrigin = getPreviewOrigin()
+      if (!expectedOrigin || ev.origin !== expectedOrigin) return
+      const matchedArtboardId = findArtboardByIframeSource(ev.source)
+      if (!matchedArtboardId) return
+
       const data = ev.data
       if (!data || typeof data !== 'object' || !('type' in data)) return
 
       if (data.type === 'FLY_IFRAME_READY') {
         const proj = useProjectStore.getState().currentProject
         if (proj) {
-          postToArtboardIframe(data.artboardId, {
+          postToArtboardIframe(matchedArtboardId, {
             type: 'FLY_APPLY_TOKENS',
             tokens: {
               accent: proj.tokens.accent,
@@ -118,41 +161,40 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
           })
         }
         const curInteract = useCanvasStore.getState().interactArtboardId
-        postToArtboardIframe(data.artboardId, {
+        postToArtboardIframe(matchedArtboardId, {
           type: 'FLY_SET_MODE',
-          mode: curInteract === data.artboardId ? 'interact' : 'design',
+          mode: curInteract === matchedArtboardId ? 'interact' : 'design',
         })
+      } else if (data.type === 'FLY_IFRAME_POINTER_ENTER') {
+        window.dispatchEvent(new CustomEvent('fly:reset-prism-proximity'))
       } else if (data.type === 'FLY_ELEMENT_SELECTED') {
-        setActiveArtboardId(data.element.artboardId)
-        setSelectedElement(data.element)
+        setActiveArtboardId(matchedArtboardId)
+        setSelectedElement({ ...data.element, artboardId: matchedArtboardId })
         setRightInspectorOpen(true)
       } else if (data.type === 'FLY_DESELECT') {
         setSelectedElement(null)
       } else if (data.type === 'FLY_EXIT_INTERACT') {
         exitInteractMode()
-        showToast(isZh ? '已退出 Interact Mode，回到 Design Mode' : 'Returned to Design Mode')
+        showToast(t('toast_exit_interact'))
       } else if (data.type === 'FLY_WHEEL') {
-        const iframeEl = getArtboardIframe(data.artboardId)
+        const iframeEl = getArtboardIframe(matchedArtboardId)
         if (!iframeEl) return
         const iframeRect = iframeEl.getBoundingClientRect()
         const scaleRatio = iframeRect.width / (iframeEl.offsetWidth || iframeRect.width || 1)
         const globalX = iframeRect.left + data.clientX * scaleRatio
         const globalY = iframeRect.top + data.clientY * scaleRatio
-        zoomAtClientPoint(data.deltaY, globalX, globalY)
+        processWheelGesture(
+          data.deltaX,
+          data.deltaY,
+          data.ctrlKey,
+          data.metaKey,
+          globalX,
+          globalY,
+        )
       } else if (data.type === 'FLY_SPACE_KEY') {
         setSpacePressed(data.pressed)
       } else if (data.type === 'FLY_SHORTCUT') {
-        if ((data.metaKey || data.ctrlKey) && data.shiftKey && data.key.toLowerCase() === 'e') {
-          setExpandedPrdOpen(true)
-        } else if ((data.metaKey || data.ctrlKey) && data.key.toLowerCase() === 'k') {
-          setCmdkOpen(true)
-        } else if ((data.metaKey || data.ctrlKey) && data.key === '1') {
-          setLayout('dock')
-        } else if ((data.metaKey || data.ctrlKey) && data.key === '2') {
-          setLayout('split')
-        } else if ((data.metaKey || data.ctrlKey) && data.key === '3') {
-          setLayout('focus')
-        }
+        onShortcutFromIframe(data)
       }
     }
 
@@ -160,16 +202,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
     return () => window.removeEventListener('message', onMessage)
   }, [
     exitInteractMode,
-    isZh,
+    onShortcutFromIframe,
+    processWheelGesture,
     setActiveArtboardId,
-    setCmdkOpen,
-    setExpandedPrdOpen,
-    setLayout,
     setRightInspectorOpen,
     setSelectedElement,
     setSpacePressed,
     showToast,
-    zoomAtClientPoint,
+    t,
   ])
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLElement>) => {
@@ -199,12 +239,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
         const d = dragArtboardRef.current
         const dx = (e.clientX - d.startX) / zoom
         const dy = (e.clientY - d.startY) / zoom
-        updateArtboardPosition(d.id, Math.round(d.abX + dx), Math.round(d.abY + dy))
+        const nextX = Math.round(d.abX + dx)
+        const nextY = Math.round(d.abY + dy)
+        d.curX = nextX
+        d.curY = nextY
+        setArtboardLocalPosition(d.id, nextX, nextY)
       }
     }
     const onMouseUp = () => {
       if (isPanning) setIsPanning(false)
-      if (dragArtboardRef.current) dragArtboardRef.current = null
+      if (dragArtboardRef.current) {
+        const d = dragArtboardRef.current
+        dragArtboardRef.current = null
+        if (d.curX !== d.abX || d.curY !== d.abY) {
+          const proj = useProjectStore.getState().currentProject
+          if (proj) {
+            useHistoryStore.getState().push({
+              kind: 'artboard-move',
+              projectId: proj.id,
+              artboardId: d.id,
+              before: { x: d.abX, y: d.abY },
+              after: { x: d.curX, y: d.curY },
+            })
+          }
+          commitArtboardPosition(d.id, d.curX, d.curY).catch(() => {})
+        }
+      }
     }
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
@@ -212,7 +272,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
     }
-  }, [isPanning, setIsPanning, setTransform, updateArtboardPosition, zoom])
+  }, [commitArtboardPosition, isPanning, setArtboardLocalPosition, setIsPanning, setTransform, zoom])
 
   const selectedArtboard = useMemo(
     () => artboards.find((a) => a.id === selectedElement?.artboardId) ?? null,
@@ -261,27 +321,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
     const text = inlinePrompt.trim()
     setInlinePrompt('')
     setInlineAiOpen(false)
-    if (selectedElement.kind !== 'dynamic') {
-      const nextText = text.slice(0, 28)
-      postToArtboardIframe(selectedElement.artboardId, {
-        type: 'FLY_PATCH_ELEMENT',
-        loc: selectedElement.loc,
-        patch: { text: nextText },
-      })
-      updateSelectedElementComputed({ text: nextText })
-    }
-    await sendPrompt(
-      currentProject.id,
-      `[${selectedElement.loc}] ${text}`,
-      useSettingsStore.getState().preferences.cdpAuditEnabled,
-    )
-    setCompanionMood(
-      'happy',
-      isZh
-        ? `已就地改写 ${selectedElement.loc} ✓`
-        : `Patched ${selectedElement.loc} ✓`,
-      2400,
-    )
+    await window.flyApi.canvas.selectAreaForAI({
+      projectId: currentProject.id,
+      artboardId: selectedElement.artboardId,
+      loc: selectedElement.loc,
+      instruction: text,
+    })
+    showToast(t('toast_inline_ai_queued', { loc: selectedElement.loc }))
+    setCompanionMood('working', t('companion_inline_ai', { loc: selectedElement.loc }))
   }
 
   return (
@@ -289,22 +336,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
       ref={stageViewportRef as React.RefObject<HTMLElement>}
       className={`stage-viewport ${isPanning || spacePressed ? 'panning' : ''}`}
       data-testid="canvas-stage"
-      onWheel={(e) => {
-        const target = e.target as HTMLElement
-        if (target.closest('.artboard-node.interact-mode')) return
-        e.preventDefault()
-        zoomAtClientPoint(e.deltaY, e.clientX, e.clientY)
-      }}
       onMouseDown={handleStageMouseDown}
     >
       {onboardingBannerVisible && !hasConfiguredKey && (
         <div className="onboarding-strip" data-testid="onboarding-strip">
-          <span style={{ color: 'var(--accent)' }}>✦</span>
-          <span>{t('onboard_tip')}</span>
+          <span style={{ color: 'var(--accent)', flexShrink: 0 }}>✦</span>
+          <span className="onboarding-strip-text">{t('onboard_tip')}</span>
           <button
             type="button"
             className="primary-btn"
-            style={{ height: 24, fontSize: 11, padding: '0 10px' }}
+            style={{ height: 24, fontSize: 11, padding: '0 10px', flexShrink: 0 }}
             onClick={() => setSetupModalOpen(true)}
           >
             {t('onboard_btn')}
@@ -312,9 +353,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
           <button
             type="button"
             className="icon-btn"
-            style={{ width: 20, height: 20 }}
+            style={{ width: 20, height: 20, flexShrink: 0 }}
             onClick={dismissOnboardingBanner}
-            aria-label="Dismiss tip"
+            aria-label={t('aria_dismiss_tip')}
           >
             <X size={12} />
           </button>
@@ -337,6 +378,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
           const isInteract = interactArtboardId === ab.id
           const isActive = activeArtboardId === ab.id
           const iframeSrc = previewBaseUrl ? `${previewBaseUrl}${ab.previewPath}` : undefined
+          const originDisplay = isZh ? ab.originLabel : (ab.originLabelEn ?? ab.originLabel)
 
           return (
             <section
@@ -358,6 +400,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                     startY: e.clientY,
                     abX: ab.x,
                     abY: ab.y,
+                    curX: ab.x,
+                    curY: ab.y,
                   }
                 }}
               >
@@ -365,7 +409,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                   <span style={{ color: isActive ? 'var(--accent)' : undefined }}>
                     {isZh ? ab.title : ab.titleEn}
                   </span>
-                  {ab.originLabel && <span className="artboard-origin">{ab.originLabel}</span>}
+                  {originDisplay && <span className="artboard-origin">{originDisplay}</span>}
                   <span className="artboard-dim tabular">
                     {vpSpec.width} × {vpSpec.height}
                   </span>
@@ -379,11 +423,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                       const entering = interactArtboardId !== ab.id
                       toggleInteractMode(ab.id)
                       if (entering) {
-                        showToast(
-                          isZh
-                            ? '已进入 Interact Mode：可真实点击内部 Tab 与按钮（按 Esc 返回）'
-                            : 'Entered Interact Mode (Press Esc for Design Mode)',
-                        )
+                        showToast(t('toast_enter_interact'))
                       }
                     }}
                     data-testid={`interact-toggle-${ab.id}`}
@@ -396,6 +436,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                     type="button"
                     className="ab-btn"
                     onClick={() => toggleFilmstrip(ab.id)}
+                    data-testid={`history-btn-${ab.id}`}
                   >
                     <Clock size={10} />
                     <span>
@@ -411,9 +452,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                       if (forked) {
                         setCompanionMood(
                           'happy',
-                          isZh
-                            ? `已 Fork 新 Variant「${forked.title}」并加载隔离 iframe`
-                            : `Forked Variant "${forked.titleEn}"`,
+                          t('companion_forked', {
+                            name: isZh ? forked.title : forked.titleEn,
+                          }),
                           2600,
                         )
                       }
@@ -473,6 +514,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                 type="button"
                 className="f-btn ai-cta"
                 onClick={() => setInlineAiOpen(!inlineAiOpen)}
+                data-testid="floating-ai-btn"
               >
                 <Sparkles size={11} />
                 <span>{t('fl_ai')}</span>
@@ -541,6 +583,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
               type="button"
               className="icon-btn"
               style={{ width: 24, height: 24 }}
+              aria-label={t('aria_close')}
               onClick={() => toggleFilmstrip(null)}
             >
               <X size={13} />
@@ -549,17 +592,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
           <div className="filmstrip-list">
             {filmstripArtboard.snapshots.map((snap) => {
               const isCurrent = filmstripArtboard.activeSnapshotId === snap.id
+              const snapLabel = isZh ? snap.label : (snap.labelEn ?? snap.label)
               return (
-                <div
-                  key={snap.id}
-                  className={`snap-card ${isCurrent ? 'active' : ''}`}
-                >
+                <div key={snap.id} className={`snap-card ${isCurrent ? 'active' : ''}`}>
                   <div className="snap-thumb">
                     <div className="snap-bar accent" style={{ background: snap.accentHex }} />
                     <div className="snap-bar" />
                   </div>
                   <div className="snap-meta">
-                    <strong className="truncate">{snap.label}</strong>
+                    <strong className="truncate">{snapLabel}</strong>
                     <span className="tabular" style={{ color: 'var(--text-muted)' }}>
                       {snap.timestamp}
                     </span>
@@ -570,11 +611,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                       className="ab-btn"
                       onClick={async () => {
                         await rollbackSnapshot(filmstripArtboard.id, snap.id)
-                        showToast(
-                          isZh
-                            ? `已恢复 Snapshot「${snap.label}」`
-                            : `Restored Snapshot "${snap.label}"`,
-                        )
+                        showToast(t('toast_snapshot_restored', { label: snapLabel }))
                       }}
                     >
                       {t('snap_restore')}
@@ -584,7 +621,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ stageViewportRef }) =>
                       className="ab-btn"
                       onClick={async () => {
                         await forkVariant(filmstripArtboard.id)
-                        showToast(isZh ? '已从 Snapshot Fork 新 Variant 上画布' : 'Forked Variant to stage')
+                        showToast(t('toast_snapshot_forked'))
                       }}
                     >
                       ⑂ {t('snap_fork')}

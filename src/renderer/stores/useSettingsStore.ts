@@ -14,6 +14,7 @@ import type {
   ModelConnectionTestResult,
   ModelRouteConfig,
 } from '@shared/types/domain'
+import { setPreviewOrigin } from '../features/canvas/iframeRegistry'
 import i18n from '../i18n'
 
 interface SettingsState {
@@ -24,6 +25,7 @@ interface SettingsState {
   runtime: AppSettingsSnapshot['runtime']
   hydrated: boolean
   hydrate: () => Promise<AppSettingsSnapshot>
+  applySyncedPreferences: (prefs: AppPreferences) => void
   setTheme: (theme: AppTheme) => Promise<void>
   setLocale: (locale: AppLocale) => Promise<void>
   toggleCompanionVisible: () => Promise<void>
@@ -81,6 +83,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     ])
     document.documentElement.setAttribute('data-theme', config.preferences.theme)
     await i18n.changeLanguage(config.preferences.locale)
+    setPreviewOrigin(config.runtime.previewBaseUrl)
     set({
       preferences: config.preferences,
       modelRoutes: config.modelRoutes,
@@ -90,6 +93,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       hydrated: true,
     })
     return config
+  },
+
+  applySyncedPreferences: (prefs) => {
+    document.documentElement.setAttribute('data-theme', prefs.theme)
+    set({ preferences: prefs })
   },
 
   setTheme: async (theme) => {

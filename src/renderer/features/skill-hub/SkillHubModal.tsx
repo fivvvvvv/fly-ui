@@ -38,7 +38,12 @@ export const SkillHubModal: React.FC = () => {
           <Sparkles size={14} style={{ color: 'var(--accent)' }} />
           <span>{t('skill_modal_title')}</span>
         </div>
-        <button type="button" className="icon-btn" onClick={() => setOpen(false)}>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={t('aria_close')}
+          onClick={() => setOpen(false)}
+        >
           <X size={14} />
         </button>
       </div>
@@ -67,16 +72,17 @@ export const SkillHubModal: React.FC = () => {
                 onClick={async () => {
                   await switchActiveSkill(sk.slug, inheritTokens)
                   showToast(
-                    lang === 'zh'
-                      ? `已切换 Design Skill 基底至 ${sk.name}${inheritTokens ? '（继承 Project Tokens）' : ''}`
-                      : `Switched Design Skill to ${sk.name}`,
+                    t('toast_skill_switched', {
+                      name: sk.name,
+                      inherit: inheritTokens ? t('toast_skill_inherit_suffix') : '',
+                    }),
                   )
                 }}
               >
                 <div className="tile-head">
                   <span>{sk.name}</span>
                   <span className={`tag ${active ? 'live' : ''}`}>
-                    {active ? (lang === 'zh' ? '已激活' : 'Active') : lang === 'zh' ? '已预置' : 'Bundled'}
+                    {active ? t('skill_active_tag') : t('skill_bundled_tag')}
                   </span>
                 </div>
                 <div className="tile-desc">{sk.summary[lang]}</div>
@@ -104,7 +110,7 @@ export const SkillHubModal: React.FC = () => {
               style={{ height: 24, fontSize: 11 }}
               onClick={async () => {
                 const res = await window.flyApi.skill.importLocal({ sourcePath: '~/Downloads/skill' })
-                showToast(res.message)
+                showToast(lang === 'en' ? (res.messageEn ?? res.message) : res.message)
               }}
             >
               {t('skill_import')}
@@ -116,7 +122,7 @@ export const SkillHubModal: React.FC = () => {
           className="prop-input"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search skillhub.cn / ClawHub: editorial, mobile-ios..."
+          placeholder={t('skill_search_ph')}
         />
 
         <div className="card-grid-2">
@@ -130,10 +136,10 @@ export const SkillHubModal: React.FC = () => {
                   style={{ height: 22, fontSize: 11, padding: '0 8px' }}
                   onClick={async () => {
                     const res = await window.flyApi.skill.install({ slug: mk.slug })
-                    showToast(res.message)
+                    showToast(lang === 'en' ? (res.messageEn ?? res.message) : res.message)
                   }}
                 >
-                  {lang === 'zh' ? 'Mock 安装' : 'Mock Install'}
+                  {t('skill_install_mock')}
                 </button>
               </div>
               <div className="tile-desc">{mk.summary[lang]}</div>
@@ -144,7 +150,7 @@ export const SkillHubModal: React.FC = () => {
 
       <div className="modal-foot">
         <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          L1/L2 安全沙箱与网络拉取将在 Phase 2 完整激活
+          {t('skill_footer_note')}
         </span>
         <button type="button" className="primary-btn" onClick={() => setOpen(false)}>
           {t('btn_done')}

@@ -1,6 +1,55 @@
 export const APP_THEMES = ['obsidian', 'warm', 'crystal', 'alabaster'] as const
 export type AppTheme = (typeof APP_THEMES)[number]
 
+export interface AppThemeMeta {
+  id: AppTheme
+  isDark: boolean
+  swatch: string
+  sidebarBg: string
+  symbolColor: string
+  stageBg: string
+  labelKey: 'theme_obsidian' | 'theme_warm' | 'theme_crystal' | 'theme_alabaster'
+}
+
+export const APP_THEME_METADATA: Record<AppTheme, AppThemeMeta> = {
+  obsidian: {
+    id: 'obsidian',
+    isDark: true,
+    swatch: '#0E0E11',
+    sidebarBg: '#111216',
+    symbolColor: '#F4F4F6',
+    stageBg: '#070709',
+    labelKey: 'theme_obsidian',
+  },
+  warm: {
+    id: 'warm',
+    isDark: true,
+    swatch: '#1B1B19',
+    sidebarBg: '#151412',
+    symbolColor: '#F3F1EC',
+    stageBg: '#0B0B0A',
+    labelKey: 'theme_warm',
+  },
+  crystal: {
+    id: 'crystal',
+    isDark: false,
+    swatch: '#E8EEF6',
+    sidebarBg: '#EBF0F7',
+    symbolColor: '#0F172A',
+    stageBg: '#E4E8EE',
+    labelKey: 'theme_crystal',
+  },
+  alabaster: {
+    id: 'alabaster',
+    isDark: false,
+    swatch: '#EBE6DC',
+    sidebarBg: '#EDE8DF',
+    symbolColor: '#1C1917',
+    stageBg: '#E6E2DA',
+    labelKey: 'theme_alabaster',
+  },
+}
+
 export const WORKBENCH_LAYOUTS = ['dock', 'split', 'focus'] as const
 export type WorkbenchLayout = (typeof WORKBENCH_LAYOUTS)[number]
 
@@ -56,6 +105,7 @@ export const VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
 export interface ProviderPresetMeta {
   id: ModelProviderId
   name: string
+  displayName: { zh: string; en: string }
   badge: { zh: string; en: string }
   recommended?: boolean
   desc: { zh: string; en: string }
@@ -69,6 +119,7 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   {
     id: 'anthropic',
     name: 'Anthropic Claude',
+    displayName: { zh: 'Anthropic Claude', en: 'Anthropic Claude' },
     badge: { zh: '推荐', en: 'Recommended' },
     recommended: true,
     desc: { zh: '审美与前端结构最稳', en: 'Top aesthetic & frontend structure' },
@@ -80,6 +131,7 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
+    displayName: { zh: 'Google Gemini', en: 'Google Gemini' },
     badge: { zh: '多模态强', en: 'Multimodal' },
     desc: { zh: 'CDP 视觉自检性价比高', en: 'High value for CDP visual audit' },
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
@@ -89,7 +141,8 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   },
   {
     id: 'openai',
-    name: 'OpenAI / 兼容中转',
+    name: 'OpenAI / Compatible',
+    displayName: { zh: 'OpenAI / 兼容中转', en: 'OpenAI / Compatible' },
     badge: { zh: '兼容协议', en: 'Compatible' },
     desc: { zh: '支持自定义 Base URL', en: 'Supports custom Base URL' },
     defaultBaseUrl: 'https://api.openai.com/v1',
@@ -99,7 +152,8 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   },
   {
     id: 'ollama',
-    name: '本地 Ollama',
+    name: 'Local Ollama',
+    displayName: { zh: '本地 Ollama', en: 'Local Ollama' },
     badge: { zh: '离线', en: 'Local' },
     desc: { zh: '纯本机推理零网络依赖', en: '100% local offline inference' },
     defaultBaseUrl: 'http://127.0.0.1:11434',
@@ -109,9 +163,21 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   },
 ]
 
+export const ALLOWED_MODEL_URL_PROTOCOLS = new Set(['http:', 'https:'])
+
+export function isHttpOrHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim())
+    return ALLOWED_MODEL_URL_PROTOCOLS.has(parsed.protocol)
+  } catch {
+    return false
+  }
+}
+
 export const ERROR_CODES = {
   INVALID_PAYLOAD: 'FLY_INVALID_PAYLOAD',
   ENCRYPTION_UNAVAILABLE: 'FLY_ENCRYPTION_UNAVAILABLE',
+  SECRET_REQUIRED: 'FLY_SECRET_REQUIRED',
   NOT_FOUND: 'FLY_NOT_FOUND',
   PHASE_NOT_IMPLEMENTED: 'FLY_PHASE_NOT_IMPLEMENTED',
 } as const

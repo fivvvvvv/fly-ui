@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ColorField,
@@ -6,19 +6,23 @@ import {
   StudioTabs,
 } from '../../components/ui/StudioPrimitives'
 import { useCanvasStore } from '../../stores/useCanvasStore'
+import { type ElementPatchValues, useHistoryStore } from '../../stores/useHistoryStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
 import { postToArtboardIframe } from '../canvas/iframeRegistry'
 
 const QUICK_TOKENS = [
-  { hex: '#2563EB', label: '钴蓝 #2563EB' },
-  { hex: '#0D9488', label: '松石 #0D9488' },
-  { hex: '#EA580C', label: '信号橙 #EA580C' },
-  { hex: '#18181B', label: '纯炭 #18181B' },
-]
+  { hex: '#2563EB', key: 'qt_cobalt' },
+  { hex: '#0D9488', key: 'qt_teal' },
+  { hex: '#EA580C', key: 'qt_signal' },
+  { hex: '#18181B', key: 'qt_mono' },
+] as const
 
 export const RightInspector: React.FC = () => {
   const { t } = useTranslation()
+  const textFieldId = useId()
+  const radiusRangeId = useId()
+
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
   const inspectorTab = useWorkbenchStore((s) => s.inspectorTab)
   const setInspectorTab = useWorkbenchStore((s) => s.setInspectorTab)
@@ -32,15 +36,31 @@ export const RightInspector: React.FC = () => {
 
   const isDynamic = selectedElement?.kind === 'dynamic'
 
-  const applyElementPatch = (patch: {
-    text?: string
-    color?: string
-    backgroundColor?: string
-    fontSize?: number
-    borderRadius?: number
-    padding?: number
-  }) => {
+  const applyElementPatch = (patch: ElementPatchValues) => {
     if (!selectedElement || !currentProject) return
+
+    const before: ElementPatchValues = {
+      ...(patch.text !== undefined ? { text: selectedElement.computed.text } : {}),
+      ...(patch.color !== undefined ? { color: selectedElement.computed.color } : {}),
+      ...(patch.backgroundColor !== undefined
+        ? { backgroundColor: selectedElement.computed.backgroundColor }
+        : {}),
+      ...(patch.fontSize !== undefined ? { fontSize: selectedElement.computed.fontSize } : {}),
+      ...(patch.borderRadius !== undefined
+        ? { borderRadius: selectedElement.computed.borderRadius }
+        : {}),
+      ...(patch.padding !== undefined ? { padding: selectedElement.computed.paddingTop } : {}),
+    }
+
+    useHistoryStore.getState().push({
+      kind: 'element-patch',
+      projectId: currentProject.id,
+      artboardId: selectedElement.artboardId,
+      loc: selectedElement.loc,
+      before,
+      after: patch,
+    })
+
     postToArtboardIframe(selectedElement.artboardId, {
       type: 'FLY_PATCH_ELEMENT',
       loc: selectedElement.loc,
@@ -64,7 +84,9 @@ export const RightInspector: React.FC = () => {
       .catch(() => {})
   }
 
-  const targetLine = selectedElement ? parseInt(selectedElement.loc.split(':')[1] ?? '38', 10) || 38 : 38
+  const targetLine = selectedElement
+    ? parseInt(selectedElement.loc.split(':')[1] ?? '38', 10) || 38
+    : 38
   const filePart = selectedElement ? selectedElement.loc.split(':')[0] : 'Hero.tsx'
 
   return (
@@ -124,9 +146,13 @@ export const RightInspector: React.FC = () => {
                 )}
 
                 <div className="prop-row">
-                  <label className="prop-label">{t('prop_text')}</label>
+                  <label htmlFor={textFieldId} className="prop-label">
+                    {t('prop_text')}
+                  </label>
                   <input
+                    id={textFieldId}
                     className="prop-input"
+                    data-testid="inspector-text-input"
                     value={selectedElement.computed.text}
                     disabled={isDynamic}
                     onChange={(e) => applyElementPatch({ text: e.target.value })}
@@ -214,8 +240,11 @@ export const RightInspector: React.FC = () => {
             />
 
             <div className="prop-row">
-              <label className="prop-label">{t('tok_radius')}</label>
+              <label htmlFor={radiusRangeId} className="prop-label">
+                {t('tok_radius')}
+              </label>
               <input
+                id={radiusRangeId}
                 type="range"
                 min={0}
                 max={24}
@@ -235,7 +264,7 @@ export const RightInspector: React.FC = () => {
                   className="style-chip"
                   onClick={() => updateProjectTokens({ accent: qt.hex }).catch(() => {})}
                 >
-                  {qt.label}
+                  {t(qt.key)} {qt.hex}
                 </button>
               ))}
             </div>

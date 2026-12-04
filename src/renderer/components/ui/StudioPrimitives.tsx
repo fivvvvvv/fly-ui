@@ -1,5 +1,5 @@
-import React, { useRef } from 'react'
-import { Dialog, Popover, Switch, Tabs, Tooltip } from 'radix-ui'
+import React, { useEffect, useId, useRef } from 'react'
+import { ContextMenu, Dialog, DropdownMenu, Popover, Switch, Tabs, Tooltip } from 'radix-ui'
 
 export interface StudioDialogProps {
   open: boolean
@@ -20,6 +20,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({
   prismatic = false,
   children,
 }) => {
+  const descId = useId()
   const cardClass =
     maxWidthClass === 'narrow'
       ? 'modal-card narrow'
@@ -28,9 +29,16 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({
         : 'modal-card'
 
   const contentNode = (
-    <Dialog.Content className={cardClass} aria-describedby={description ? undefined : undefined}>
+    <Dialog.Content
+      className={cardClass}
+      aria-describedby={description ? descId : undefined}
+    >
       {title && <Dialog.Title className="sr-only">{title}</Dialog.Title>}
-      {description && <Dialog.Description className="sr-only">{description}</Dialog.Description>}
+      {description && (
+        <Dialog.Description id={descId} className="sr-only">
+          {description}
+        </Dialog.Description>
+      )}
       {children}
     </Dialog.Content>
   )
@@ -48,18 +56,32 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({
 
 const PrismModalWrap: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const wrapRef = useRef<HTMLDivElement>(null)
+  const rafRef = useRef<number>(0)
+  const coordsRef = useRef({ x: 0, y: 0 })
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    }
+  }, [])
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = wrapRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const x = e.clientX - rect.left
-    const y = e.clientY - rect.top
-    el.style.setProperty('--mx', `${x.toFixed(1)}px`)
-    el.style.setProperty('--my', `${y.toFixed(1)}px`)
-    el.style.setProperty('--prism-prox', '1')
-    const angle = Math.atan2(y - rect.height / 2, x - rect.width / 2) * (180 / Math.PI) + 90
-    el.style.setProperty('--prism-angle', `${angle.toFixed(1)}deg`)
+    coordsRef.current = { x: e.clientX, y: e.clientY }
+    if (rafRef.current) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0
+      const el = wrapRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) return
+      const x = coordsRef.current.x - rect.left
+      const y = coordsRef.current.y - rect.top
+      el.style.setProperty('--mx', `${x.toFixed(1)}px`)
+      el.style.setProperty('--my', `${y.toFixed(1)}px`)
+      el.style.setProperty('--prism-prox', '1')
+      const angle = Math.atan2(y - rect.height / 2, x - rect.width / 2) * (180 / Math.PI) + 90
+      el.style.setProperty('--prism-angle', `${angle.toFixed(1)}deg`)
+    })
   }
 
   return (
@@ -67,7 +89,13 @@ const PrismModalWrap: React.FC<{ children: React.ReactNode }> = ({ children }) =
       ref={wrapRef}
       className="prism-modal-wrap"
       onPointerMove={handlePointerMove}
-      onPointerLeave={() => wrapRef.current?.style.setProperty('--prism-prox', '0.5')}
+      onPointerLeave={() => {
+        if (rafRef.current) {
+          cancelAnimationFrame(rafRef.current)
+          rafRef.current = 0
+        }
+        wrapRef.current?.style.setProperty('--prism-prox', '0')
+      }}
     >
       {children}
     </div>
@@ -75,8 +103,9 @@ const PrismModalWrap: React.FC<{ children: React.ReactNode }> = ({ children }) =
 }
 
 export const StudioTabs = Tabs
-
 export const StudioPopover = Popover
+export const StudioContextMenu = ContextMenu
+export const StudioDropdownMenu = DropdownMenu
 
 export const StudioTooltip: React.FC<{
   content: string
@@ -87,7 +116,7 @@ export const StudioTooltip: React.FC<{
     <Tooltip.Portal>
       <Tooltip.Content
         sideOffset={6}
-        className="z-[150] rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-popover)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+        className="z-[150] rounded-[6px] border border-[var(--border-floating)] bg-[var(--bg-popover)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop-blur-md"
       >
         {content}
       </Tooltip.Content>
@@ -147,8 +176,8 @@ export function SegmentedControl<T extends string>({
 }
 
 /**
- * Precision design-tool numeric input supporting horizontal drag scrubbing on its label
- * and tabular monospace numbers (ADR 0001).
+ * Precision design-tool numeric input supporting horizontal drag scrubbing with
+ * pointer capture (never drops over iframes) and tabular monospace numbers (ADR 0001).
  */
 export const ScrubNumberInput: React.FC<{
   label: string
@@ -158,37 +187,50 @@ export const ScrubNumberInput: React.FC<{
   disabled?: boolean
   onChange: (next: number) => void
 }> = ({ label, value, min = 0, max = 200, disabled, onChange }) => {
+  const inputId = useId()
   const startXRef = useRef(0)
   const startValRef = useRef(value)
+  const draggingRef = useRef(false)
 
   const handleLabelPointerDown = (e: React.PointerEvent<HTMLLabelElement>) => {
     if (disabled) return
     e.preventDefault()
+    draggingRef.current = true
     startXRef.current = e.clientX
     startValRef.current = value
-    const onMove = (ev: PointerEvent) => {
-      const delta = Math.round((ev.clientX - startXRef.current) / 3)
-      const clamped = Math.min(max, Math.max(min, startValRef.current + delta))
-      onChange(clamped)
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+
+  const handleLabelPointerMove = (e: React.PointerEvent<HTMLLabelElement>) => {
+    if (!draggingRef.current) return
+    const delta = Math.round((e.clientX - startXRef.current) / 3)
+    const clamped = Math.min(max, Math.max(min, startValRef.current + delta))
+    onChange(clamped)
+  }
+
+  const handleLabelPointerUp = (e: React.PointerEvent<HTMLLabelElement>) => {
+    if (!draggingRef.current) return
+    draggingRef.current = false
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
     }
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
   }
 
   return (
     <div className="prop-row">
       <label
+        htmlFor={inputId}
         className="prop-label cursor-ew-resize select-none"
         title="Drag horizontally to scrub value"
         onPointerDown={handleLabelPointerDown}
+        onPointerMove={handleLabelPointerMove}
+        onPointerUp={handleLabelPointerUp}
+        onPointerCancel={handleLabelPointerUp}
       >
         {label}
       </label>
       <input
+        id={inputId}
         type="number"
         className="prop-input tabular"
         value={value}
@@ -212,19 +254,24 @@ export const ColorField: React.FC<{
   disabled?: boolean
   onChange: (hex: string) => void
 }> = ({ label, value, disabled, onChange }) => {
+  const inputId = useId()
   const safeColor = /^#[0-9A-Fa-f]{6}$/.test(value) ? value : '#2563EB'
   return (
     <div className="prop-row">
-      <label className="prop-label">{label}</label>
+      <label htmlFor={inputId} className="prop-label">
+        {label}
+      </label>
       <div className="color-field">
         <input
           type="color"
           className="color-swatch-input"
           value={safeColor}
           disabled={disabled}
+          aria-label={`${label} swatch`}
           onChange={(e) => onChange(e.target.value.toUpperCase())}
         />
         <input
+          id={inputId}
           type="text"
           className="prop-input tabular"
           value={value}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Tooltip } from 'radix-ui'
 import { CanvasStage } from '../features/canvas/CanvasStage'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
@@ -14,11 +15,14 @@ import { CommandPaletteModal } from '../features/workbench/CommandPaletteModal'
 import { TopBar } from '../features/workbench/TopBar'
 import { useAgentStore } from '../stores/useAgentStore'
 import { useCanvasStore } from '../stores/useCanvasStore'
+import { useHistoryStore } from '../stores/useHistoryStore'
 import { useProjectStore } from '../stores/useProjectStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
 import { useWorkbenchStore } from '../stores/useWorkbenchStore'
+import { dispatchGlobalShortcut, type ShortcutKeyLike } from '../utils/shortcuts'
 
 export const App: React.FC = () => {
+  const { t } = useTranslation()
   const stageViewportRef = useRef<HTMLElement | null>(null)
   const resizerDraggingRef = useRef(false)
 
@@ -28,22 +32,27 @@ export const App: React.FC = () => {
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
   const toastMessage = useWorkbenchStore((s) => s.toastMessage)
   const setLayout = useWorkbenchStore((s) => s.setLayout)
+  const consumeSkipNextAutoFit = useWorkbenchStore((s) => s.consumeSkipNextAutoFit)
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel)
   const setRightInspectorOpen = useWorkbenchStore((s) => s.setRightInspectorOpen)
   const setSplitLeftWidth = useWorkbenchStore((s) => s.setSplitLeftWidth)
   const setExpandedPrdOpen = useWorkbenchStore((s) => s.setExpandedPrdOpen)
   const setCmdkOpen = useWorkbenchStore((s) => s.setCmdkOpen)
+  const showToast = useWorkbenchStore((s) => s.showToast)
 
   const hydrate = useSettingsStore((s) => s.hydrate)
+  const applySyncedPreferences = useSettingsStore((s) => s.applySyncedPreferences)
   const loadInitialProject = useProjectStore((s) => s.loadInitialProject)
   const artboards = useProjectStore((s) => s.artboards)
   const setActiveArtboardId = useProjectStore((s) => s.setActiveArtboardId)
 
+  const filmstripArtboardId = useCanvasStore((s) => s.filmstripArtboardId)
   const fitStage = useCanvasStore((s) => s.fitStage)
   const setTransform = useCanvasStore((s) => s.setTransform)
   const exitInteractMode = useCanvasStore((s) => s.exitInteractMode)
   const setSelectedElement = useCanvasStore((s) => s.setSelectedElement)
   const setSpacePressed = useCanvasStore((s) => s.setSpacePressed)
+  const setIsPanning = useCanvasStore((s) => s.setIsPanning)
 
   const handleStreamEvent = useAgentStore((s) => s.handleStreamEvent)
 
@@ -72,7 +81,60 @@ export const App: React.FC = () => {
     [setActiveArtboardId, setTransform],
   )
 
-  // Initial hydration from SQLite + safeStorage + preview server
+  const handleGlobalShortcut = useCallback(
+    (keyLike: ShortcutKeyLike): boolean => {
+      return dispatchGlobalShortcut(keyLike, {
+        onTogglePrdEditor: () =>
+          setExpandedPrdOpen(!useWorkbenchStore.getState().expandedPrdOpen),
+        onToggleCmdk: () => setCmdkOpen(!useWorkbenchStore.getState().cmdkOpen),
+        onSetLayout: (next) => setLayout(next),
+        onToggleLeft: () => toggleLeftPanel(),
+        onToggleRight: () =>
+          setRightInspectorOpen(!useWorkbenchStore.getState().rightInspectorOpen),
+        onFitStage: () => runFitStage(),
+        onUndo: () => {
+          useHistoryStore
+            .getState()
+            .undo()
+            .then((ok) => {
+              if (ok) showToast(t('toast_undone'))
+            })
+            .catch(() => {})
+        },
+        onRedo: () => {
+          useHistoryStore
+            .getState()
+            .redo()
+            .then((ok) => {
+              if (ok) showToast(t('toast_redone'))
+            })
+            .catch(() => {})
+        },
+        onEscape: () => {
+          if (useCanvasStore.getState().interactArtboardId) {
+            exitInteractMode()
+            return
+          }
+          setSelectedElement(null)
+          postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
+        },
+      })
+    },
+    [
+      exitInteractMode,
+      runFitStage,
+      setCmdkOpen,
+      setExpandedPrdOpen,
+      setLayout,
+      setRightInspectorOpen,
+      setSelectedElement,
+      showToast,
+      t,
+      toggleLeftPanel,
+    ],
+  )
+
+  // Initial hydration from SQLite + safeStorage + preview server + live system theme sync
   useEffect(() => {
     let mounted = true
     ;(async () => {
@@ -86,63 +148,63 @@ export const App: React.FC = () => {
       console.error('[Fly-UI] Renderer hydration failed:', err)
     })
 
-    const unsubscribe = window.flyApi.agent.onStreamEvent(handleStreamEvent)
+    const unsubAgent = window.flyApi.agent.onStreamEvent(handleStreamEvent)
+    const unsubTheme = window.flyApi.settings.onThemeSync(applySyncedPreferences)
     return () => {
       mounted = false
-      unsubscribe()
+      unsubAgent()
+      unsubTheme()
     }
-  }, [handleStreamEvent, hydrate, loadInitialProject, runFitStage, setLayout, setSplitLeftWidth])
+  }, [
+    applySyncedPreferences,
+    handleStreamEvent,
+    hydrate,
+    loadInitialProject,
+    runFitStage,
+    setLayout,
+    setSplitLeftWidth,
+  ])
 
-  // Re-fit gently when artboards initial load finishes
+  // Re-fit when switching back to Canvas Stage unless explicitly jumping to a specific Artboard
   useEffect(() => {
     if (artboards.length > 0 && layout !== 'focus') {
+      if (consumeSkipNextAutoFit()) {
+        return undefined
+      }
       const timer = setTimeout(runFitStage, 120)
       return () => clearTimeout(timer)
     }
     return undefined
-  }, [artboards.length, layout, runFitStage])
+  }, [artboards.length, consumeSkipNextAutoFit, layout, runFitStage])
 
-  // Global keyboard shortcuts (DESIGN_SYSTEM.md Sec 4.3)
+  // Global keyboard shortcuts & Space-pan blur safety reset
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const activeTag = document.activeElement?.tagName ?? ''
       const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA'
 
       if (e.code === 'Space' && !inInput) {
+        e.preventDefault()
         setSpacePressed(true)
+        return
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
+      // Preserve native text undo/redo inside text inputs
+      const lower = e.key.toLowerCase()
+      if (inInput && (e.metaKey || e.ctrlKey) && (lower === 'z' || lower === 'y')) {
+        return
+      }
+
+      if (
+        handleGlobalShortcut({
+          key: e.key,
+          code: e.code,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          shiftKey: e.shiftKey,
+        })
+      ) {
         e.preventDefault()
-        setExpandedPrdOpen(!useWorkbenchStore.getState().expandedPrdOpen)
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setCmdkOpen(!useWorkbenchStore.getState().cmdkOpen)
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '1') {
-        e.preventDefault()
-        setLayout('dock')
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '2') {
-        e.preventDefault()
-        setLayout('split')
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '3') {
-        e.preventDefault()
-        setLayout('focus')
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '[') {
-        e.preventDefault()
-        toggleLeftPanel()
-      } else if ((e.metaKey || e.ctrlKey) && e.key === ']') {
-        e.preventDefault()
-        setRightInspectorOpen(!useWorkbenchStore.getState().rightInspectorOpen)
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '0') {
-        e.preventDefault()
-        runFitStage()
-      } else if (e.key === 'Escape') {
-        if (useCanvasStore.getState().interactArtboardId) {
-          exitInteractMode()
-          return
-        }
-        setSelectedElement(null)
-        postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
       }
     }
 
@@ -150,23 +212,26 @@ export const App: React.FC = () => {
       if (e.code === 'Space') setSpacePressed(false)
     }
 
+    const resetPanState = () => {
+      setSpacePressed(false)
+      setIsPanning(false)
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) resetPanState()
+    }
+
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', resetPanState)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', resetPanState)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [
-    exitInteractMode,
-    runFitStage,
-    setCmdkOpen,
-    setExpandedPrdOpen,
-    setLayout,
-    setRightInspectorOpen,
-    setSelectedElement,
-    setSpacePressed,
-    toggleLeftPanel,
-  ])
+  }, [handleGlobalShortcut, setIsPanning, setSpacePressed])
 
   // Split sidebar drag resizer (300px–560px)
   useEffect(() => {
@@ -195,6 +260,7 @@ export const App: React.FC = () => {
     layout === 'dock' && leftDrawerOpen ? 'drawer-open' : '',
     layout === 'split' && !splitLeftOpen ? 'left-collapsed' : '',
     rightInspectorOpen ? 'inspector-open' : '',
+    filmstripArtboardId ? 'filmstrip-open' : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -216,7 +282,11 @@ export const App: React.FC = () => {
             }}
           />
 
-          <CanvasStage stageViewportRef={stageViewportRef} onFitStage={runFitStage} />
+          <CanvasStage
+            stageViewportRef={stageViewportRef}
+            onFitStage={runFitStage}
+            onShortcutFromIframe={handleGlobalShortcut}
+          />
 
           <FocusArtboardRail onFocusArtboard={focusArtboard} />
 

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   APP_THEMES,
   COMPANION_SPECIES,
+  isHttpOrHttpsUrl,
   LOCALES,
   MODEL_PROVIDERS,
   MODEL_ROLE_SLOTS,
@@ -150,12 +151,19 @@ export const ExportTargetInputSchema = z.object({
   scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
 })
 
+export const HttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(300)
+  .refine(isHttpOrHttpsUrl, { message: 'Base URL must use http: or https: protocol' })
+
 export const SaveModelRouteInputSchema = z.object({
   id: z.string().trim().min(1).optional(),
   roleSlot: z.enum(MODEL_ROLE_SLOTS),
   provider: z.enum(MODEL_PROVIDERS),
   label: z.string().trim().min(1).max(100),
-  baseUrl: z.string().trim().min(1).max(300),
+  baseUrl: HttpUrlSchema,
   modelName: z.string().trim().min(1).max(120),
   priority: z.number().int().min(1).max(20).default(1),
   enabled: z.boolean().default(true),
@@ -168,7 +176,7 @@ export const DeleteModelRouteInputSchema = z.object({
 
 export const SetSecretInputSchema = z.object({
   keyId: z.string().trim().min(1).max(120),
-  plaintext: z.string().min(1).max(4096),
+  plaintext: z.string().trim().min(1).max(4096),
 })
 
 export const HasSecretInputSchema = z.object({
@@ -177,7 +185,7 @@ export const HasSecretInputSchema = z.object({
 
 export const TestConnectionInputSchema = z.object({
   provider: z.enum(MODEL_PROVIDERS),
-  baseUrl: z.string().trim().min(1).max(300),
+  baseUrl: HttpUrlSchema,
   modelName: z.string().trim().min(1).max(120),
   secretRef: z.string().trim().min(1).optional(),
   candidateApiKey: z.string().max(4096).optional(),

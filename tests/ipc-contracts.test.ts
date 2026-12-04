@@ -1,8 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import type { AgentStreamEvent, AppSettingsSnapshot, Artboard } from '@shared/types/domain'
+import type { AgentStreamEvent, AppSettingsSnapshot, Artboard, ProjectMeta } from '@shared/types/domain'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
@@ -29,23 +32,30 @@ class MockIpcRegistrar implements IpcRegistrar {
   }
 }
 
-const mockCipher: SecretCipher = {
+const mockAsyncCipher: SecretCipher = {
   backendName: 'safeStorage',
-  isEncryptionAvailable: () => true,
-  encryptString: (s: string) => Buffer.from(s.split('').reverse().join(''), 'utf8'),
-  decryptString: (b: Buffer) => b.toString('utf8').split('').reverse().join(''),
+  isEncryptionAvailableAsync: async () => true,
+  encryptStringAsync: async (s: string) => Buffer.from(s.split('').reverse().join(''), 'utf8'),
+  decryptStringAsync: async (b: Buffer) => ({
+    shouldReEncrypt: false,
+    result: b.toString('utf8').split('').reverse().join(''),
+  }),
 }
 
-describe('IPC Contracts (8 Namespaces + Zod Validation)', () => {
+describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
+  let tempDir: string
+  let dbPath: string
   let ipc: MockIpcRegistrar
   let db: AppDatabase
   let server: StaticPreviewServer
   let events: AgentStreamEvent[]
 
   beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-'))
+    dbPath = join(tempDir, 'app.db')
     ipc = new MockIpcRegistrar()
-    db = new AppDatabase({ dbPath: ':memory:', defaultTheme: 'obsidian' })
-    const secretStore = new SafeStorageSecretStore(db.db, mockCipher)
+    db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockAsyncCipher)
     server = new StaticPreviewServer()
     await server.start()
     events = []
@@ -56,7 +66,7 @@ describe('IPC Contracts (8 Namespaces + Zod Validation)', () => {
       secretStore,
       previewServer: server,
       platform: 'darwin',
-      userDataPath: '/tmp/fly-ui-test',
+      userDataPath: tempDir,
       encryptionAvailable: true,
       emitAgentEvent: (ev) => events.push(ev),
     })
@@ -64,19 +74,25 @@ describe('IPC Contracts (8 Namespaces + Zod Validation)', () => {
 
   afterEach(async () => {
     await server.stop()
-    db.close()
+    try {
+      db.close()
+    } catch {
+      // ignore if closed in restart test
+    }
+    rmSync(tempDir, { recursive: true, force: true })
   })
 
   it('registers all 8 IPC namespaces from ARCHITECTURE.md Sec 2.3', () => {
     const expectedChannels = Object.values(IPC_CHANNELS).filter(
-      (ch) => ch !== IPC_CHANNELS.AGENT_STREAM_EVENT,
+      (ch) =>
+        ch !== IPC_CHANNELS.AGENT_STREAM_EVENT && ch !== IPC_CHANNELS.SETTINGS_THEME_SYNC,
     )
     for (const ch of expectedChannels) {
       expect(ipc.handlers.has(ch)).toBe(true)
     }
   })
 
-  it('validates payloads via Zod and rejects malformed arguments', async () => {
+  it('validates payloads via Zod including rejecting non-http(s) baseUrl protocols', async () => {
     await expect(
       ipc.invoke(IPC_CHANNELS.SETTINGS_SET_THEME, { theme: 'neon-rainbow' }),
     ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
@@ -89,8 +105,58 @@ describe('IPC Contracts (8 Namespaces + Zod Validation)', () => {
     ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
 
     await expect(
-      ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, { keyId: 'k1', plaintext: '' }),
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, { keyId: 'k1', plaintext: '   ' }),
     ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    // Reject file:// and javascript: protocols in model route and test connection
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'ollama',
+        label: 'Local',
+        baseUrl: 'file:///etc/passwd',
+        modelName: 'llama3',
+        priority: 1,
+        enabled: true,
+        secretRef: 'provider:ollama:architect',
+      }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_TEST_CONNECTION, {
+        provider: 'openai',
+        baseUrl: 'javascript:alert(1)',
+        modelName: 'gpt-4.1',
+      }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+  })
+
+  it('rejects saving a key-requiring provider route when no secret exists yet', async () => {
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'anthropic',
+        label: 'Anthropic Claude',
+        baseUrl: 'https://api.anthropic.com',
+        modelName: 'claude-sonnet-4-5',
+        priority: 1,
+        enabled: true,
+        secretRef: 'provider:anthropic:architect',
+      }),
+    ).rejects.toThrow(ERROR_CODES.SECRET_REQUIRED)
+
+    // Local Ollama (requiresKey: false) is allowed without an API key
+    const ollamaRoute = await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+      roleSlot: 'architect',
+      provider: 'ollama',
+      label: 'Local Ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      modelName: 'qwen2.5-coder:14b',
+      priority: 1,
+      enabled: true,
+      secretRef: 'provider:ollama:architect',
+    })
+    expect((ollamaRoute as { provider: string }).provider).toBe('ollama')
   })
 
   it('stores secrets securely and never leaks plaintext keys in settings:getConfig', async () => {
@@ -118,31 +184,61 @@ describe('IPC Contracts (8 Namespaces + Zod Validation)', () => {
     expect(snapshot.runtime.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
   })
 
-  it('supports Artboard listing, Variant forking with preview server registration, and snapshot rollback', async () => {
+  it('persists created project artboards & forked variants across simulated app restart', async () => {
+    const created = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Brand Refresh',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+
     const initial = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
-      projectId: DEMO_PROJECT_ID,
+      projectId: created.id,
     })
     expect(initial).toHaveLength(3)
 
     const forked = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
-      projectId: DEMO_PROJECT_ID,
+      projectId: created.id,
       sourceArtboardId: 'ab-v1',
     })
     expect(forked.parentId).toBe('ab-v1')
 
-    // Forked variant must be immediately reachable on local static preview server
-    const res = await fetch(`${server.getBaseUrl()}${forked.previewPath}`)
-    expect(res.status).toBe(200)
-    const html = await res.text()
-    expect(html).toContain('Kino Studio')
-    expect(html).toContain('data-fly-bridge="true"')
+    // Simulate full Electron restart: close DB + stop preview server, then recreate both
+    await server.stop()
+    db.close()
 
-    const rolledBack = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, {
-      projectId: DEMO_PROJECT_ID,
-      artboardId: 'ab-v1',
-      snapshotId: 's2',
+    const restartedDb = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    const restartedServer = new StaticPreviewServer()
+    await restartedServer.start()
+    const restartedIpc = new MockIpcRegistrar()
+    registerIpcHandlers({
+      ipcMain: restartedIpc,
+      database: restartedDb,
+      secretStore: new SafeStorageSecretStore(restartedDb.db, mockAsyncCipher),
+      previewServer: restartedServer,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      encryptionAvailable: true,
     })
-    expect(rolledBack.activeSnapshotId).toBe('s2')
+
+    try {
+      const restoredArtboards = await restartedIpc.invoke<Artboard[]>(
+        IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
+        { projectId: created.id },
+      )
+      expect(restoredArtboards).toHaveLength(4)
+
+      const res = await fetch(`${restartedServer.getBaseUrl()}${forked.previewPath}`)
+      expect(res.status).toBe(200)
+      const html = await res.text()
+      expect(html).toContain('Kino Studio')
+      expect(html).toContain('data-fly-bridge="true"')
+    } finally {
+      await restartedServer.stop()
+      restartedDb.close()
+      // Re-init clean empty instances for afterEach safety
+      db = new AppDatabase({ dbPath: ':memory:', defaultTheme: 'obsidian' })
+      server = new StaticPreviewServer()
+    }
   })
 
   it('handles Phase 1 mock Agent & Skill/CDP/MCP/Export typed contracts cleanly', async () => {

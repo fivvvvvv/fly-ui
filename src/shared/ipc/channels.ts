@@ -59,6 +59,7 @@ export const IPC_CHANNELS = {
   SETTINGS_SET_LOCALE: 'settings:setLocale',
   SETTINGS_SET_THEME: 'settings:setTheme',
   SETTINGS_SET_PREFERENCES: 'settings:setPreferences',
+  SETTINGS_THEME_SYNC: 'settings:onThemeSync',
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

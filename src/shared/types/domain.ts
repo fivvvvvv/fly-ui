@@ -30,6 +30,7 @@ export interface Snapshot {
   id: string
   artboardId: string
   label: string
+  labelEn?: string
   reason: string
   timestamp: string
   accentHex: string
@@ -44,6 +45,7 @@ export interface Artboard {
   parentId: string | null
   variantLabel?: string
   originLabel?: string
+  originLabelEn?: string
   sourceFile: string
   previewPath: string
   x: number
@@ -106,6 +108,7 @@ export interface DesignBriefDraft {
 export interface AgentPhaseStep {
   id: string
   title: string
+  titleEn?: string
   durationLabel: string
   status: 'pending' | 'running' | 'done' | 'warn'
 }
@@ -114,6 +117,7 @@ export interface AgentStreamEvent {
   runId: string
   type: 'phase' | 'brief' | 'complete' | 'error' | 'cancelled'
   message: string
+  messageEn?: string
   steps?: AgentPhaseStep[]
   brief?: DesignBriefDraft
 }
@@ -138,6 +142,7 @@ export interface ModelConnectionTestResult {
   provider: ModelProviderId
   latencyMs: number
   message: string
+  messageEn?: string
   mode: 'phase1-contract'
 }
 
@@ -214,6 +219,7 @@ export type IframeToParentMessage =
   | { type: 'FLY_ELEMENT_SELECTED'; element: SelectedElementInfo }
   | { type: 'FLY_DESELECT'; artboardId: string }
   | { type: 'FLY_EXIT_INTERACT'; artboardId: string }
+  | { type: 'FLY_IFRAME_POINTER_ENTER'; artboardId: string }
   | {
       type: 'FLY_WHEEL'
       artboardId: string

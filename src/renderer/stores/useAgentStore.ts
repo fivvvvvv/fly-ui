@@ -1,17 +1,21 @@
 import { create } from 'zustand'
 import type { AgentPhaseStep, AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
+import i18n from '../i18n'
+import { useWorkbenchStore } from './useWorkbenchStore'
 
 export interface PromptAttachmentChip {
   id: string
   kind: 'prd' | 'file' | 'image'
   label: string
   content: string
+  previewDataUrl?: string
 }
 
 export interface ChatFeedItem {
   id: string
   role: 'user' | 'phase'
   text: string
+  textEn?: string
   i18nKey?: string
   steps?: AgentPhaseStep[]
   badge?: string
@@ -20,6 +24,7 @@ export interface ChatFeedItem {
 interface AgentState {
   draftText: string
   attachments: PromptAttachmentChip[]
+  editingAttachmentId: string | null
   messages: ChatFeedItem[]
   briefDraft: DesignBriefDraft
   activeRunId: string | null
@@ -28,20 +33,24 @@ interface AgentState {
   securityCardVisible: boolean
 
   setDraftText: (text: string) => void
-  addAttachment: (chip: Omit<PromptAttachmentChip, 'id'>) => void
+  addAttachment: (chip: Omit<PromptAttachmentChip, 'id'>) => string
+  updateAttachment: (id: string, patch: Partial<Omit<PromptAttachmentChip, 'id'>>) => void
   removeAttachment: (id: string) => void
+  setEditingAttachmentId: (id: string | null) => void
   clearComposer: () => void
   setBriefDraft: (patch: Partial<DesignBriefDraft>) => void
   toggleCdpCapsule: () => void
   setSecurityCardVisible: (visible: boolean) => void
   sendPrompt: (projectId: string, prompt: string, cdpAudit: boolean) => Promise<string>
   confirmBrief: (projectId: string) => Promise<string>
+  cancelRun: () => Promise<void>
   handleStreamEvent: (ev: AgentStreamEvent) => void
 }
 
 export const useAgentStore = create<AgentState>((set, get) => ({
   draftText: '',
   attachments: [],
+  editingAttachmentId: null,
   messages: [
     {
       id: 'init-user-1',
@@ -67,17 +76,28 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
   setDraftText: (draftText) => set({ draftText }),
 
-  addAttachment: (chip) =>
+  addAttachment: (chip) => {
+    const id = `chip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     set((s) => ({
-      attachments: [...s.attachments, { ...chip, id: `chip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` }],
+      attachments: [...s.attachments, { ...chip, id }],
+    }))
+    return id
+  },
+
+  updateAttachment: (id, patch) =>
+    set((s) => ({
+      attachments: s.attachments.map((c) => (c.id === id ? { ...c, ...patch } : c)),
     })),
 
   removeAttachment: (id) =>
     set((s) => ({
       attachments: s.attachments.filter((c) => c.id !== id),
+      editingAttachmentId: s.editingAttachmentId === id ? null : s.editingAttachmentId,
     })),
 
-  clearComposer: () => set({ draftText: '', attachments: [] }),
+  setEditingAttachmentId: (editingAttachmentId) => set({ editingAttachmentId }),
+
+  clearComposer: () => set({ draftText: '', attachments: [], editingAttachmentId: null }),
 
   setBriefDraft: (patch) =>
     set((s) => ({
@@ -90,8 +110,15 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   sendPrompt: async (projectId, prompt, cdpAudit) => {
     const attachments = get().attachments
     const trimmed = prompt.trim()
-    const summary = trimmed || attachments.map((a) => a.label).join(' + ')
-    if (!summary) return ''
+    const attachmentTexts = attachments
+      .map((a) => `[${a.label}]\n${a.content}`)
+      .join('\n\n')
+    const mergedFullPrompt = [trimmed, attachmentTexts].filter(Boolean).join('\n\n')
+    if (!mergedFullPrompt) return ''
+
+    const feedDisplay =
+      trimmed ||
+      attachments.map((a) => `${a.kind === 'image' ? '🖼' : '📄'} ${a.label}`).join(' · ')
 
     set((s) => ({
       messages: [
@@ -99,17 +126,22 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         {
           id: `user-${Date.now()}`,
           role: 'user',
-          text: summary.length > 180 ? `${summary.slice(0, 180)} ...` : summary,
+          text: feedDisplay.length > 180 ? `${feedDisplay.slice(0, 180)} ...` : feedDisplay,
         },
       ],
       draftText: '',
       attachments: [],
+      editingAttachmentId: null,
       isGenerating: true,
     }))
 
+    useWorkbenchStore
+      .getState()
+      .setCompanionMood('working', i18n.t('companion_working'))
+
     const { runId } = await window.flyApi.agent.sendPrompt({
       projectId,
-      prompt: summary,
+      prompt: mergedFullPrompt,
       attachmentLabels: attachments.map((a) => a.label),
       cdpAudit,
     })
@@ -120,6 +152,10 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   confirmBrief: async (projectId) => {
     const b = get().briefDraft
     set({ isGenerating: true, briefDraft: { ...b, confirmed: true } })
+    useWorkbenchStore
+      .getState()
+      .setCompanionMood('working', i18n.t('companion_working'))
+
     const { runId } = await window.flyApi.agent.confirmBrief({
       briefId: b.id,
       projectId,
@@ -132,25 +168,49 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     return runId
   },
 
+  cancelRun: async () => {
+    const runId = get().activeRunId
+    if (!runId) return
+    await window.flyApi.agent.cancelRun({ runId })
+  },
+
   handleStreamEvent: (ev) => {
-    if (ev.type === 'complete' || ev.type === 'cancelled' || ev.type === 'error') {
+    const wb = useWorkbenchStore.getState()
+    const isEn = i18n.language === 'en'
+    const displayMsg = isEn ? (ev.messageEn ?? ev.message) : ev.message
+
+    if (ev.type === 'phase') {
+      wb.setCompanionMood('working', displayMsg)
+      return
+    }
+
+    if (ev.type === 'complete') {
       set((s) => ({
         isGenerating: false,
         activeRunId: null,
-        messages:
-          ev.type === 'complete'
-            ? [
-                ...s.messages,
-                {
-                  id: `phase-${ev.runId}`,
-                  role: 'phase',
-                  text: ev.message,
-                  steps: ev.steps,
-                  badge: 'MOCK PASS',
-                },
-              ]
-            : s.messages,
+        messages: [
+          ...s.messages,
+          {
+            id: `phase-${ev.runId}`,
+            role: 'phase',
+            text: ev.message,
+            textEn: ev.messageEn,
+            steps: ev.steps,
+            badge: 'MOCK PASS',
+          },
+        ],
       }))
+      wb.setCompanionMood('happy', displayMsg, 2600)
+      return
+    }
+
+    if (ev.type === 'cancelled' || ev.type === 'error') {
+      set({ isGenerating: false, activeRunId: null })
+      // Never enter 'happy' completion state on cancel/error
+      wb.setCompanionMood('idle', '')
+      if (displayMsg) {
+        wb.showToast(displayMsg)
+      }
     }
   },
 }))

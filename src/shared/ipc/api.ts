@@ -57,6 +57,7 @@ export interface PhasePlaceholderResult {
   phaseTarget: number
   implemented: boolean
   message: string
+  messageEn?: string
 }
 
 export interface FlyApi {
@@ -120,5 +121,6 @@ export interface FlyApi {
     setLocale(input: z.infer<typeof SetLocaleInputSchema>): Promise<AppPreferences>
     setTheme(input: z.infer<typeof SetThemeInputSchema>): Promise<AppPreferences>
     setPreferences(input: z.infer<typeof SetPreferencesInputSchema>): Promise<AppPreferences>
+    onThemeSync(listener: (preferences: AppPreferences) => void): () => void
   }
 }

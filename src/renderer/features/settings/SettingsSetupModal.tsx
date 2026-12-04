@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Lock, ShieldCheck, X, Zap } from 'lucide-react'
+import { Check, ChevronDown, Lock, ShieldCheck, X, Zap } from 'lucide-react'
 import {
+  APP_THEME_METADATA,
   APP_THEMES,
   PROVIDER_PRESETS,
-  type AppTheme,
   type ModelProviderId,
 } from '@shared/constants/workbench'
 import { SegmentedControl, StudioDialog, StudioSwitch } from '../../components/ui/StudioPrimitives'
@@ -13,6 +13,10 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
 
 export const SettingsSetupModal: React.FC = () => {
   const { t, i18n } = useTranslation()
+  const keyInputId = useId()
+  const baseUrlId = useId()
+  const modelIdInputId = useId()
+
   const open = useWorkbenchStore((s) => s.setupModalOpen)
   const setOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
   const showToast = useWorkbenchStore((s) => s.showToast)
@@ -31,6 +35,7 @@ export const SettingsSetupModal: React.FC = () => {
   const [baseUrl, setBaseUrl] = useState('https://api.anthropic.com')
   const [modelName, setModelName] = useState('claude-sonnet-4-5')
   const [apiKey, setApiKey] = useState('')
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const [testStatus, setTestStatus] = useState<{ ok: boolean; msg: string } | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -47,6 +52,7 @@ export const SettingsSetupModal: React.FC = () => {
   }, [selectedProvider, currentRoute?.baseUrl, currentRoute?.modelName, open])
 
   const lang = i18n.language === 'en' ? 'en' : 'zh'
+  const selectedPreset = PROVIDER_PRESETS.find((p) => p.id === selectedProvider)!
 
   const handleTest = async () => {
     const res = await testModelConnection({
@@ -56,26 +62,34 @@ export const SettingsSetupModal: React.FC = () => {
       secretRef: currentRoute?.secretRef,
       candidateApiKey: apiKey || undefined,
     })
-    setTestStatus({ ok: res.ok, msg: res.message })
+    setTestStatus({
+      ok: res.ok,
+      msg: lang === 'en' ? (res.messageEn ?? res.message) : res.message,
+    })
   }
 
   const handleSave = async () => {
+    const trimmedKey = apiKey.trim()
+    const hasExistingSecret = Boolean(currentRoute?.hasSecret)
+    if (selectedPreset.requiresKey && !trimmedKey && !hasExistingSecret) {
+      setTestStatus({
+        ok: false,
+        msg: t('setup_key_required_err'),
+      })
+      return
+    }
+
     setSaving(true)
     try {
-      const preset = PROVIDER_PRESETS.find((p) => p.id === selectedProvider)!
       await saveModelConnection({
         provider: selectedProvider,
         roleSlot: 'architect',
-        label: preset.name,
+        label: selectedPreset.name,
         baseUrl,
         modelName,
-        apiKey: apiKey.trim() || undefined,
+        apiKey: trimmedKey || undefined,
       })
-      showToast(
-        lang === 'zh'
-          ? '模型路由与加密凭证已通过 safeStorage 安全落盘'
-          : 'Model route & safeStorage credential encrypted & saved',
-      )
+      showToast(t('toast_saved_encrypted'))
       setOpen(false)
     } catch (err) {
       setTestStatus({
@@ -85,13 +99,6 @@ export const SettingsSetupModal: React.FC = () => {
     } finally {
       setSaving(false)
     }
-  }
-
-  const themeMeta: Record<AppTheme, { dot: string; label: string }> = {
-    obsidian: { dot: '#0E0E11', label: t('theme_obsidian') },
-    warm: { dot: '#1B1B19', label: t('theme_warm') },
-    crystal: { dot: '#E8EEF6', label: t('theme_crystal') },
-    alabaster: { dot: '#EBE6DC', label: t('theme_alabaster') },
   }
 
   return (
@@ -106,7 +113,12 @@ export const SettingsSetupModal: React.FC = () => {
           <Zap size={14} style={{ color: 'var(--accent)' }} />
           <span>{t('setup_title')}</span>
         </div>
-        <button type="button" className="icon-btn" onClick={() => setOpen(false)}>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={t('aria_close')}
+          onClick={() => setOpen(false)}
+        >
           <X size={14} />
         </button>
       </div>
@@ -128,10 +140,13 @@ export const SettingsSetupModal: React.FC = () => {
                   type="button"
                   className={`select-tile ${selectedProvider === preset.id ? 'active' : ''}`}
                   onClick={() => setSelectedProvider(preset.id)}
+                  data-testid={`provider-tile-${preset.id}`}
                 >
                   <div className="tile-head">
-                    <span>{preset.name}</span>
-                    <span className={`tag ${saved?.hasSecret ? 'live' : preset.recommended ? 'accent' : ''}`}>
+                    <span>{preset.displayName[lang]}</span>
+                    <span
+                      className={`tag ${saved?.hasSecret ? 'live' : preset.recommended ? 'accent' : ''}`}
+                    >
                       {saved?.hasSecret ? saved.maskedSecret : preset.badge[lang]}
                     </span>
                   </div>
@@ -142,9 +157,9 @@ export const SettingsSetupModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Step 2: API Key encrypted via safeStorage */}
+        {/* Step 2: API Key encrypted via async safeStorage */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="brief-label">
+          <label htmlFor={keyInputId} className="brief-label">
             <span>{t('setup_step2')}</span>
             {currentRoute?.hasSecret && (
               <span className="tag live">
@@ -152,42 +167,76 @@ export const SettingsSetupModal: React.FC = () => {
                 {currentRoute.maskedSecret}
               </span>
             )}
-          </div>
-
-          <div className="card-grid-2">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{t('setup_baseurl')}</span>
-              <input
-                className="prop-input mono"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-              />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{t('setup_model')}</span>
-              <input
-                className="prop-input mono"
-                value={modelName}
-                onChange={(e) => setModelName(e.target.value)}
-              />
-            </div>
-          </div>
+          </label>
 
           <input
+            id={keyInputId}
             className="prop-input mono"
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder={
               currentRoute?.hasSecret
-                ? `已加密存储 (${currentRoute.maskedSecret}) — 留空保持不变，输入新值可覆盖`
-                : PROVIDER_PRESETS.find((p) => p.id === selectedProvider)?.placeholderKey
+                ? t('setup_key_stored_ph', { masked: currentRoute.maskedSecret ?? '' })
+                : selectedPreset.placeholderKey
             }
             data-testid="api-key-input"
           />
 
+          <div>
+            <button
+              type="button"
+              className="ghost-btn"
+              style={{ height: 22, padding: '0 4px', fontSize: 11, color: 'var(--text-secondary)' }}
+              onClick={() => setShowAdvanced(!showAdvanced)}
+            >
+              <ChevronDown
+                size={12}
+                style={{
+                  transform: showAdvanced ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 150ms ease',
+                }}
+              />
+              <span>{t('setup_advanced')}</span>
+            </button>
+
+            {showAdvanced && (
+              <div className="card-grid-2" style={{ marginTop: 6 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label
+                    htmlFor={baseUrlId}
+                    style={{ fontSize: 11, color: 'var(--text-secondary)' }}
+                  >
+                    {t('setup_baseurl')}
+                  </label>
+                  <input
+                    id={baseUrlId}
+                    className="prop-input mono"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label
+                    htmlFor={modelIdInputId}
+                    style={{ fontSize: 11, color: 'var(--text-secondary)' }}
+                  >
+                    {t('setup_model')}
+                  </label>
+                  <input
+                    id={modelIdInputId}
+                    className="prop-input mono"
+                    value={modelName}
+                    onChange={(e) => setModelName(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
           {testStatus && (
             <div
+              data-testid="setup-test-status"
               style={{
                 fontSize: 11.5,
                 fontWeight: 500,
@@ -205,32 +254,35 @@ export const SettingsSetupModal: React.FC = () => {
 
         <div className="opt-divider" />
 
-        {/* Workbench Chrome Appearance: 4 App Themes, Bilingual i18n, Studio Companion */}
+        {/* Workbench Chrome Appearance */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="opt-section-label">{t('settings_appearance')}</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
-            {APP_THEMES.map((th) => (
-              <button
-                key={th}
-                type="button"
-                className={`select-tile ${preferences.theme === th ? 'active' : ''}`}
-                style={{ padding: '8px 10px', flexDirection: 'row', alignItems: 'center', gap: 7 }}
-                onClick={() => setTheme(th)}
-                data-testid={`theme-option-${th}`}
-              >
-                <span
-                  style={{
-                    width: 11,
-                    height: 11,
-                    borderRadius: '50%',
-                    background: themeMeta[th].dot,
-                    border: '1px solid var(--border-strong)',
-                    flexShrink: 0,
-                  }}
-                />
-                <span style={{ fontSize: 11.5, fontWeight: 500 }}>{themeMeta[th].label}</span>
-              </button>
-            ))}
+            {APP_THEMES.map((th) => {
+              const meta = APP_THEME_METADATA[th]
+              return (
+                <button
+                  key={th}
+                  type="button"
+                  className={`select-tile ${preferences.theme === th ? 'active' : ''}`}
+                  style={{ padding: '8px 10px', flexDirection: 'row', alignItems: 'center', gap: 7 }}
+                  onClick={() => setTheme(th)}
+                  data-testid={`theme-option-${th}`}
+                >
+                  <span
+                    style={{
+                      width: 11,
+                      height: 11,
+                      borderRadius: '50%',
+                      background: meta.swatch,
+                      border: '1px solid var(--border-strong)',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span style={{ fontSize: 11.5, fontWeight: 500 }}>{t(meta.labelKey)}</span>
+                </button>
+              )
+            })}
           </div>
 
           <div className="opt-row">
@@ -239,7 +291,7 @@ export const SettingsSetupModal: React.FC = () => {
               value={preferences.locale}
               onChange={(loc) => setLocale(loc)}
               options={[
-                { value: 'zh', label: '简体中文' },
+                { value: 'zh', label: lang === 'en' ? 'Chinese (ZH)' : '简体中文' },
                 { value: 'en', label: 'English' },
               ]}
             />
@@ -269,9 +321,21 @@ export const SettingsSetupModal: React.FC = () => {
       </div>
 
       <div className="modal-foot">
-        <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <span
+          style={{
+            fontSize: 11,
+            color: 'var(--text-muted)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+        >
           <Lock size={12} />
-          Electron safeStorage ({runtime.encryptionAvailable ? 'Keychain / DPAPI Active' : 'Unavailable'})
+          {t('setup_safestorage_footer', {
+            status: runtime.encryptionAvailable
+              ? t('setup_safestorage_active')
+              : t('setup_safestorage_unavail'),
+          })}
         </span>
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="outline-btn" onClick={() => handleTest().catch(() => {})}>

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -12,25 +12,27 @@ import {
   type SecretCipher,
 } from '@main/storage/secretStore'
 
-function createTestCipher(available = true): SecretCipher {
-  const prefix = Buffer.from('ENCv1:')
+function createAsyncTestCipher(available = true, shouldReEncrypt = false): SecretCipher {
+  const prefix = Buffer.from('ENCv2:')
   return {
     backendName: available ? 'safeStorage' : 'unavailable',
-    isEncryptionAvailable: () => available,
-    encryptString: (plaintext: string) => {
-      // Deterministic reversible XOR cipher for unit test verification (ensures raw bytes != plaintext)
+    isEncryptionAvailableAsync: async () => available,
+    encryptStringAsync: async (plaintext: string) => {
       const raw = Buffer.from(plaintext, 'utf8')
       const obfuscated = Buffer.from(raw.map((b) => b ^ 0x5a))
       return Buffer.concat([prefix, obfuscated])
     },
-    decryptString: (encrypted: Buffer) => {
+    decryptStringAsync: async (encrypted: Buffer) => {
       const body = encrypted.subarray(prefix.length)
-      return Buffer.from(body.map((b) => b ^ 0x5a)).toString('utf8')
+      return {
+        shouldReEncrypt,
+        result: Buffer.from(body.map((b) => b ^ 0x5a)).toString('utf8'),
+      }
     },
   }
 }
 
-describe('AppDatabase & SafeStorageSecretStore', () => {
+describe('AppDatabase & Async SafeStorageSecretStore', () => {
   let tempDir: string
   let dbPath: string
   let db: AppDatabase
@@ -45,17 +47,20 @@ describe('AppDatabase & SafeStorageSecretStore', () => {
     try {
       db.close()
     } catch {
-      // ignore if already closed in persistence test
+      // ignore if already closed
     }
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('seeds built-in offline demo project and default preferences', () => {
+  it('seeds built-in offline demo project, artboards and default preferences', () => {
     const projects = db.listProjects()
     expect(projects.length).toBeGreaterThanOrEqual(1)
     expect(projects[0].id).toBe(DEMO_PROJECT_ID)
     expect(projects[0].activeSkillSlug).toBe('superdesign')
     expect(projects[0].tokens.accent).toBe('#2563EB')
+
+    const artboards = db.listArtboards(DEMO_PROJECT_ID)
+    expect(artboards).toHaveLength(3)
 
     const prefs = db.getPreferences()
     expect(prefs.theme).toBe('obsidian')
@@ -64,20 +69,26 @@ describe('AppDatabase & SafeStorageSecretStore', () => {
     expect(prefs.companionVisible).toBe(true)
   })
 
-  it('encrypts secrets without leaving any plaintext bytes in SQLite file', () => {
-    const store = new SafeStorageSecretStore(db.db, createTestCipher(true))
+  it('encrypts secrets asynchronously without leaving plaintext bytes in app.db or -wal', async () => {
+    const store = new SafeStorageSecretStore(db.db, createAsyncTestCipher(true))
     const rawSecret = 'sk-ant-api03-super-secret-token-9xQ'
 
-    const status = store.setSecret('provider:anthropic:architect', rawSecret)
+    const status = await store.setSecret('provider:anthropic:architect', rawSecret)
     expect(status.exists).toBe(true)
     expect(status.encryptionBackend).toBe('safeStorage')
     expect(status.masked).toBe(maskSecret(rawSecret))
     expect(status.masked).not.toContain('super-secret')
 
-    // Verify plaintext decryption works for main-process runtime
-    expect(store.getSecretPlaintext('provider:anthropic:architect')).toBe(rawSecret)
+    // Verify async decryption works for main-process runtime
+    expect(await store.getSecretPlaintext('provider:anthropic:architect')).toBe(rawSecret)
 
-    // Force WAL checkpoint and inspect raw SQLite file bytes on disk
+    // Inspect both active -wal (before close) and main app.db bytes
+    const walPath = `${dbPath}-wal`
+    if (existsSync(walPath)) {
+      const walBytes = readFileSync(walPath)
+      expect(walBytes.includes(Buffer.from(rawSecret, 'utf8'))).toBe(false)
+    }
+
     db.db.pragma('wal_checkpoint(FULL)')
     db.close()
 
@@ -85,28 +96,29 @@ describe('AppDatabase & SafeStorageSecretStore', () => {
     expect(rawDbBytes.includes(Buffer.from(rawSecret, 'utf8'))).toBe(false)
     expect(rawDbBytes.includes(Buffer.from('super-secret', 'utf8'))).toBe(false)
 
-    // Reopen database and confirm masked status persists
+    // Reopen database and verify re-encryption path + masked persistence
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
-    const reopenedStore = new SafeStorageSecretStore(db.db, createTestCipher(true))
-    expect(reopenedStore.hasSecret('provider:anthropic:architect').exists).toBe(true)
-    expect(reopenedStore.getSecretPlaintext('provider:anthropic:architect')).toBe(rawSecret)
+    const reopenedStore = new SafeStorageSecretStore(db.db, createAsyncTestCipher(true, true))
+    expect((await reopenedStore.hasSecret('provider:anthropic:architect')).exists).toBe(true)
+    expect(await reopenedStore.getSecretPlaintext('provider:anthropic:architect')).toBe(rawSecret)
   })
 
-  it('refuses to persist plaintext secrets when safeStorage encryption is unavailable', () => {
-    const store = new SafeStorageSecretStore(db.db, createTestCipher(false))
-    expect(() => store.setSecret('provider:openai:architect', 'sk-test-12345678')).toThrowError(
-      SecretStoreError,
-    )
+  it('refuses to persist plaintext secrets when async safeStorage encryption is unavailable', async () => {
+    const store = new SafeStorageSecretStore(db.db, createAsyncTestCipher(false))
+    await expect(
+      store.setSecret('provider:openai:architect', 'sk-test-12345678'),
+    ).rejects.toThrowError(SecretStoreError)
+
     try {
-      store.setSecret('provider:openai:architect', 'sk-test-12345678')
+      await store.setSecret('provider:openai:architect', 'sk-test-12345678')
     } catch (err) {
       expect((err as SecretStoreError).code).toBe(ERROR_CODES.ENCRYPTION_UNAVAILABLE)
     }
   })
 
-  it('persists model routes, app preferences and project tokens across restarts', () => {
-    const store = new SafeStorageSecretStore(db.db, createTestCipher(true))
-    store.setSecret('provider:anthropic:architect', 'sk-ant-key-abcdef999')
+  it('persists model routes, app preferences, project tokens and artboards across restarts', async () => {
+    const store = new SafeStorageSecretStore(db.db, createAsyncTestCipher(true))
+    await store.setSecret('provider:anthropic:architect', 'sk-ant-key-abcdef999')
 
     db.saveModelRoute({
       id: 'route-architect-anthropic',
@@ -129,6 +141,7 @@ describe('AppDatabase & SafeStorageSecretStore', () => {
       companionSpecies: 'cat',
     })
     db.updateProjectTokens(DEMO_PROJECT_ID, { accent: '#0D9488', radius: 14 })
+    db.updateArtboardPosition(DEMO_PROJECT_ID, 'ab-v1', 120, 95)
     db.close()
 
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
@@ -147,5 +160,9 @@ describe('AppDatabase & SafeStorageSecretStore', () => {
     const proj = db.getProject(DEMO_PROJECT_ID)
     expect(proj?.tokens.accent).toBe('#0D9488')
     expect(proj?.tokens.radius).toBe(14)
+
+    const ab1 = db.getArtboard(DEMO_PROJECT_ID, 'ab-v1')
+    expect(ab1?.artboard.x).toBe(120)
+    expect(ab1?.artboard.y).toBe(95)
   })
 })

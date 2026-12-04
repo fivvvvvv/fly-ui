@@ -114,7 +114,7 @@ const CatSprite: React.FC<{ mood: CompanionMood }> = ({ mood }) => {
 }
 
 export const StudioCompanion: React.FC = () => {
-  const { i18n } = useTranslation()
+  const { t } = useTranslation()
   const visible = useSettingsStore((s) => s.preferences.companionVisible)
   const species = useSettingsStore((s) => s.preferences.companionSpecies)
   const cycleSpecies = useSettingsStore((s) => s.cycleCompanionSpecies)
@@ -127,28 +127,21 @@ export const StudioCompanion: React.FC = () => {
 
   if (!visible) return null
 
-  const defaultBubble =
-    i18n.language === 'zh'
-      ? '打盹中 · 点击切换雨燕 / 小猫（右键可隐藏）'
-      : 'Resting · Click to switch Swift / Cat (Right-click to hide)'
+  const defaultBubble = t('companion_default_bubble')
 
   const handleToggleSpecies = async () => {
     const next: CompanionSpecies = await cycleSpecies()
-    const msg =
-      i18n.language === 'zh'
-        ? next === 'swift'
-          ? '切换到像素小雨燕 Fly Swift！点右上 ⤢ 可写超长 PRD'
-          : '切换到工作室小猫 Studio Cat！选中画板元素我也会帮你盯梢'
-        : next === 'swift'
-          ? 'Switched to Fly Swift! Click ⤢ to open 760px PRD Editor'
-          : 'Switched to Studio Cat! Ready to assist on the Canvas Stage'
-    setCompanionMood('happy', msg, 3000)
+    setCompanionMood(
+      'happy',
+      next === 'swift' ? t('companion_switched_swift') : t('companion_switched_cat'),
+      2600,
+    )
   }
 
   const handleContextMenu = async (e: React.MouseEvent) => {
     e.preventDefault()
     await toggleVisible()
-    showToast(i18n.language === 'zh' ? '已隐藏 Studio Companion（可在设置或 ⌘K 重新开启）' : 'Studio Companion hidden (re-enable via Settings or ⌘K)')
+    showToast(t('toast_companion_hidden'))
   }
 
   const stateClass =
@@ -162,6 +155,7 @@ export const StudioCompanion: React.FC = () => {
       onContextMenu={handleContextMenu}
       aria-label="Studio Companion"
       data-testid="studio-companion"
+      data-mood={mood}
     >
       {species === 'swift' ? <SwiftSprite mood={mood} /> : <CatSprite mood={mood} />}
       <span className={`companion-bubble ${bubble ? 'visible' : ''}`}>

@@ -9,6 +9,7 @@ interface FocusArtboardRailProps {
 
 export const FocusArtboardRail: React.FC<FocusArtboardRailProps> = ({ onFocusArtboard }) => {
   const { t, i18n } = useTranslation()
+  const currentProject = useProjectStore((s) => s.currentProject)
   const artboards = useProjectStore((s) => s.artboards)
   const setLayout = useWorkbenchStore((s) => s.setLayout)
   const isZh = i18n.language === 'zh'
@@ -25,9 +26,10 @@ export const FocusArtboardRail: React.FC<FocusArtboardRailProps> = ({ onFocusArt
           key={ab.id}
           type="button"
           className="rail-thumb-card"
+          data-testid={`focus-rail-card-${ab.id}`}
           onClick={() => {
-            setLayout('dock')
-            setTimeout(() => onFocusArtboard(ab.id), 50)
+            setLayout('dock', { skipAutoFit: true })
+            requestAnimationFrame(() => onFocusArtboard(ab.id))
           }}
         >
           <div className={`rail-mini-preview ${ab.themeMode}`}>
@@ -49,7 +51,7 @@ export const FocusArtboardRail: React.FC<FocusArtboardRailProps> = ({ onFocusArt
                   display: 'inline-block',
                 }}
               />
-              <span>Kino Studio</span>
+              <span>{currentProject?.name ?? 'Fly-UI'}</span>
             </div>
             <div style={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.25 }}>
               {isZh ? ab.title : ab.titleEn}

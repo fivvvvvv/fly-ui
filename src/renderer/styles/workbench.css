@@ -24,6 +24,21 @@ input, textarea, code, pre, [contenteditable="true"] {
   user-select: text;
 }
 
+/* Precision design-blue focus ring replacing browser default orange outline */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="menuitem"]:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
   font-family: var(--font-mono);
@@ -48,7 +63,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 }
 
 /* ==========================================================================
-   40px Integrated Frameless Top Bar (macOS 76px Traffic Light Safe Zone)
+   40px Integrated Frameless Top Bar (macOS 76px Left / Windows 138px Right)
    ========================================================================== */
 .app-shell {
   display: flex;
@@ -95,6 +110,12 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 .macos-traffic-spacer {
   width: 66px;
+  flex-shrink: 0;
+  height: 100%;
+}
+
+.win-controls-spacer {
+  width: 138px;
   flex-shrink: 0;
   height: 100%;
 }
@@ -205,7 +226,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   font-size: 10px;
   font-weight: 600;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--bg-active);
   color: var(--text-secondary);
 }
@@ -224,7 +245,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   height: 22px;
   padding: 0 8px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: transparent;
   color: var(--text-secondary);
   font-size: 11.5px;
@@ -256,7 +277,6 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 /* ==========================================================================
    3-Layout Zero-Reload Workbench Container (Dock | Split | Focus)
-   All primary panels & CanvasStage remain mounted at stable tree positions.
    ========================================================================== */
 .workbench {
   flex: 1;
@@ -281,7 +301,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   transition: transform 200ms var(--ease-spring), opacity 180ms var(--ease-spring), width 160ms var(--ease-spring);
 }
 
-/* Mode 1: Canvas Dock -> Floating slide-over drawer with strong Z-separation */
+/* Mode 1: Canvas Dock -> Floating slide-over drawer */
 .workbench[data-layout="dock"] .left-panel {
   position: absolute;
   top: 12px;
@@ -356,6 +376,11 @@ input, textarea, code, pre, [contenteditable="true"] {
   background: transparent;
 }
 
+.workbench[data-layout="split"].left-collapsed.inspector-open .composer-host {
+  left: calc(50% - 146px);
+  width: min(640px, calc(100vw - 340px));
+}
+
 .workbench[data-layout="split"] .split-resizer {
   grid-column: 2;
   grid-row: 1 / 3;
@@ -408,7 +433,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   background: var(--accent);
 }
 
-/* Mode 3: Dialogue Focus -> Wide 760px dialogue + 316px right artboard rail */
+/* Mode 3: Dialogue Focus -> Wide 760px dialogue + 316px right Artboard rail */
 .workbench[data-layout="focus"] {
   grid-template-columns: 1fr 316px;
   grid-template-rows: 1fr auto;
@@ -496,7 +521,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 .rail-mini-preview {
   height: 112px;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   border: 1px solid var(--border-subtle);
   padding: 12px;
   display: flex;
@@ -668,7 +693,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   font-size: 10px;
   font-weight: 600;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--status-live-soft);
   color: var(--status-live);
   flex-shrink: 0;
@@ -765,7 +790,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 .palette-dots span {
   width: 11px;
   height: 11px;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   border: 1px solid rgba(128, 128, 128, 0.22);
 }
 
@@ -855,6 +880,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 .composer-host {
   position: relative;
   z-index: 42;
+  transition: left 200ms var(--ease-spring), width 200ms var(--ease-spring), opacity 180ms var(--ease-spring), transform 200ms var(--ease-spring);
 }
 
 /* Dock Mode Floating Wide Bar (680px spacious) */
@@ -864,7 +890,6 @@ input, textarea, code, pre, [contenteditable="true"] {
   bottom: 18px;
   transform: translateX(-50%);
   width: min(680px, calc(100vw - 48px));
-  transition: left 200ms var(--ease-spring), width 200ms var(--ease-spring);
 }
 
 .workbench[data-layout="dock"].drawer-open .composer-host {
@@ -880,6 +905,13 @@ input, textarea, code, pre, [contenteditable="true"] {
 .workbench[data-layout="dock"].inspector-open:not(.drawer-open) .composer-host {
   left: calc(50% - 146px);
   width: min(640px, calc(100vw - 340px));
+}
+
+/* Yield floating composer cleanly while bottom Snapshot filmstrip is open */
+.workbench[data-layout="dock"].filmstrip-open .composer-host {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(20px);
 }
 
 /* Studio Companion perched on top-left rim of Prismatic Composer */
@@ -925,8 +957,9 @@ input, textarea, code, pre, [contenteditable="true"] {
   animation: pixelWork 0.55s steps(2) infinite;
 }
 
+/* DESIGN_SYSTEM.md: 开心弹跳 1 次后恢复静止 */
 .companion-perch.state-happy .companion-sprite {
-  animation: pixelHop 0.45s var(--ease-spring) 2;
+  animation: pixelHop 0.45s var(--ease-spring) 1;
 }
 
 @keyframes pixelWork {
@@ -944,7 +977,9 @@ input, textarea, code, pre, [contenteditable="true"] {
   padding: 3px 8px;
   border-radius: 99px;
   background: var(--bg-popover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
   font-size: 11px;
   color: var(--text-primary);
@@ -964,7 +999,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 /* 1.5px Pointer-Tracked Prismatic Spectral Border */
 .prism-shell {
   position: relative;
-  border-radius: 15px;
+  border-radius: var(--r-xl);
   padding: 1.5px;
   background: var(--border-strong);
   box-shadow: var(--shadow-popover);
@@ -979,7 +1014,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--prism-spectrum);
+  background: conic-gradient(from var(--prism-angle), var(--prism-stops));
   -webkit-mask-image: radial-gradient(
     320px circle at var(--mx) var(--my),
     #000 0%,
@@ -1003,8 +1038,8 @@ input, textarea, code, pre, [contenteditable="true"] {
   content: '';
   position: absolute;
   inset: -2px;
-  border-radius: 17px;
-  background: var(--prism-spectrum);
+  border-radius: var(--r-xl);
+  background: conic-gradient(from var(--prism-angle), var(--prism-stops));
   -webkit-mask-image: radial-gradient(
     260px circle at var(--mx) var(--my),
     #000 0%,
@@ -1032,18 +1067,21 @@ input, textarea, code, pre, [contenteditable="true"] {
   opacity: max(calc(var(--prism-glow-opacity) * 0.75), calc(var(--prism-prox) * var(--prism-glow-opacity)));
 }
 
+/* Generating state spins --prism-angle on the shell (inherited by ::before & ::after); idle is 0fps */
+.prism-shell.generating {
+  animation: prismSpin 2.4s linear infinite;
+}
+
 .prism-shell.generating::before {
   -webkit-mask-image: none;
   mask-image: none;
   opacity: 1;
-  animation: prismSpin 2.4s linear infinite;
 }
 
 .prism-shell.generating::after {
   -webkit-mask-image: none;
   mask-image: none;
   opacity: var(--prism-glow-opacity);
-  animation: prismSpin 2.4s linear infinite;
 }
 
 @keyframes prismSpin {
@@ -1053,7 +1091,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 .prism-inner {
   position: relative;
-  border-radius: 13.5px;
+  border-radius: calc(var(--r-xl) - 1px);
   background: var(--bg-composer);
   backdrop-filter: blur(16px) saturate(135%);
   -webkit-backdrop-filter: blur(16px) saturate(135%);
@@ -1075,7 +1113,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   font-size: 11.5px;
@@ -1121,6 +1159,11 @@ input, textarea, code, pre, [contenteditable="true"] {
   min-height: 44px;
   max-height: 200px;
   overflow-y: auto;
+}
+
+.workbench[data-layout="split"] .composer-textarea {
+  min-height: 24px;
+  font-size: 12.5px;
 }
 
 .composer-textarea::placeholder {
@@ -1201,7 +1244,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   font-size: 10px;
   font-weight: 700;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--bg-active);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
@@ -1242,7 +1285,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 .send-circle-btn {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   border: none;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
@@ -1261,12 +1304,14 @@ input, textarea, code, pre, [contenteditable="true"] {
   transform: scale(0.95);
 }
 
-/* Precision Optical Telemetry Popover */
+/* Precision Optical Telemetry Popover & Context Menu */
 .optical-popover {
   width: 336px;
   border-radius: var(--r-lg);
   background: var(--bg-popover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
   padding: 12px;
   z-index: 65;
@@ -1274,6 +1319,41 @@ input, textarea, code, pre, [contenteditable="true"] {
   flex-direction: column;
   gap: 10px;
   animation: popIn 170ms var(--ease-spring);
+}
+
+.studio-menu {
+  min-width: 210px;
+  border-radius: var(--r-md);
+  background: var(--bg-popover);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
+  padding: 5px;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popIn 150ms var(--ease-spring);
+}
+
+.studio-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.studio-menu-item[data-highlighted],
+.studio-menu-item:hover {
+  background: var(--bg-hover);
 }
 
 @keyframes popIn {
@@ -1366,17 +1446,33 @@ input, textarea, code, pre, [contenteditable="true"] {
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 30;
+  z-index: 22;
+  max-width: calc(100% - 32px);
   display: inline-flex;
   align-items: center;
   gap: 10px;
   padding: 6px 8px 6px 12px;
   border-radius: 99px;
   background: var(--bg-popover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
   font-size: 12px;
   white-space: nowrap;
+  overflow: hidden;
+  transition: left 200ms var(--ease-spring), max-width 200ms var(--ease-spring);
+}
+
+.onboarding-strip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Shift onboarding strip cleanly into remaining stage space when Dock drawer is open */
+.workbench[data-layout="dock"].drawer-open .onboarding-strip {
+  left: calc(50% + 204px);
+  max-width: calc(100% - 436px);
 }
 
 /* Artboard Node & Isolated iframe Frame */
@@ -1412,7 +1508,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   font-size: 10.5px;
   font-weight: 500;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
@@ -1432,7 +1528,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 .ab-btn {
   height: 24px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-secondary);
@@ -1457,11 +1553,11 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 .artboard-frame {
   position: relative;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   overflow: hidden;
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-artboard);
-  background: #FFFFFF;
+  background: var(--bg-elevated);
   transition: width 200ms var(--ease-spring), height 200ms var(--ease-spring), border-color 150ms var(--ease-spring);
 }
 
@@ -1508,16 +1604,18 @@ input, textarea, code, pre, [contenteditable="true"] {
   align-items: center;
   gap: 3px;
   padding: 3px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-popover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
   white-space: nowrap;
 }
 
 .f-loc-tag {
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--accent);
   color: #FFFFFF;
   font-size: 10.5px;
@@ -1529,7 +1627,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   height: 24px;
   padding: 0 8px;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-primary);
   font-size: 11.5px;
@@ -1555,9 +1653,11 @@ input, textarea, code, pre, [contenteditable="true"] {
   align-items: center;
   gap: 6px;
   padding: 5px 6px 5px 10px;
-  border-radius: 9px;
+  border-radius: var(--r-md);
   background: var(--bg-popover);
   border: 1px solid var(--accent);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover);
   width: 310px;
 }
@@ -1581,7 +1681,9 @@ input, textarea, code, pre, [contenteditable="true"] {
   z-index: 55;
   border-radius: var(--r-lg);
   background: var(--bg-popover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
   padding: 10px 12px;
   display: flex;
@@ -1624,7 +1726,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 .snap-thumb {
   height: 44px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   border: 1px solid var(--border-subtle);
   padding: 6px;
   display: flex;
@@ -1635,7 +1737,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 
 .snap-bar {
   height: 6px;
-  border-radius: 2px;
+  border-radius: var(--r-xs);
   background: var(--border-strong);
   width: 62%;
 }
@@ -1669,7 +1771,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   min-height: 0;
   background: var(--bg-surface);
   border-left: 1px solid var(--border-subtle);
-  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-inspector);
   transition: width 200ms var(--ease-spring), opacity 180ms var(--ease-spring);
   z-index: 25;
 }
@@ -1839,7 +1941,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 }
 
 /* ==========================================================================
-   Radix Modals & Popovers (Dual-Ring Optical Elevation)
+   Radix Modals & Popovers (Dual-Ring Optical Elevation + Backdrop Blur)
    ========================================================================== */
 .modal-overlay {
   position: fixed;
@@ -1864,7 +1966,9 @@ input, textarea, code, pre, [contenteditable="true"] {
   max-height: 85vh;
   border-radius: var(--r-xl);
   background: var(--bg-popover);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-floating);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-popover), inset 0 1px 0 var(--optical-top-edge);
   display: flex;
   flex-direction: column;
@@ -1877,23 +1981,24 @@ input, textarea, code, pre, [contenteditable="true"] {
   max-width: 500px;
 }
 
+/* DESIGN_SYSTEM.md: 760px × 64vh Expanded PRD Editor */
 .modal-card.wide-editor {
-  max-width: 780px;
+  max-width: 760px;
   height: 64vh;
 }
 
 /* Prismatic Expanded 760px PRD Editor Modal */
 .prism-modal-wrap {
   width: 100%;
-  max-width: 780px;
-  border-radius: 16px;
+  max-width: 760px;
+  border-radius: var(--r-xl);
   padding: 1.5px;
   position: relative;
   background: var(--border-strong);
   box-shadow: var(--shadow-popover);
   --mx: 30%;
   --my: 10%;
-  --prism-prox: 0.7;
+  --prism-prox: 0;
   animation: popIn 180ms var(--ease-spring);
 }
 
@@ -1902,7 +2007,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--prism-spectrum);
+  background: conic-gradient(from var(--prism-angle), var(--prism-stops));
   -webkit-mask-image: radial-gradient(
     420px circle at var(--mx) var(--my),
     #000 0%,
@@ -1917,7 +2022,7 @@ input, textarea, code, pre, [contenteditable="true"] {
     rgba(0, 0, 0, 0.2) 72%,
     rgba(0, 0, 0, 0.05) 100%
   );
-  opacity: calc(0.45 + var(--prism-prox) * 0.55);
+  opacity: calc(0.42 + var(--prism-prox) * 0.58);
   pointer-events: none;
 }
 
@@ -1927,7 +2032,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   max-width: none;
   border: none;
   box-shadow: none;
-  border-radius: 14.5px;
+  border-radius: calc(var(--r-xl) - 1px);
   animation: none;
 }
 
@@ -2030,7 +2135,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   display: inline-flex;
   align-items: center;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   font-size: 10.5px;
   font-weight: 500;
   background: var(--bg-active);
@@ -2065,7 +2170,7 @@ input, textarea, code, pre, [contenteditable="true"] {
 .export-tab {
   padding: 7px 8px;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
@@ -2157,7 +2262,8 @@ input, textarea, code, pre, [contenteditable="true"] {
   text-align: left;
 }
 
-.cmdk-item:hover {
+.cmdk-item:hover,
+.cmdk-item.active {
   background: var(--bg-hover);
 }
 
@@ -2165,7 +2271,7 @@ input, textarea, code, pre, [contenteditable="true"] {
   font-family: var(--font-mono);
   font-size: 10.5px;
   padding: 2px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-muted);

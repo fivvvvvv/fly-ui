@@ -20,8 +20,10 @@ interface WorkbenchState {
   toastMessage: string | null
   companionMood: CompanionMood
   companionBubble: string
+  skipNextAutoFit: boolean
 
-  setLayout: (layout: WorkbenchLayout) => void
+  setLayout: (layout: WorkbenchLayout, opts?: { skipAutoFit?: boolean }) => void
+  consumeSkipNextAutoFit: () => boolean
   toggleLeftPanel: () => void
   setLeftDrawerOpen: (open: boolean) => void
   setRightInspectorOpen: (open: boolean) => void
@@ -58,14 +60,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   toastMessage: null,
   companionMood: 'idle',
   companionBubble: '',
+  skipNextAutoFit: false,
 
-  setLayout: (layout) => {
+  setLayout: (layout, opts) => {
     set({
       layout,
       leftDrawerOpen: layout === 'dock' ? false : get().leftDrawerOpen,
       splitLeftOpen: layout === 'split' ? true : get().splitLeftOpen,
+      skipNextAutoFit: Boolean(opts?.skipAutoFit),
     })
     window.flyApi?.settings.setPreferences({ layout }).catch(() => {})
+  },
+
+  consumeSkipNextAutoFit: () => {
+    const val = get().skipNextAutoFit
+    if (val) set({ skipNextAutoFit: false })
+    return val
   },
 
   toggleLeftPanel: () => {

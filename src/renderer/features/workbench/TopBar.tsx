@@ -11,8 +11,8 @@ import {
   Upload,
 } from 'lucide-react'
 import {
+  APP_THEME_METADATA,
   APP_THEMES,
-  type AppTheme,
   type ViewportPreset,
   type WorkbenchLayout,
 } from '@shared/constants/workbench'
@@ -21,16 +21,10 @@ import { useCanvasStore } from '../../stores/useCanvasStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+import { formatShortcut, isMacPlatform } from '../../utils/shortcuts'
 
 interface TopBarProps {
   onFitStage: () => void
-}
-
-const THEME_SWATCHES: Record<AppTheme, string> = {
-  obsidian: '#0E0E11',
-  warm: '#1B1B19',
-  crystal: '#E8EEF6',
-  alabaster: '#EBE6DC',
 }
 
 export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
@@ -60,23 +54,18 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
 
   const leftActive =
     layout === 'dock' ? leftDrawerOpen : layout === 'split' ? splitLeftOpen : true
-
-  const themeLabels: Record<AppTheme, string> = {
-    obsidian: t('theme_obsidian'),
-    warm: t('theme_warm'),
-    crystal: t('theme_crystal'),
-    alabaster: t('theme_alabaster'),
-  }
+  const isMac = isMacPlatform(platform)
 
   return (
     <header className="topbar" data-testid="workbench-topbar">
       <div className="topbar-left">
-        {platform === 'darwin' && <div className="macos-traffic-spacer" aria-hidden="true" />}
+        {isMac && <div className="macos-traffic-spacer" aria-hidden="true" />}
 
         <button
           type="button"
           className={`icon-btn ${leftActive ? 'active' : ''}`}
-          title="Toggle Flow Drawer / Sidebar (⌘[)"
+          aria-label={t('aria_toggle_left')}
+          title={`${t('aria_toggle_left')} (${formatShortcut(platform, 'mod+[')})`}
           onClick={toggleLeftPanel}
           data-testid="toggle-left-btn"
         >
@@ -106,19 +95,19 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
             {
               value: 'dock',
               label: t('lay_dock'),
-              title: 'Canvas Dock (⌘1)',
+              title: `Canvas Dock (${formatShortcut(platform, 'mod+1')})`,
               icon: <LayoutPanelTop size={13} />,
             },
             {
               value: 'split',
               label: t('lay_split'),
-              title: 'Studio Split (⌘2)',
+              title: `Studio Split (${formatShortcut(platform, 'mod+2')})`,
               icon: <Columns3 size={13} />,
             },
             {
               value: 'focus',
               label: t('lay_focus'),
-              title: 'Dialogue Focus (⌘3)',
+              title: `Dialogue Focus (${formatShortcut(platform, 'mod+3')})`,
               icon: <MessageSquareText size={13} />,
             },
           ]}
@@ -142,7 +131,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <button
           type="button"
           className="ghost-btn tabular"
-          title={`${t('fit_stage')} (⌘0)`}
+          title={`${t('fit_stage')} (${formatShortcut(platform, 'mod+0')})`}
           onClick={onFitStage}
           data-testid="zoom-reset-btn"
         >
@@ -155,6 +144,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
               type="button"
               className="outline-btn"
               title="App Theme"
+              aria-label="App Theme"
               style={{ padding: '0 8px' }}
               data-testid="theme-popover-trigger"
             >
@@ -163,7 +153,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
                   width: 9,
                   height: 9,
                   borderRadius: '50%',
-                  background: THEME_SWATCHES[preferences.theme],
+                  background: APP_THEME_METADATA[preferences.theme].swatch,
                   border: '1px solid var(--border-strong)',
                 }}
               />
@@ -180,38 +170,41 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
               <div className="opt-section-label" style={{ padding: '2px 6px 4px' }}>
                 App Theme
               </div>
-              {APP_THEMES.map((th) => (
-                <button
-                  key={th}
-                  type="button"
-                  className={`cmdk-item ${preferences.theme === th ? 'active' : ''}`}
-                  style={{
-                    padding: '6px 8px',
-                    background: preferences.theme === th ? 'var(--accent-soft)' : undefined,
-                  }}
-                  onClick={() => {
-                    setTheme(th)
-                    setThemePopoverOpen(false)
-                  }}
-                  data-testid={`quick-theme-${th}`}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <span
-                      style={{
-                        width: 10,
-                        height: 10,
-                        borderRadius: '50%',
-                        background: THEME_SWATCHES[th],
-                        border: '1px solid var(--border-strong)',
-                      }}
-                    />
-                    <span>{themeLabels[th]}</span>
-                  </span>
-                  {preferences.theme === th && (
-                    <span style={{ color: 'var(--accent)', fontSize: 11 }}>✓</span>
-                  )}
-                </button>
-              ))}
+              {APP_THEMES.map((th) => {
+                const meta = APP_THEME_METADATA[th]
+                return (
+                  <button
+                    key={th}
+                    type="button"
+                    className={`cmdk-item ${preferences.theme === th ? 'active' : ''}`}
+                    style={{
+                      padding: '6px 8px',
+                      background: preferences.theme === th ? 'var(--accent-soft)' : undefined,
+                    }}
+                    onClick={() => {
+                      setTheme(th)
+                      setThemePopoverOpen(false)
+                    }}
+                    data-testid={`quick-theme-${th}`}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: '50%',
+                          background: meta.swatch,
+                          border: '1px solid var(--border-strong)',
+                        }}
+                      />
+                      <span>{t(meta.labelKey)}</span>
+                    </span>
+                    {preferences.theme === th && (
+                      <span style={{ color: 'var(--accent)', fontSize: 11 }}>✓</span>
+                    )}
+                  </button>
+                )
+              })}
             </StudioPopover.Content>
           </StudioPopover.Portal>
         </StudioPopover.Root>
@@ -229,18 +222,19 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <button
           type="button"
           className="outline-btn"
-          title="Command Palette (⌘K)"
+          title={`Command Palette (${formatShortcut(platform, 'mod+k')})`}
           onClick={() => setCmdkOpen(true)}
           data-testid="cmdk-trigger"
         >
           <span style={{ color: 'var(--text-secondary)' }}>{t('cmd_search')}</span>
-          <span className="kbd">⌘K</span>
+          <span className="kbd">{formatShortcut(platform, 'mod+k')}</span>
         </button>
 
         <button
           type="button"
           className="primary-btn"
           onClick={() => setExportModalOpen(true)}
+          data-testid="open-export-btn"
         >
           <Upload size={13} />
           <span>{t('btn_export')}</span>
@@ -249,7 +243,8 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <button
           type="button"
           className={`icon-btn ${rightInspectorOpen ? 'active' : ''}`}
-          title="Toggle Inspector (⌘])"
+          aria-label={t('aria_toggle_right')}
+          title={`${t('aria_toggle_right')} (${formatShortcut(platform, 'mod+]')})`}
           onClick={() => setRightInspectorOpen(!rightInspectorOpen)}
           data-testid="toggle-right-btn"
         >
@@ -259,12 +254,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <button
           type="button"
           className="icon-btn"
+          aria-label={t('aria_open_settings')}
           title={t('setup_title')}
           onClick={() => setSetupModalOpen(true)}
           data-testid="open-settings-btn"
         >
           <Settings size={15} />
         </button>
+
+        {!isMac && <div className="win-controls-spacer" aria-hidden="true" />}
       </div>
     </header>
   )
