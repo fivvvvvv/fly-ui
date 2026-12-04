@@ -1,10 +1,12 @@
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { AppDatabase } from '@main/storage/database'
+import { ProjectWorkspaceStore } from '@main/storage/projectWorkspaceStore'
 import {
   createSafeStorageCipher,
   maskSecret,
@@ -33,15 +35,21 @@ function createAsyncTestCipher(available = true, shouldReEncrypt = false): Secre
   }
 }
 
-describe('AppDatabase & Async SafeStorageSecretStore', () => {
+describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', () => {
   let tempDir: string
   let dbPath: string
   let db: AppDatabase
+  let workspaceStore: ProjectWorkspaceStore
 
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-storage-'))
     dbPath = join(tempDir, 'app.db')
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    workspaceStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+    })
+    workspaceStore.bootstrap()
   })
 
   afterEach(() => {
@@ -53,14 +61,26 @@ describe('AppDatabase & Async SafeStorageSecretStore', () => {
     rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('seeds built-in offline demo project, artboards and default preferences', () => {
-    const projects = db.listProjects()
+  it('materializes built-in demo project to disk .fly-ui/ without builtin:// and seeds preferences', () => {
+    const projects = workspaceStore.listRecentProjects()
     expect(projects.length).toBeGreaterThanOrEqual(1)
-    expect(projects[0].id).toBe(DEMO_PROJECT_ID)
-    expect(projects[0].activeSkillSlug).toBe('superdesign')
-    expect(projects[0].tokens.accent).toBe('#2563EB')
+    const demo = projects.find((p) => p.id === DEMO_PROJECT_ID)!
+    expect(demo).toBeDefined()
+    expect(demo.activeSkillSlug).toBe('superdesign')
+    expect(demo.tokens.schemaVersion).toBe(1)
+    expect(demo.tokens.sourceSkillSlug).toBe('superdesign')
+    expect(demo.tokens.accent).toBe('#2563EB')
+    expect(demo.tokens.colors.accent).toBe('#2563EB')
+    expect(demo.rootPath).toBe(join(tempDir, 'demo-workspace', 'demo-kino'))
+    expect(demo.rootPath.startsWith('builtin://')).toBe(false)
 
-    const artboards = db.listArtboards(DEMO_PROJECT_ID)
+    expect(existsSync(join(demo.rootPath, '.fly-ui', 'project.json'))).toBe(true)
+    expect(existsSync(join(demo.rootPath, '.fly-ui', 'tokens.json'))).toBe(true)
+    expect(existsSync(join(demo.rootPath, '.fly-ui', 'artboards.json'))).toBe(true)
+    expect(existsSync(join(demo.rootPath, '.fly-ui', 'sessions', 'current.json'))).toBe(true)
+    expect(existsSync(join(demo.rootPath, 'artboards', 'ab-v1', 'index.html'))).toBe(true)
+
+    const artboards = workspaceStore.listArtboards(DEMO_PROJECT_ID)
     expect(artboards).toHaveLength(3)
 
     const prefs = db.getPreferences()
@@ -141,11 +161,13 @@ describe('AppDatabase & Async SafeStorageSecretStore', () => {
       splitLeftWidth: 420,
       companionSpecies: 'cat',
     })
-    db.updateProjectTokens(DEMO_PROJECT_ID, { accent: '#0D9488', radius: 14 })
-    db.updateArtboardPosition(DEMO_PROJECT_ID, 'ab-v1', 120, 95)
+    workspaceStore.updateTokens(DEMO_PROJECT_ID, { accent: '#0D9488', radius: 14 })
+    workspaceStore.updateArtboardPosition(DEMO_PROJECT_ID, 'ab-v1', 120, 95)
     db.close()
 
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    workspaceStore = new ProjectWorkspaceStore({ database: db, userDataPath: tempDir })
+    workspaceStore.bootstrap()
     const prefs = db.getPreferences()
     expect(prefs.theme).toBe('alabaster')
     expect(prefs.locale).toBe('en')
@@ -158,13 +180,141 @@ describe('AppDatabase & Async SafeStorageSecretStore', () => {
     expect(routes[0].hasSecret).toBe(true)
     expect(routes[0].maskedSecret).toBe(maskSecret('sk-ant-key-abcdef999'))
 
-    const proj = db.getProject(DEMO_PROJECT_ID)
+    const proj = workspaceStore.getProjectMeta(DEMO_PROJECT_ID)
     expect(proj?.tokens.accent).toBe('#0D9488')
+    expect(proj?.tokens.colors.accent).toBe('#0D9488')
     expect(proj?.tokens.radius).toBe(14)
+    expect(proj?.tokens.radiusTokens.mdPx).toBe(14)
 
-    const ab1 = db.getArtboard(DEMO_PROJECT_ID, 'ab-v1')
+    const ab1 = workspaceStore.listArtboards(DEMO_PROJECT_ID).find((a) => a.artboard.id === 'ab-v1')
     expect(ab1?.artboard.x).toBe(120)
     expect(ab1?.artboard.y).toBe(95)
+  })
+
+  it('protects documentsPath when FLY_UI_USER_DATA_DIR is set and uses Documents/Fly-UI Projects otherwise', () => {
+    const docsDir = join(tempDir, 'host-documents')
+    const isolatedStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+    })
+
+    const isoProj = isolatedStore.createProject({
+      name: 'Isolated Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    expect(isoProj.rootPath.startsWith(join(tempDir, 'projects'))).toBe(true)
+    expect(existsSync(docsDir)).toBe(false)
+
+    const hostStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: {},
+    })
+    const hostProj = hostStore.createProject({
+      name: 'Host Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'ui-ux-pro-max',
+    })
+    expect(hostProj.rootPath.startsWith(join(docsDir, 'Fly-UI Projects'))).toBe(true)
+    expect(existsSync(join(hostProj.rootPath, '.fly-ui', 'tokens.json'))).toBe(true)
+  })
+
+  it('migrates legacy Phase 1 SQLite builtin:// and fly-ui:// projects onto disk .fly-ui/', () => {
+    db.close()
+    const legacyDir = mkdtempSync(join(tmpdir(), 'fly-ui-legacy-'))
+    const legacyDbPath = join(legacyDir, 'app.db')
+    const raw = new Database(legacyDbPath)
+    raw.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, root_path TEXT NOT NULL,
+        active_skill_slug TEXT NOT NULL, tokens_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE artboards (
+        id TEXT NOT NULL, project_id TEXT NOT NULL, title TEXT NOT NULL, title_en TEXT NOT NULL,
+        parent_id TEXT, variant_label TEXT, origin_label TEXT, origin_label_en TEXT,
+        source_file TEXT NOT NULL, preview_path TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL,
+        width REAL NOT NULL, height REAL NOT NULL, snapshots_json TEXT NOT NULL, active_snapshot_id TEXT NOT NULL,
+        theme_mode TEXT NOT NULL, html_content TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(project_id, id)
+      );
+    `)
+    const now = '2026-01-01T00:00:00.000Z'
+    raw
+      .prepare(
+        `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, tokens_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        DEMO_PROJECT_ID,
+        'Kino Audio Studio',
+        'standalone',
+        `builtin://demo/${DEMO_PROJECT_ID}`,
+        'superdesign',
+        JSON.stringify({ accent: '#EA580C', radius: 16, fontFamily: 'Inter', paletteName: 'Signal' }),
+        now,
+        now,
+      )
+    raw
+      .prepare(
+        `INSERT INTO artboards (id, project_id, title, title_en, parent_id, variant_label, origin_label, origin_label_en, source_file, preview_path, x, y, width, height, snapshots_json, active_snapshot_id, theme_mode, html_content, sort_order)
+         VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 222, 333, 560, 520, '[]', 's1', 'light', ?, 0)`,
+      )
+      .run(
+        'ab-v1',
+        DEMO_PROJECT_ID,
+        'Legacy Hero',
+        'Legacy Hero',
+        'src/components/Hero.tsx',
+        `/artboard/${DEMO_PROJECT_ID}/ab-v1/`,
+        '<html><body><h1 data-fly-loc="Hero.tsx:1:1"><span class="editable-text">Migrated Hero</span></h1></body></html>',
+      )
+    raw
+      .prepare(
+        `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, tokens_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'proj-legacy1',
+        'Legacy Custom',
+        'standalone',
+        'fly-ui://projects/proj-legacy1',
+        'frontend-design',
+        JSON.stringify({ accent: '#18181B', radius: 4, fontFamily: 'Georgia', paletteName: 'Mono' }),
+        now,
+        now,
+      )
+    raw.close()
+
+    const migratedDb = new AppDatabase({ dbPath: legacyDbPath, defaultTheme: 'obsidian' })
+    const migratedStore = new ProjectWorkspaceStore({
+      database: migratedDb,
+      userDataPath: legacyDir,
+      env: { FLY_UI_USER_DATA_DIR: legacyDir },
+    })
+    migratedStore.bootstrap()
+
+    const demoMeta = migratedStore.getProjectMeta(DEMO_PROJECT_ID)
+    expect(demoMeta?.rootPath).toBe(join(legacyDir, 'demo-workspace', 'demo-kino'))
+    expect(demoMeta?.tokens.schemaVersion).toBe(1)
+    expect(demoMeta?.tokens.accent).toBe('#EA580C')
+    expect(demoMeta?.tokens.radiusTokens.mdPx).toBe(16)
+
+    const demoArtboards = migratedStore.listArtboards(DEMO_PROJECT_ID)
+    expect(demoArtboards).toHaveLength(1)
+    expect(demoArtboards[0].artboard.x).toBe(222)
+    expect(demoArtboards[0].html).toContain('Migrated Hero')
+
+    const customMeta = migratedStore.getProjectMeta('proj-legacy1')
+    expect(customMeta?.rootPath.startsWith('fly-ui://')).toBe(false)
+    expect(existsSync(join(customMeta!.rootPath, '.fly-ui', 'project.json'))).toBe(true)
+
+    migratedDb.close()
+    rmSync(legacyDir, { recursive: true, force: true })
   })
 
   it('prefers async safeStorage API on Electron 45+ and falls back to sync API on older runtimes', async () => {

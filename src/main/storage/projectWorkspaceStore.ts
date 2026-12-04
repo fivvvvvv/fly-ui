@@ -1,0 +1,681 @@
+import { randomUUID } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
+import type {
+  Artboard,
+  DesignBriefDraft,
+  ProjectMeta,
+  ProjectTokens,
+  ProjectTokensPatch,
+} from '@shared/types/domain'
+import { mergeProjectTokens } from '@shared/utils/workbenchMath'
+import { createDemoArtboards, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
+import type { AppDatabase } from './database'
+
+export interface ProjectWorkspaceStoreOptions {
+  database: AppDatabase
+  userDataPath: string
+  documentsPath?: string
+  env?: NodeJS.ProcessEnv
+}
+
+interface DiskProjectJson {
+  schemaVersion: 1
+  id: string
+  name: string
+  mode: 'standalone' | 'repo'
+  activeSkillSlug: string
+  createdAt: string
+  updatedAt: string
+}
+
+interface DiskArtboardsJson {
+  schemaVersion: 1
+  artboards: Artboard[]
+}
+
+export interface DiskSessionMessage {
+  id: string
+  role: 'user' | 'phase' | 'system'
+  text: string
+  textEn?: string
+  createdAt: string
+}
+
+export interface DiskSessionJson {
+  schemaVersion: 1
+  projectId: string
+  activeSkillSlug: string
+  messages: DiskSessionMessage[]
+  briefDraft: DesignBriefDraft | null
+  updatedAt: string
+}
+
+function writeFileAtomic(targetPath: string, content: string): void {
+  mkdirSync(dirname(targetPath), { recursive: true })
+  const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 6)}`
+  try {
+    writeFileSync(tempPath, content, 'utf8')
+    renameSync(tempPath, targetPath)
+  } catch (err) {
+    try {
+      rmSync(tempPath, { force: true })
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err
+  }
+}
+
+function readJsonFile<T>(filePath: string): T | null {
+  if (!existsSync(filePath)) return null
+  const raw = readFileSync(filePath, 'utf8')
+  return JSON.parse(raw) as T
+}
+
+function assertSafePathSegment(segment: string, label: string): void {
+  if (!segment || segment.includes('..') || segment.includes('/') || segment.includes('\\')) {
+    throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: Invalid ${label} "${segment}"`)
+  }
+}
+
+function isVirtualScheme(rawPath: string): boolean {
+  return /^(?:builtin|fly-ui):\/\//i.test(rawPath.trim())
+}
+
+function slugifyProjectName(name: string): string {
+  const ascii = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  return ascii || 'fly-project'
+}
+
+export function resolveDefaultProjectsBaseDir(opts: {
+  userDataPath: string
+  documentsPath?: string
+  env?: NodeJS.ProcessEnv
+}): string {
+  const env = opts.env ?? process.env
+  if (env.FLY_UI_USER_DATA_DIR && env.FLY_UI_USER_DATA_DIR.trim().length > 0) {
+    return join(opts.userDataPath, 'projects')
+  }
+  if (opts.documentsPath && opts.documentsPath.trim().length > 0) {
+    return join(opts.documentsPath, 'Fly-UI Projects')
+  }
+  return join(opts.userDataPath, 'projects')
+}
+
+export class ProjectWorkspaceStore {
+  private readonly database: AppDatabase
+  private readonly userDataPath: string
+  private readonly documentsPath?: string
+  private readonly env: NodeJS.ProcessEnv
+  private bootstrapped = false
+
+  constructor(options: ProjectWorkspaceStoreOptions) {
+    this.database = options.database
+    this.userDataPath = resolve(options.userDataPath)
+    this.documentsPath = options.documentsPath ? resolve(options.documentsPath) : undefined
+    this.env = options.env ?? process.env
+  }
+
+  getDemoRootPath(): string {
+    return join(this.userDataPath, 'demo-workspace', 'demo-kino')
+  }
+
+  getDefaultProjectsBaseDir(): string {
+    return resolveDefaultProjectsBaseDir({
+      userDataPath: this.userDataPath,
+      documentsPath: this.documentsPath,
+      env: this.env,
+    })
+  }
+
+  bootstrap(): void {
+    if (this.bootstrapped) return
+    this.bootstrapped = true
+
+    const demoRoot = this.getDemoRootPath()
+    const existingDemoIndex = this.database.getProject(DEMO_PROJECT_ID)
+
+    if (!this.hasDiskMetadata(demoRoot)) {
+      const legacyBundles = existingDemoIndex
+        ? this.database.readLegacyArtboards(DEMO_PROJECT_ID)
+        : []
+      const bundles = legacyBundles.length > 0 ? legacyBundles : createDemoArtboards(DEMO_PROJECT_ID)
+      const now = new Date().toISOString()
+      const skillSlug = existingDemoIndex?.activeSkillSlug ?? 'superdesign'
+      const tokens = mergeProjectTokens(
+        existingDemoIndex?.tokens ?? DEFAULT_PROJECT_TOKENS,
+        undefined,
+        skillSlug,
+      )
+      const meta: ProjectMeta = {
+        id: DEMO_PROJECT_ID,
+        name: existingDemoIndex?.name ?? DEMO_PROJECT_NAME,
+        mode: existingDemoIndex?.mode ?? 'standalone',
+        rootPath: demoRoot,
+        activeSkillSlug: skillSlug,
+        tokens,
+        createdAt: existingDemoIndex?.createdAt ?? now,
+        updatedAt: existingDemoIndex?.updatedAt ?? now,
+      }
+      this.materializeWorkspace(meta, bundles)
+      if (existingDemoIndex) {
+        this.database.clearLegacyArtboards(DEMO_PROJECT_ID)
+      }
+      this.database.upsertProjectIndex(meta)
+    } else {
+      const synced = this.syncIndexFromDisk(demoRoot, existingDemoIndex ?? undefined)
+      if (existingDemoIndex) {
+        this.database.clearLegacyArtboards(DEMO_PROJECT_ID)
+      }
+      if (synced) {
+        this.database.upsertProjectIndex(synced)
+      }
+    }
+
+    // Migrate or sync any remaining SQLite projects
+    for (const proj of this.database.listProjects()) {
+      if (proj.id === DEMO_PROJECT_ID) continue
+
+      if (isVirtualScheme(proj.rootPath)) {
+        const targetDir = this.allocateProjectDirectory(proj.name, proj.id)
+        const legacyBundles = this.database.readLegacyArtboards(proj.id)
+        const bundles = legacyBundles.length > 0 ? legacyBundles : createDemoArtboards(proj.id)
+        const migratedMeta: ProjectMeta = {
+          ...proj,
+          rootPath: targetDir,
+          tokens: mergeProjectTokens(proj.tokens, undefined, proj.activeSkillSlug),
+        }
+        this.materializeWorkspace(migratedMeta, bundles)
+        this.database.clearLegacyArtboards(proj.id)
+        this.database.upsertProjectIndex(migratedMeta)
+        continue
+      }
+
+      if (this.hasDiskMetadata(proj.rootPath)) {
+        const synced = this.syncIndexFromDisk(proj.rootPath, proj)
+        if (synced) {
+          this.database.upsertProjectIndex(synced)
+        }
+      }
+    }
+  }
+
+  listRecentProjects(): ProjectMeta[] {
+    this.bootstrap()
+    return this.database.listProjects().map((proj) => {
+      if (this.hasDiskMetadata(proj.rootPath)) {
+        return this.syncIndexFromDisk(proj.rootPath, proj) ?? proj
+      }
+      return proj
+    })
+  }
+
+  getProjectMeta(projectId: string): ProjectMeta | null {
+    this.bootstrap()
+    const indexed = this.database.getProject(projectId)
+    if (!indexed) return null
+    if (this.hasDiskMetadata(indexed.rootPath)) {
+      const synced = this.syncIndexFromDisk(indexed.rootPath, indexed)
+      if (synced) {
+        return this.database.upsertProjectIndex(synced)
+      }
+    }
+    return indexed
+  }
+
+  openProject(projectId: string): ProjectMeta {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const now = new Date().toISOString()
+    const updated: ProjectMeta = { ...meta, updatedAt: now }
+    this.writeProjectJson(updated)
+    return this.database.upsertProjectIndex(updated)
+  }
+
+  createProject(input: {
+    name: string
+    mode: 'standalone' | 'repo'
+    rootPath?: string
+    activeSkillSlug: string
+    tokens?: ProjectTokensPatch
+  }): ProjectMeta {
+    this.bootstrap()
+    const id = `${input.mode === 'repo' ? 'repo' : 'proj'}-${randomUUID().slice(0, 8)}`
+    const targetRoot = input.rootPath
+      ? this.validateExplicitRootPath(input.rootPath)
+      : this.allocateProjectDirectory(input.name, id)
+
+    if (this.hasDiskMetadata(targetRoot)) {
+      const existing = this.syncIndexFromDisk(targetRoot)
+      if (existing) {
+        return this.database.upsertProjectIndex(existing)
+      }
+    }
+
+    const now = new Date().toISOString()
+    const tokens = mergeProjectTokens(
+      input.tokens ?? DEFAULT_PROJECT_TOKENS,
+      { sourceSkillSlug: input.activeSkillSlug },
+      input.activeSkillSlug,
+    )
+    const meta: ProjectMeta = {
+      id,
+      name: input.name.trim(),
+      mode: input.mode,
+      rootPath: targetRoot,
+      activeSkillSlug: input.activeSkillSlug,
+      tokens,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    const bundles = createDemoArtboards(id)
+    this.materializeWorkspace(meta, bundles)
+    return this.database.upsertProjectIndex(meta)
+  }
+
+  updateTokens(projectId: string, patch: ProjectTokensPatch): ProjectMeta {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const currentTokens = this.readTokensFromDisk(meta.rootPath, meta.activeSkillSlug, meta.tokens)
+    const nextTokens = mergeProjectTokens(currentTokens, patch, meta.activeSkillSlug)
+    const now = new Date().toISOString()
+    const updated: ProjectMeta = {
+      ...meta,
+      tokens: nextTokens,
+      updatedAt: now,
+    }
+
+    this.writeTokensJson(meta.rootPath, nextTokens)
+    this.writeProjectJson(updated)
+    return this.database.upsertProjectIndex(updated)
+  }
+
+  updateActiveSkill(projectId: string, skillSlug: string, inheritTokens = true): ProjectMeta {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const currentTokens = this.readTokensFromDisk(meta.rootPath, meta.activeSkillSlug, meta.tokens)
+    const nextTokens = inheritTokens
+      ? mergeProjectTokens(currentTokens, { sourceSkillSlug: skillSlug }, skillSlug)
+      : mergeProjectTokens(DEFAULT_PROJECT_TOKENS, { sourceSkillSlug: skillSlug }, skillSlug)
+
+    const now = new Date().toISOString()
+    const updated: ProjectMeta = {
+      ...meta,
+      activeSkillSlug: skillSlug,
+      tokens: nextTokens,
+      updatedAt: now,
+    }
+
+    this.writeTokensJson(meta.rootPath, nextTokens)
+    this.writeProjectJson(updated)
+
+    const session = this.getSession(projectId)
+    if (session) {
+      this.saveSession(meta.rootPath, {
+        ...session,
+        activeSkillSlug: skillSlug,
+        updatedAt: now,
+      })
+    }
+
+    return this.database.upsertProjectIndex(updated)
+  }
+
+  listArtboards(projectId: string): Array<{ artboard: Artboard; html: string }> {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+
+    const diskMeta = readJsonFile<DiskArtboardsJson>(this.artboardsJsonPath(meta.rootPath))
+    if (!diskMeta) {
+      const legacy = this.database.readLegacyArtboards(projectId)
+      const bundles = legacy.length > 0 ? legacy : createDemoArtboards(projectId)
+      this.materializeArtboards(meta.rootPath, bundles)
+      return bundles
+    }
+
+    return diskMeta.artboards.map((ab) => {
+      const htmlPath = this.artboardHtmlPath(meta.rootPath, ab.id)
+      const html = existsSync(htmlPath) ? readFileSync(htmlPath, 'utf8') : ''
+      return { artboard: ab, html }
+    })
+  }
+
+  forkVariant(
+    projectId: string,
+    sourceArtboardId: string,
+    label?: string,
+  ): { artboard: Artboard; html: string } {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+
+    const items = this.listArtboards(projectId)
+    const sourceEntry = items.find((item) => item.artboard.id === sourceArtboardId)
+    if (!sourceEntry) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Artboard ${sourceArtboardId} not found`)
+    }
+
+    const source = sourceEntry.artboard
+    const forkIndex = items.filter((item) => item.artboard.parentId !== null).length
+    const newId = `ab-fork-${forkIndex + 1}-${randomUUID().slice(0, 4)}`
+    const forked: Artboard = {
+      ...source,
+      id: newId,
+      parentId: source.id,
+      variantLabel: 'Variant',
+      originLabel: `↳ 来自 ${source.title.split(' ')[0]}`,
+      originLabelEn: `↳ From ${source.titleEn.split(' ')[0]}`,
+      title: label ?? `Fork Variant #${forkIndex + 1}`,
+      titleEn: label ?? `Fork Variant #${forkIndex + 1}`,
+      sourceFile: `artboards/${newId}/index.html`,
+      previewPath: `/artboard/${projectId}/${newId}/`,
+      x: 64 + Math.max(0, forkIndex - 1) * 642,
+      y: 624,
+      snapshots: [
+        {
+          id: `snap-${randomUUID().slice(0, 6)}`,
+          artboardId: newId,
+          label: `#1 Fork 自 ${source.title}`,
+          labelEn: `#1 Forked from ${source.titleEn}`,
+          reason: 'Variant Fork',
+          timestamp: new Date().toTimeString().slice(0, 5),
+          accentHex: source.snapshots[0]?.accentHex ?? meta.tokens.accent,
+          radiusPx: source.snapshots[0]?.radiusPx ?? meta.tokens.radius,
+        },
+      ],
+    }
+    forked.activeSnapshotId = forked.snapshots[0].id
+
+    writeFileAtomic(this.artboardHtmlPath(meta.rootPath, newId), sourceEntry.html)
+    const nextList = [...items.map((item) => item.artboard), forked]
+    this.writeArtboardsJson(meta.rootPath, nextList)
+    this.touchUpdatedAt(meta)
+
+    return { artboard: forked, html: sourceEntry.html }
+  }
+
+  updateArtboardPosition(
+    projectId: string,
+    artboardId: string,
+    x: number,
+    y: number,
+  ): boolean {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) return false
+    const items = this.listArtboards(projectId)
+    let found = false
+    const next = items.map((item) => {
+      if (item.artboard.id === artboardId) {
+        found = true
+        return { ...item.artboard, x, y }
+      }
+      return item.artboard
+    })
+    if (!found) return false
+
+    this.writeArtboardsJson(meta.rootPath, next)
+    this.touchUpdatedAt(meta)
+    return true
+  }
+
+  rollbackSnapshot(projectId: string, artboardId: string, snapshotId: string): Artboard {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const items = this.listArtboards(projectId)
+    const target = items.find((item) => item.artboard.id === artboardId)
+    if (!target) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Artboard ${artboardId} not found`)
+    }
+    const snap = target.artboard.snapshots.find((s) => s.id === snapshotId)
+    if (!snap) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Snapshot ${snapshotId} not found`)
+    }
+
+    const updatedArtboard: Artboard = {
+      ...target.artboard,
+      activeSnapshotId: snap.id,
+    }
+    const next = items.map((item) =>
+      item.artboard.id === artboardId ? updatedArtboard : item.artboard,
+    )
+    this.writeArtboardsJson(meta.rootPath, next)
+    this.touchUpdatedAt(meta)
+    return updatedArtboard
+  }
+
+  patchArtboardHtml(projectId: string, artboardId: string, html: string): boolean {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) return false
+    assertSafePathSegment(artboardId, 'artboardId')
+    const htmlPath = this.artboardHtmlPath(meta.rootPath, artboardId)
+    writeFileAtomic(htmlPath, html)
+    this.touchUpdatedAt(meta)
+    return true
+  }
+
+  getSession(projectId: string): DiskSessionJson | null {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) return null
+    return readJsonFile<DiskSessionJson>(this.sessionJsonPath(meta.rootPath))
+  }
+
+  appendSessionMessage(projectId: string, message: Omit<DiskSessionMessage, 'id' | 'createdAt'>): void {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) return
+    const now = new Date().toISOString()
+    const current =
+      this.getSession(projectId) ?? {
+        schemaVersion: 1 as const,
+        projectId,
+        activeSkillSlug: meta.activeSkillSlug,
+        messages: [],
+        briefDraft: null,
+        updatedAt: now,
+      }
+    const next: DiskSessionJson = {
+      ...current,
+      activeSkillSlug: meta.activeSkillSlug,
+      messages: [
+        ...current.messages,
+        {
+          id: `msg-${randomUUID().slice(0, 8)}`,
+          role: message.role,
+          text: message.text,
+          textEn: message.textEn,
+          createdAt: now,
+        },
+      ],
+      updatedAt: now,
+    }
+    this.saveSession(meta.rootPath, next)
+  }
+
+  private saveSession(projectRoot: string, session: DiskSessionJson): void {
+    writeFileAtomic(this.sessionJsonPath(projectRoot), JSON.stringify(session, null, 2))
+  }
+
+  private validateExplicitRootPath(rawPath: string): string {
+    if (isVirtualScheme(rawPath)) {
+      throw new Error(
+        `${ERROR_CODES.INVALID_PAYLOAD}: Virtual URI paths are not supported; choose a local directory.`,
+      )
+    }
+    return resolve(rawPath)
+  }
+
+  private allocateProjectDirectory(name: string, fallbackId: string): string {
+    const baseDir = this.getDefaultProjectsBaseDir()
+    const baseSlug = slugifyProjectName(name)
+    const primary = join(baseDir, baseSlug)
+    if (!existsSync(primary)) {
+      return primary
+    }
+    for (let i = 2; i <= 50; i += 1) {
+      const candidate = join(baseDir, `${baseSlug}-${i}`)
+      if (!existsSync(candidate)) {
+        return candidate
+      }
+    }
+    return join(baseDir, `${baseSlug}-${fallbackId.slice(-4)}`)
+  }
+
+  private flyUiDir(projectRoot: string): string {
+    return join(projectRoot, '.fly-ui')
+  }
+
+  private projectJsonPath(projectRoot: string): string {
+    return join(this.flyUiDir(projectRoot), 'project.json')
+  }
+
+  private tokensJsonPath(projectRoot: string): string {
+    return join(this.flyUiDir(projectRoot), 'tokens.json')
+  }
+
+  private artboardsJsonPath(projectRoot: string): string {
+    return join(this.flyUiDir(projectRoot), 'artboards.json')
+  }
+
+  private sessionJsonPath(projectRoot: string): string {
+    return join(this.flyUiDir(projectRoot), 'sessions', 'current.json')
+  }
+
+  private artboardHtmlPath(projectRoot: string, artboardId: string): string {
+    assertSafePathSegment(artboardId, 'artboardId')
+    return join(projectRoot, 'artboards', artboardId, 'index.html')
+  }
+
+  private hasDiskMetadata(projectRoot: string): boolean {
+    if (!projectRoot || isVirtualScheme(projectRoot)) return false
+    return existsSync(this.projectJsonPath(projectRoot))
+  }
+
+  private writeProjectJson(meta: ProjectMeta): void {
+    const payload: DiskProjectJson = {
+      schemaVersion: 1,
+      id: meta.id,
+      name: meta.name,
+      mode: meta.mode,
+      activeSkillSlug: meta.activeSkillSlug,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt,
+    }
+    writeFileAtomic(this.projectJsonPath(meta.rootPath), JSON.stringify(payload, null, 2))
+  }
+
+  private writeTokensJson(projectRoot: string, tokens: ProjectTokens): void {
+    writeFileAtomic(this.tokensJsonPath(projectRoot), JSON.stringify(tokens, null, 2))
+  }
+
+  private writeArtboardsJson(projectRoot: string, artboards: Artboard[]): void {
+    const payload: DiskArtboardsJson = {
+      schemaVersion: 1,
+      artboards,
+    }
+    writeFileAtomic(this.artboardsJsonPath(projectRoot), JSON.stringify(payload, null, 2))
+  }
+
+  private readTokensFromDisk(
+    projectRoot: string,
+    skillSlug: string,
+    fallback?: ProjectTokensPatch,
+  ): ProjectTokens {
+    const parsed = readJsonFile<ProjectTokensPatch>(this.tokensJsonPath(projectRoot))
+    return mergeProjectTokens(parsed ?? fallback, undefined, skillSlug)
+  }
+
+  private materializeArtboards(
+    projectRoot: string,
+    bundles: Array<{ artboard: Artboard; html: string }>,
+  ): void {
+    for (const bundle of bundles) {
+      writeFileAtomic(this.artboardHtmlPath(projectRoot, bundle.artboard.id), bundle.html)
+    }
+    this.writeArtboardsJson(
+      projectRoot,
+      bundles.map((b) => b.artboard),
+    )
+  }
+
+  private materializeWorkspace(
+    meta: ProjectMeta,
+    bundles: Array<{ artboard: Artboard; html: string }>,
+  ): void {
+    mkdirSync(meta.rootPath, { recursive: true })
+    this.writeProjectJson(meta)
+    this.writeTokensJson(meta.rootPath, meta.tokens)
+    this.materializeArtboards(meta.rootPath, bundles)
+
+    const sessionPath = this.sessionJsonPath(meta.rootPath)
+    if (!existsSync(sessionPath)) {
+      const initialMessages: DiskSessionMessage[] =
+        meta.id === DEMO_PROJECT_ID
+          ? [
+              {
+                id: 'init-user-1',
+                role: 'user',
+                text: '帮我设计一款面向播客创作者的音频工作站界面作品，要克制高级、避免廉价渐变，同时给一个深色 Variant 对比。',
+                textEn:
+                  'Design a restrained, high-craft audio studio landing Artboard with a darkroom Variant for comparison.',
+                createdAt: meta.createdAt,
+              },
+            ]
+          : []
+      this.saveSession(meta.rootPath, {
+        schemaVersion: 1,
+        projectId: meta.id,
+        activeSkillSlug: meta.activeSkillSlug,
+        messages: initialMessages,
+        briefDraft: null,
+        updatedAt: meta.updatedAt,
+      })
+    }
+  }
+
+  private syncIndexFromDisk(projectRoot: string, fallback?: ProjectMeta): ProjectMeta | null {
+    const diskProj = readJsonFile<DiskProjectJson>(this.projectJsonPath(projectRoot))
+    if (!diskProj) return fallback ?? null
+    const tokens = this.readTokensFromDisk(projectRoot, diskProj.activeSkillSlug, fallback?.tokens)
+    return {
+      id: diskProj.id,
+      name: diskProj.name,
+      mode: diskProj.mode,
+      rootPath: projectRoot,
+      activeSkillSlug: diskProj.activeSkillSlug,
+      tokens,
+      createdAt: diskProj.createdAt,
+      updatedAt: diskProj.updatedAt,
+    }
+  }
+
+  private touchUpdatedAt(meta: ProjectMeta): void {
+    const now = new Date().toISOString()
+    const next: ProjectMeta = { ...meta, updatedAt: now }
+    this.writeProjectJson(next)
+    this.database.upsertProjectIndex(next)
+  }
+}

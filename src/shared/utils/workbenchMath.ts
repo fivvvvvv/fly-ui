@@ -1,4 +1,5 @@
-import type { McpServerSummary } from '../types/domain'
+import { DEFAULT_PROJECT_TOKENS } from '../constants/workbench'
+import type { McpServerSummary, ProjectTokens, ProjectTokensPatch } from '../types/domain'
 
 export interface McpQuotaStats {
   server: McpServerSummary | undefined
@@ -34,4 +35,99 @@ export function normalizeCompleteHexColor(raw: string): string | null {
     return withHash.toUpperCase()
   }
   return null
+}
+
+/**
+ * Normalize & merge Phase 1 flat tokens or structured Phase 2 ProjectTokens patches
+ * while keeping top-level (`accent`, `radius`, `fontFamily`, `paletteName`) and nested
+ * (`colors.accent`, `radiusTokens.mdPx`, `typography.fontFamily`) fields synchronized.
+ */
+export function mergeProjectTokens(
+  current: ProjectTokensPatch | undefined,
+  patch?: ProjectTokensPatch,
+  fallbackSkillSlug?: string,
+): ProjectTokens {
+  const baseAccent =
+    current?.colors?.accent ?? current?.accent ?? DEFAULT_PROJECT_TOKENS.accent
+  const baseRadius =
+    current?.radiusTokens?.mdPx ?? current?.radius ?? DEFAULT_PROJECT_TOKENS.radius
+  const baseFont =
+    current?.typography?.fontFamily ?? current?.fontFamily ?? DEFAULT_PROJECT_TOKENS.fontFamily
+
+  const nextAccent =
+    patch?.colors?.accent ?? patch?.accent ?? baseAccent
+  const nextRadius =
+    patch?.radiusTokens?.mdPx ?? patch?.radius ?? baseRadius
+  const nextFont =
+    patch?.typography?.fontFamily ?? patch?.fontFamily ?? baseFont
+  const nextSkillSlug =
+    patch?.sourceSkillSlug ??
+    current?.sourceSkillSlug ??
+    fallbackSkillSlug ??
+    DEFAULT_PROJECT_TOKENS.sourceSkillSlug
+
+  const nextColors = {
+    ...DEFAULT_PROJECT_TOKENS.colors,
+    ...current?.colors,
+    ...patch?.colors,
+    accent: nextAccent,
+  }
+
+  const nextTypography = {
+    ...DEFAULT_PROJECT_TOKENS.typography,
+    ...current?.typography,
+    fontFamily: nextFont,
+    headingFamily:
+      patch?.typography?.headingFamily ??
+      current?.typography?.headingFamily ??
+      (patch?.fontFamily ? nextFont : DEFAULT_PROJECT_TOKENS.typography.headingFamily),
+    ...(patch?.typography?.baseSizePx !== undefined
+      ? { baseSizePx: patch.typography.baseSizePx }
+      : {}),
+    ...(patch?.typography?.scaleRatio !== undefined
+      ? { scaleRatio: patch.typography.scaleRatio }
+      : {}),
+  }
+
+  const nextSpacing = {
+    ...DEFAULT_PROJECT_TOKENS.spacing,
+    ...current?.spacing,
+    ...patch?.spacing,
+  }
+
+  const radiusChanged =
+    patch?.radius !== undefined || patch?.radiusTokens?.mdPx !== undefined
+  const nextRadiusTokens = {
+    ...DEFAULT_PROJECT_TOKENS.radiusTokens,
+    ...current?.radiusTokens,
+    ...(radiusChanged
+      ? {
+          smPx: Math.max(0, Math.round(nextRadius * 0.6)),
+          mdPx: nextRadius,
+          lgPx: Math.min(48, Math.round(nextRadius * 1.6)),
+        }
+      : {}),
+    ...patch?.radiusTokens,
+    mdPx: nextRadius,
+  }
+
+  const nextShadows = {
+    ...DEFAULT_PROJECT_TOKENS.shadows,
+    ...current?.shadows,
+    ...patch?.shadows,
+  }
+
+  return {
+    schemaVersion: 1,
+    sourceSkillSlug: nextSkillSlug,
+    accent: nextAccent,
+    radius: nextRadius,
+    fontFamily: nextFont,
+    paletteName: patch?.paletteName ?? current?.paletteName ?? DEFAULT_PROJECT_TOKENS.paletteName,
+    colors: nextColors,
+    typography: nextTypography,
+    spacing: nextSpacing,
+    radiusTokens: nextRadiusTokens,
+    shadows: nextShadows,
+  }
 }

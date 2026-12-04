@@ -185,8 +185,38 @@ export const ERROR_CODES = {
 } as const
 
 export const DEFAULT_PROJECT_TOKENS = {
+  schemaVersion: 1 as const,
+  sourceSkillSlug: 'superdesign',
   accent: '#2563EB',
   radius: 10,
   fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
   paletteName: 'Cobalt Paper',
-} as const
+  colors: {
+    accent: '#2563EB',
+    background: '#FAF9F6',
+    surface: '#FFFFFF',
+    text: '#141413',
+    muted: '#64748B',
+    border: '#E2E8F0',
+  },
+  typography: {
+    fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+    headingFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+    baseSizePx: 14,
+    scaleRatio: 1.25,
+  },
+  spacing: {
+    unitPx: 8,
+    sectionPyPx: 48,
+    cardPaddingPx: 20,
+  },
+  radiusTokens: {
+    smPx: 6,
+    mdPx: 10,
+    lgPx: 16,
+  },
+  shadows: {
+    card: '0 1px 3px rgba(15, 23, 42, 0.08)',
+    elevated: '0 12px 32px -8px rgba(15, 23, 42, 0.16)',
+  },
+}
