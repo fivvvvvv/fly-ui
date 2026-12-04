@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   ForkVariantInputSchema,
@@ -51,7 +50,22 @@ export function registerCanvasHandlers(
 
   ipcMain.handle(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, (_e, raw) => {
     const input = parseOrThrow(RollbackSnapshotInputSchema, raw)
-    return workspaceStore.rollbackSnapshot(input.projectId, input.artboardId, input.snapshotId)
+    const updated = workspaceStore.rollbackSnapshot(
+      input.projectId,
+      input.artboardId,
+      input.snapshotId,
+    )
+    const item = workspaceStore
+      .listArtboards(input.projectId)
+      .find((entry) => entry.artboard.id === input.artboardId)
+    if (item) {
+      previewServer.registerArtboard({
+        projectId: input.projectId,
+        artboardId: item.artboard.id,
+        html: item.html,
+      })
+    }
+    return updated
   })
 
   ipcMain.handle(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, (_e, raw) => {
@@ -76,13 +90,7 @@ export function registerCanvasHandlers(
 
   ipcMain.handle(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, (_e, raw) => {
     const input = parseOrThrow(SelectAreaForAiInputSchema, raw)
-    const runId = `run-${randomUUID().slice(0, 8)}`
-    agentCtrl.scheduleMockAgentRun(
-      runId,
-      `局部 AI 指令 (${input.loc}): ${input.instruction}`,
-      `Scoped AI instruction (${input.loc}): ${input.instruction}`,
-    )
-    return { runId }
+    return agentCtrl.provider.selectAreaForAI(input)
   })
 
   ipcMain.handle(IPC_CHANNELS.CANVAS_UPDATE_POSITION, (_e, raw) => {

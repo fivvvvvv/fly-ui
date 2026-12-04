@@ -29,6 +29,7 @@ const flyApi: FlyApi = {
     sendPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_SEND_PROMPT, input),
     cancelRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CANCEL_RUN, input),
     resolvePermission: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, input),
+    getSession: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_GET_SESSION, input),
     onStreamEvent: (listener) => {
       const wrapped = (_event: IpcRendererEvent, payload: AgentStreamEvent) => {
         listener(payload)

@@ -1,7 +1,7 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ShieldAlert, X } from 'lucide-react'
-import type { PermissionOperationKind } from '@shared/types/domain'
+import { KeyRound, ShieldAlert, X } from 'lucide-react'
+import type { PermissionOperationKind, SkillPresetQuickControl } from '@shared/types/domain'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -22,6 +22,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
   const setLeftDrawerOpen = useWorkbenchStore((s) => s.setLeftDrawerOpen)
+  const setSetupModalOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
 
   const currentProject = useProjectStore((s) => s.currentProject)
   const artboards = useProjectStore((s) => s.artboards)
@@ -30,12 +31,13 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
 
   const messages = useAgentStore((s) => s.messages)
   const briefDraft = useAgentStore((s) => s.briefDraft)
-  const cdpCapsuleOpen = useAgentStore((s) => s.cdpCapsuleOpen)
+  const fastSkip = useAgentStore((s) => s.fastSkip)
+  const isGenerating = useAgentStore((s) => s.isGenerating)
   const pendingPermissions = useAgentStore((s) => s.pendingPermissions)
   const runtimeProgress = useAgentStore((s) => s.runtimeProgress)
   const setBriefDraft = useAgentStore((s) => s.setBriefDraft)
+  const setFastSkip = useAgentStore((s) => s.setFastSkip)
   const confirmBrief = useAgentStore((s) => s.confirmBrief)
-  const toggleCdpCapsule = useAgentStore((s) => s.toggleCdpCapsule)
   const resolvePermission = useAgentStore((s) => s.resolvePermission)
 
   const getOperationLabel = (kind: PermissionOperationKind): string => {
@@ -54,7 +56,32 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   }
 
   const isZh = i18n.language === 'zh'
+  const lang = isZh ? 'zh' : 'en'
   const closedInDock = layout === 'dock' && !leftDrawerOpen
+
+  const quickControls = briefDraft?.quickControls ?? []
+  const hasPaletteControl = quickControls.some((c) => c.type === 'color-palette')
+  const hasVariantControl = quickControls.some((c) => c.type === 'variant-count')
+
+  const updateControlValue = (ctrl: SkillPresetQuickControl, val: unknown) => {
+    if (!briefDraft) return
+    const nextValues = { ...(briefDraft.controlValues ?? {}), [ctrl.key]: val }
+    const patch: Partial<typeof briefDraft> = { controlValues: nextValues }
+    if (ctrl.type === 'variant-count') {
+      const n = Number(val)
+      if (n === 1 || n === 2 || n === 3) patch.variantCount = n
+    } else if (ctrl.type === 'color-palette' && typeof val === 'string') {
+      patch.accent = val
+      updateProjectTokens({ accent: val }).catch(() => {})
+    } else if (
+      ctrl.key === 'aestheticDirection' ||
+      ctrl.key === 'styleDirection' ||
+      ctrl.key === 'aestheticPosture'
+    ) {
+      patch.direction = String(val)
+    }
+    setBriefDraft(patch)
+  }
 
   return (
     <aside
@@ -109,19 +136,75 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
 
       {/* Design Flow Feed */}
       <div className="flow-feed">
-        {messages.map((m) =>
-          m.role === 'user' ? (
-            <div key={m.id} className="msg-user">
-              {m.i18nKey ? t(m.i18nKey) : m.text}
-            </div>
-          ) : (
+        {messages.length === 0 && !briefDraft && pendingPermissions.length === 0 ? (
+          <div
+            style={{
+              padding: '14px 12px',
+              borderRadius: 'var(--r-md)',
+              border: '1px dashed var(--border-subtle)',
+              fontSize: 11.5,
+              color: 'var(--text-muted)',
+              lineHeight: 1.5,
+            }}
+            data-testid="flow-empty-hint"
+          >
+            {t('flow_empty_hint')}
+          </div>
+        ) : null}
+
+        {messages.map((m) => {
+          if (m.role === 'user') {
+            return (
+              <div key={m.id} className="msg-user">
+                {m.i18nKey ? t(m.i18nKey) : isZh ? m.text : (m.textEn ?? m.text)}
+              </div>
+            )
+          }
+
+          if (m.role === 'missing_key') {
+            return (
+              <div
+                key={m.id}
+                className="perm-card"
+                data-testid="missing-key-guidance-card"
+              >
+                <div className="perm-head">
+                  <span className="perm-title">
+                    <KeyRound size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    <span>{t('missing_key_title')}</span>
+                  </span>
+                  <span className="tag warn">{m.errorCode ?? 'MODEL_NOT_CONFIGURED'}</span>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                  {t('missing_key_desc')}
+                </div>
+                <div className="perm-actions">
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    style={{ fontSize: 11.5, height: 28, padding: '0 12px' }}
+                    onClick={() => setSetupModalOpen(true)}
+                    data-testid="missing-key-connect-btn"
+                  >
+                    {t('missing_key_btn')}
+                  </button>
+                </div>
+              </div>
+            )
+          }
+
+          return (
             <div key={m.id} className="phase-capsule">
               <div className="phase-head">
                 <div className="phase-head-left">
                   <span className="status-dot" />
-                  <span className="phase-title">{isZh ? m.text : (m.textEn ?? m.text)}</span>
+                  <span className="phase-title">
+                    {isZh ? m.text : (m.textEn ?? m.text)}
+                  </span>
                 </div>
-                <span className="phase-badge">{m.badge ?? 'DONE'}</span>
+                <span className="phase-badge">
+                  {m.role === 'failover' ? t('failover_tag') : (m.badge ?? 'DONE')}
+                </span>
               </div>
               {m.steps && (
                 <div className="phase-body">
@@ -136,115 +219,228 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                 </div>
               )}
             </div>
-          ),
-        )}
+          )
+        })}
 
-        {/* Interactive Design Brief Confirmation Card */}
-        <div className="brief-card">
-          <div className="brief-head">
-            <span className="brief-title">
-              <span style={{ color: 'var(--accent)' }}>✦</span>
-              <span>{t('brief_title')}</span>
-            </span>
-            <span className="tag accent">{currentProject?.activeSkillSlug ?? 'superdesign'}</span>
-          </div>
-
-          <div className="brief-row">
-            <div className="brief-label">
-              <span>{t('brief_palette')}</span>
-              <span className="tabular">{currentProject?.tokens.accent ?? briefDraft.accent}</span>
-            </div>
-            <div className="palette-strip">
-              {BRIEF_PALETTES.map((pal) => {
-                const selected =
-                  (currentProject?.tokens.accent ?? briefDraft.accent).toUpperCase() === pal.hex
-                return (
-                  <button
-                    key={pal.hex}
-                    type="button"
-                    className={`palette-opt ${selected ? 'active' : ''}`}
-                    onClick={() => {
-                      setBriefDraft({ accent: pal.hex })
-                      updateProjectTokens({ accent: pal.hex, paletteName: t(pal.key) }).catch(
-                        () => {},
-                      )
-                    }}
+        {/* Dynamic Interactive Design Brief Confirmation Card */}
+        {briefDraft && (
+          <div className="brief-card" data-testid="brief-card">
+            <div className="brief-head">
+              <span className="brief-title">
+                <span style={{ color: 'var(--accent)' }}>✦</span>
+                <span>
+                  {isZh
+                    ? (briefDraft.title ?? t('brief_title'))
+                    : (briefDraft.titleEn ?? t('brief_title'))}
+                </span>
+              </span>
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                {briefDraft.tokenPlan ? (
+                  <span
+                    className={`tag ${briefDraft.tokenPlan.mode === 'reset' ? 'warn' : ''}`}
+                    data-testid="brief-token-mode-badge"
                   >
-                    <div className="palette-dots">
-                      {pal.dots.map((d, idx) => (
-                        <span key={idx} style={{ background: d }} />
+                    {briefDraft.tokenPlan.mode === 'reset'
+                      ? t('brief_token_reset')
+                      : t('brief_token_inherit')}
+                  </span>
+                ) : null}
+                <span className="tag accent">
+                  {briefDraft.skillSlug ?? currentProject?.activeSkillSlug ?? 'superdesign'}
+                </span>
+              </div>
+            </div>
+
+            {briefDraft.summary || briefDraft.summaryEn ? (
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                {isZh ? (briefDraft.summary ?? briefDraft.summaryEn) : (briefDraft.summaryEn ?? briefDraft.summary)}
+              </div>
+            ) : null}
+
+            {briefDraft.visionSummary ? (
+              <div
+                style={{
+                  fontSize: 11,
+                  padding: '6px 8px',
+                  borderRadius: 'var(--r-sm)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <strong>{t('brief_vision_ref')}:</strong> {briefDraft.visionSummary}
+              </div>
+            ) : null}
+
+            {/* Always allow quick Project Tokens palette override if not provided by preset */}
+            {!hasPaletteControl && (
+              <div className="brief-row">
+                <div className="brief-label">
+                  <span>{t('brief_palette')}</span>
+                  <span className="tabular">{briefDraft.accent}</span>
+                </div>
+                <div className="palette-strip">
+                  {BRIEF_PALETTES.map((pal) => {
+                    const selected = briefDraft.accent.toUpperCase() === pal.hex
+                    return (
+                      <button
+                        key={pal.hex}
+                        type="button"
+                        className={`palette-opt ${selected ? 'active' : ''}`}
+                        onClick={() => {
+                          setBriefDraft({ accent: pal.hex })
+                          if (briefDraft.tokenPlan?.mode !== 'reset') {
+                            updateProjectTokens({ accent: pal.hex, paletteName: t(pal.key) }).catch(
+                              () => {},
+                            )
+                          }
+                        }}
+                      >
+                        <div className="palette-dots">
+                          {pal.dots.map((d, idx) => (
+                            <span key={idx} style={{ background: d }} />
+                          ))}
+                        </div>
+                        <span className="palette-name">{t(pal.key)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Dynamic quickControls from SkillPresetManifest or generic 3-item fallback */}
+            {quickControls.map((ctrl) => {
+              const currentVal = briefDraft.controlValues?.[ctrl.key] ?? ctrl.defaultValue
+              if (ctrl.type === 'color-palette') {
+                return (
+                  <div key={ctrl.key} className="brief-row" data-testid={`brief-control-${ctrl.key}`}>
+                    <div className="brief-label">
+                      <span>{ctrl.label[lang]}</span>
+                      <span className="tabular">{briefDraft.accent}</span>
+                    </div>
+                    <div className="palette-strip">
+                      {BRIEF_PALETTES.map((pal) => {
+                        const selected = briefDraft.accent.toUpperCase() === pal.hex
+                        return (
+                          <button
+                            key={pal.hex}
+                            type="button"
+                            className={`palette-opt ${selected ? 'active' : ''}`}
+                            onClick={() => updateControlValue(ctrl, pal.hex)}
+                          >
+                            <div className="palette-dots">
+                              {pal.dots.map((d, idx) => (
+                                <span key={idx} style={{ background: d }} />
+                              ))}
+                            </div>
+                            <span className="palette-name">{t(pal.key)}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              }
+
+              if (ctrl.type === 'variant-count') {
+                return (
+                  <div
+                    key={ctrl.key}
+                    className="brief-row"
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                    data-testid={`brief-control-${ctrl.key}`}
+                  >
+                    <span className="brief-label">{ctrl.label[lang]}</span>
+                    <div className="segmented">
+                      {([1, 2, 3] as const).map((vc) => (
+                        <button
+                          key={vc}
+                          type="button"
+                          className={`seg-btn ${briefDraft.variantCount === vc ? 'active' : ''}`}
+                          onClick={() => updateControlValue(ctrl, vc)}
+                        >
+                          {vc}
+                        </button>
                       ))}
                     </div>
-                    <span className="palette-name">{t(pal.key)}</span>
-                  </button>
+                  </div>
                 )
-              })}
-            </div>
-          </div>
+              }
 
-          <div className="brief-row">
-            <div className="brief-label">
-              <span>{t('brief_direction')}</span>
-            </div>
-            <div className="chip-row">
-              {(
-                [
-                  ['editorial', 'dir_editorial'],
-                  ['hardware', 'dir_hardware'],
-                  ['minimal', 'dir_minimal'],
-                ] as const
-              ).map(([dir, key]) => (
-                <button
-                  key={dir}
-                  type="button"
-                  className={`style-chip ${briefDraft.direction === dir ? 'active' : ''}`}
-                  onClick={() => setBriefDraft({ direction: dir })}
-                >
-                  {t(key)}
-                </button>
-              ))}
-            </div>
-          </div>
+              return (
+                <div key={ctrl.key} className="brief-row" data-testid={`brief-control-${ctrl.key}`}>
+                  <div className="brief-label">
+                    <span>{ctrl.label[lang]}</span>
+                  </div>
+                  <div className="chip-row" style={{ flexWrap: 'wrap' }}>
+                    {(ctrl.options ?? []).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`style-chip ${String(currentVal) === opt.value ? 'active' : ''}`}
+                        onClick={() => updateControlValue(ctrl, opt.value)}
+                      >
+                        {opt.label[lang]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
 
-          <div
-            className="brief-row"
-            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
-          >
-            <span className="brief-label">{t('brief_variants')}</span>
-            <div className="segmented">
-              {([1, 2, 3] as const).map((vc) => (
-                <button
-                  key={vc}
-                  type="button"
-                  className={`seg-btn ${briefDraft.variantCount === vc ? 'active' : ''}`}
-                  onClick={() => setBriefDraft({ variantCount: vc })}
-                >
-                  {vc}
-                </button>
-              ))}
+            {!hasVariantControl && (
+              <div
+                className="brief-row"
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span className="brief-label">{t('brief_variants')}</span>
+                <div className="segmented">
+                  {([1, 2, 3] as const).map((vc) => (
+                    <button
+                      key={vc}
+                      type="button"
+                      className={`seg-btn ${briefDraft.variantCount === vc ? 'active' : ''}`}
+                      onClick={() => setBriefDraft({ variantCount: vc })}
+                    >
+                      {vc}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="brief-footer">
+              <label className="toggle-inline">
+                <input
+                  type="checkbox"
+                  checked={fastSkip}
+                  onChange={(e) => setFastSkip(e.target.checked)}
+                  data-testid="brief-fast-skip"
+                />
+                <span>{t('brief_skip')}</span>
+              </label>
+              <button
+                type="button"
+                className="primary-btn"
+                disabled={isGenerating}
+                onClick={() => {
+                  if (currentProject) confirmBrief(currentProject.id).catch(() => {})
+                }}
+                data-testid="brief-confirm-btn"
+              >
+                {t('brief_confirm', { count: briefDraft.variantCount })}
+              </button>
             </div>
           </div>
-
-          <div className="brief-footer">
-            <label className="toggle-inline">
-              <input
-                type="checkbox"
-                checked={briefDraft.fastSkip}
-                onChange={(e) => setBriefDraft({ fastSkip: e.target.checked })}
-              />
-              <span>{t('brief_skip')}</span>
-            </label>
-            <button
-              type="button"
-              className="primary-btn"
-              onClick={() => {
-                if (currentProject) confirmBrief(currentProject.id).catch(() => {})
-              }}
-            >
-              {t('brief_confirm', { count: briefDraft.variantCount })}
-            </button>
-          </div>
-        </div>
+        )}
 
         {/* Active Portable Python Runtime Progress */}
         {runtimeProgress && (
@@ -334,39 +530,6 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
             </div>
           </div>
         ))}
-
-        {/* Low-Noise Phase Timeline Capsule */}
-        <div className="phase-capsule">
-          <button type="button" className="phase-head" onClick={toggleCdpCapsule}>
-            <div className="phase-head-left">
-              <span className="status-dot" />
-              <span className="phase-title">{t('phase_summary')}</span>
-            </div>
-            <span className="phase-badge">PHASE 1</span>
-          </button>
-          {cdpCapsuleOpen && (
-            <div className="phase-body">
-              <div className="phase-step">
-                <span>{t('step_1')}</span>
-                <span className="tabular" style={{ color: 'var(--text-muted)' }}>
-                  0.2s
-                </span>
-              </div>
-              <div className="phase-step">
-                <span>{t('step_2')}</span>
-                <span className="tabular" style={{ color: 'var(--text-muted)' }}>
-                  0.8s
-                </span>
-              </div>
-              <div className="phase-step">
-                <span>{t('step_3')}</span>
-                <span className="tabular" style={{ color: 'var(--status-live)' }}>
-                  READY
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
       </div>
     </aside>
   )

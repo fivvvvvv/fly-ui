@@ -24,6 +24,7 @@ export const IPC_CHANNELS = {
   AGENT_SEND_PROMPT: 'agent:sendPrompt',
   AGENT_CANCEL_RUN: 'agent:cancelRun',
   AGENT_RESOLVE_PERMISSION: 'agent:resolvePermission',
+  AGENT_GET_SESSION: 'agent:getSession',
   AGENT_STREAM_EVENT: 'agent:onStreamEvent',
 
   // canvas:*

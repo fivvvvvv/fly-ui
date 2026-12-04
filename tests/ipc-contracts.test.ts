@@ -313,23 +313,72 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     }
   })
 
-  it('handles Phase 1 mock Agent & Skill/CDP/MCP/Export typed contracts cleanly', async () => {
+  it('handles Phase 2 Agent missing-key guard, Loopback run + cancel, and Skill/CDP/MCP/Export typed contracts cleanly', async () => {
     const skills = await ipc.invoke(IPC_CHANNELS.SKILL_LIST_INSTALLED)
     expect(Array.isArray(skills)).toBe(true)
 
-    const { runId } = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
-      projectId: DEMO_PROJECT_ID,
-      prompt: 'Refine hero contrast',
-      attachmentLabels: [],
-      cdpAudit: true,
-    })
-    expect(runId).toMatch(/^run-/)
-    expect(events.some((e) => e.runId === runId && e.type === 'phase')).toBe(true)
+    // Without configured routes, returns MODEL_NOT_CONFIGURED and emits missing_key
+    const unconfigured = await ipc.invoke<{ runId: string; code?: string }>(
+      IPC_CHANNELS.AGENT_SEND_PROMPT,
+      {
+        projectId: DEMO_PROJECT_ID,
+        prompt: 'Refine hero contrast',
+        attachmentLabels: [],
+        cdpAudit: true,
+      },
+    )
+    expect(unconfigured.code).toBe(ERROR_CODES.MODEL_NOT_CONFIGURED)
+    expect(events.some((e) => e.runId === unconfigured.runId && e.type === 'missing_key')).toBe(true)
 
-    const cancel = await ipc.invoke<{ cancelled: boolean }>(IPC_CHANNELS.AGENT_CANCEL_RUN, {
-      runId,
+    // With a Loopback stub route configured, starts real phase run and supports immediate abort
+    const stubServer: Server = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"title":"Wait' } }] })}\n\n`)
+      req.on('close', () => {
+        try {
+          res.end()
+        } catch {
+          // ignore
+        }
+      })
     })
-    expect(cancel.cancelled).toBe(true)
+    await new Promise<void>((r) => stubServer.listen(0, '127.0.0.1', () => r()))
+    const addr = stubServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:ipc-contract-stub',
+        plaintext: 'sk-ipc-contract-123456',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'IPC Contract Stub',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:ipc-contract-stub',
+      })
+
+      const { runId } = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: DEMO_PROJECT_ID,
+        prompt: 'Refine hero contrast',
+        attachmentLabels: [],
+        cdpAudit: true,
+      })
+      expect(runId).toMatch(/^run-/)
+      await new Promise((r) => setTimeout(r, 40))
+      expect(events.some((e) => e.runId === runId && e.type === 'phase')).toBe(true)
+
+      const cancel = await ipc.invoke<{ cancelled: boolean }>(IPC_CHANNELS.AGENT_CANCEL_RUN, {
+        runId,
+      })
+      expect(cancel.cancelled).toBe(true)
+    } finally {
+      await new Promise<void>((r) => stubServer.close(() => r()))
+    }
 
     const cdpAudit = await ipc.invoke<{ passed: boolean }>(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, {
       projectId: DEMO_PROJECT_ID,

@@ -10,11 +10,13 @@ import {
 import { dirname, join, resolve } from 'node:path'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import type {
+  AgentSessionMessage,
+  AgentSessionSnapshot,
   Artboard,
-  DesignBriefDraft,
   ProjectMeta,
   ProjectTokens,
   ProjectTokensPatch,
+  Snapshot,
 } from '@shared/types/domain'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { createDemoArtboards, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
@@ -43,22 +45,8 @@ interface DiskArtboardsJson {
   artboards: Artboard[]
 }
 
-export interface DiskSessionMessage {
-  id: string
-  role: 'user' | 'phase' | 'system'
-  text: string
-  textEn?: string
-  createdAt: string
-}
-
-export interface DiskSessionJson {
-  schemaVersion: 1
-  projectId: string
-  activeSkillSlug: string
-  messages: DiskSessionMessage[]
-  briefDraft: DesignBriefDraft | null
-  updatedAt: string
-}
+export type DiskSessionMessage = AgentSessionMessage
+export type DiskSessionJson = AgentSessionSnapshot
 
 function writeFileAtomic(targetPath: string, content: string): void {
   mkdirSync(dirname(targetPath), { recursive: true })
@@ -465,6 +453,12 @@ export class ProjectWorkspaceStore {
       throw new Error(`${ERROR_CODES.NOT_FOUND}: Snapshot ${snapshotId} not found`)
     }
 
+    const snapHtmlPath = this.snapshotHtmlPath(meta.rootPath, artboardId, snapshotId)
+    if (existsSync(snapHtmlPath)) {
+      const restoredHtml = readFileSync(snapHtmlPath, 'utf8')
+      writeFileAtomic(this.artboardHtmlPath(meta.rootPath, artboardId), restoredHtml)
+    }
+
     const updatedArtboard: Artboard = {
       ...target.artboard,
       activeSnapshotId: snap.id,
@@ -475,6 +469,264 @@ export class ProjectWorkspaceStore {
     this.writeArtboardsJson(meta.rootPath, next)
     this.touchUpdatedAt(meta)
     return updatedArtboard
+  }
+
+  beginWorkspaceTransaction(projectId: string): {
+    commit: () => void
+    rollback: () => void
+    trackCreatedArtboardDir: (artboardId: string) => void
+    trackCreatedSnapshotFile: (artboardId: string, snapshotId: string) => void
+  } {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const projPath = this.projectJsonPath(meta.rootPath)
+    const tokensPath = this.tokensJsonPath(meta.rootPath)
+    const artboardsPath = this.artboardsJsonPath(meta.rootPath)
+
+    const prevProjectRaw = existsSync(projPath) ? readFileSync(projPath, 'utf8') : null
+    const prevTokensRaw = existsSync(tokensPath) ? readFileSync(tokensPath, 'utf8') : null
+    const prevArtboardsRaw = existsSync(artboardsPath) ? readFileSync(artboardsPath, 'utf8') : null
+    const prevArtboardHtml = new Map<string, string>()
+    for (const entry of this.listArtboards(projectId)) {
+      prevArtboardHtml.set(entry.artboard.id, entry.html)
+    }
+
+    const createdArtboardDirs = new Set<string>()
+    const createdSnapshotFiles = new Set<string>()
+    let finished = false
+
+    return {
+      trackCreatedArtboardDir: (artboardId: string) => {
+        createdArtboardDirs.add(join(meta.rootPath, 'artboards', artboardId))
+      },
+      trackCreatedSnapshotFile: (artboardId: string, snapshotId: string) => {
+        createdSnapshotFiles.add(this.snapshotHtmlPath(meta.rootPath, artboardId, snapshotId))
+      },
+      commit: () => {
+        finished = true
+      },
+      rollback: () => {
+        if (finished) return
+        finished = true
+        for (const snapPath of createdSnapshotFiles) {
+          try {
+            rmSync(snapPath, { force: true })
+          } catch {
+            // ignore
+          }
+        }
+        for (const dir of createdArtboardDirs) {
+          try {
+            rmSync(dir, { recursive: true, force: true })
+          } catch {
+            // ignore
+          }
+        }
+        for (const [abId, html] of prevArtboardHtml) {
+          writeFileAtomic(this.artboardHtmlPath(meta.rootPath, abId), html)
+        }
+        if (prevArtboardsRaw !== null) writeFileAtomic(artboardsPath, prevArtboardsRaw)
+        if (prevTokensRaw !== null) writeFileAtomic(tokensPath, prevTokensRaw)
+        if (prevProjectRaw !== null) writeFileAtomic(projPath, prevProjectRaw)
+        const synced = this.syncIndexFromDisk(meta.rootPath, meta)
+        if (synced) {
+          this.database.upsertProjectIndex(synced)
+        }
+      },
+    }
+  }
+
+  commitGeneratedArtboards(input: {
+    projectId: string
+    targetMode: 'new' | 'iterate'
+    targetArtboardId?: string
+    tokensPatch?: ProjectTokensPatch
+    clearPendingTokenReset?: boolean
+    items: Array<{
+      title: string
+      titleEn: string
+      variantLabel?: string
+      themeMode: 'light' | 'dark'
+      html: string
+    }>
+    signal?: AbortSignal
+  }): {
+    meta: ProjectMeta
+    artboards: Artboard[]
+    activeArtboardId: string
+    iteratedArtboardId?: string
+    bundles: Array<{ artboard: Artboard; html: string }>
+  } {
+    const meta = this.getProjectMeta(input.projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${input.projectId} not found`)
+    }
+    const tx = this.beginWorkspaceTransaction(input.projectId)
+
+    try {
+      if (input.signal?.aborted) {
+        throw new Error('Aborted before commit')
+      }
+
+      const currentTokens = this.readTokensFromDisk(meta.rootPath, meta.activeSkillSlug, meta.tokens)
+      const nextTokens = input.tokensPatch
+        ? mergeProjectTokens(currentTokens, input.tokensPatch, meta.activeSkillSlug)
+        : currentTokens
+      const nowIso = new Date().toISOString()
+      const timeLabel = nowIso.slice(11, 16)
+
+      const updatedMeta: ProjectMeta = {
+        ...meta,
+        pendingTokenReset: input.clearPendingTokenReset ? false : meta.pendingTokenReset,
+        tokens: nextTokens,
+        updatedAt: nowIso,
+      }
+
+      const existingBundles = this.listArtboards(input.projectId)
+      const existingArtboards = existingBundles.map((b) => b.artboard)
+      let nextArtboards: Artboard[] = [...existingArtboards]
+      const updatedBundles: Array<{ artboard: Artboard; html: string }> = [...existingBundles]
+      let activeArtboardId = existingArtboards[0]?.id ?? ''
+      let iteratedArtboardId: string | undefined
+
+      if (input.targetMode === 'iterate' && existingArtboards.length > 0) {
+        const targetEntry =
+          existingBundles.find((b) => b.artboard.id === input.targetArtboardId) ?? existingBundles[0]
+        const targetAb = targetEntry.artboard
+        const item = input.items[0]
+
+        const preSnapId = `snap-pre-${randomUUID().slice(0, 6)}`
+        const postSnapId = `snap-iter-${randomUUID().slice(0, 6)}`
+        const preSnap: Snapshot = {
+          id: preSnapId,
+          artboardId: targetAb.id,
+          label: '迭代前留存',
+          labelEn: 'Pre-edit Snapshot',
+          reason: 'Pre-edit Snapshot',
+          timestamp: timeLabel,
+          accentHex: meta.tokens.accent,
+          radiusPx: meta.tokens.radius,
+        }
+        const postSnap: Snapshot = {
+          id: postSnapId,
+          artboardId: targetAb.id,
+          label: `#${targetAb.snapshots.length + 2} AI 迭代`,
+          labelEn: `#${targetAb.snapshots.length + 2} AI Iteration`,
+          reason: 'AI Iteration',
+          timestamp: timeLabel,
+          accentHex: nextTokens.accent,
+          radiusPx: nextTokens.radius,
+        }
+
+        if (input.signal?.aborted) throw new Error('Aborted before writing snapshot')
+        tx.trackCreatedSnapshotFile(targetAb.id, preSnapId)
+        writeFileAtomic(this.snapshotHtmlPath(meta.rootPath, targetAb.id, preSnapId), targetEntry.html)
+
+        tx.trackCreatedSnapshotFile(targetAb.id, postSnapId)
+        writeFileAtomic(this.snapshotHtmlPath(meta.rootPath, targetAb.id, postSnapId), item.html)
+
+        if (input.signal?.aborted) throw new Error('Aborted before writing artboard HTML')
+        writeFileAtomic(this.artboardHtmlPath(meta.rootPath, targetAb.id), item.html)
+
+        const updatedAb: Artboard = {
+          ...targetAb,
+          themeMode: item.themeMode,
+          snapshots: [...targetAb.snapshots, preSnap, postSnap],
+          activeSnapshotId: postSnapId,
+        }
+        nextArtboards = existingArtboards.map((a) => (a.id === targetAb.id ? updatedAb : a))
+        for (let i = 0; i < updatedBundles.length; i += 1) {
+          if (updatedBundles[i].artboard.id === targetAb.id) {
+            updatedBundles[i] = { artboard: updatedAb, html: item.html }
+          }
+        }
+        activeArtboardId = targetAb.id
+        iteratedArtboardId = targetAb.id
+      } else {
+        const baseY =
+          existingArtboards.length === 0
+            ? 40
+            : Math.max(...existingArtboards.map((a) => a.y + a.height + 96))
+
+        let primaryId: string | null = null
+        const created: Artboard[] = []
+
+        for (let idx = 0; idx < input.items.length; idx += 1) {
+          if (input.signal?.aborted) throw new Error('Aborted during new artboard write')
+          const item = input.items[idx]
+          const newId = `ab-gen-${randomUUID().slice(0, 6)}`
+          if (idx === 0) primaryId = newId
+          const snapId = `snap-${randomUUID().slice(0, 6)}`
+          const snap: Snapshot = {
+            id: snapId,
+            artboardId: newId,
+            label: idx === 0 ? '#1 初始生成' : `#1 Variant #${idx + 1}`,
+            labelEn: idx === 0 ? '#1 Initial Generation' : `#1 Variant #${idx + 1}`,
+            reason: 'AI Generation',
+            timestamp: timeLabel,
+            accentHex: nextTokens.accent,
+            radiusPx: nextTokens.radius,
+          }
+
+          const newAb: Artboard = {
+            id: newId,
+            projectId: input.projectId,
+            title: item.title,
+            titleEn: item.titleEn,
+            parentId: idx === 0 ? null : primaryId,
+            ...(idx > 0
+              ? {
+                  variantLabel: item.variantLabel ?? 'Variant',
+                  originLabel: `↳ Variant #${idx + 1}`,
+                  originLabelEn: `↳ Variant #${idx + 1}`,
+                }
+              : {}),
+            sourceFile: `artboards/${newId}/index.html`,
+            previewPath: `/artboard/${input.projectId}/${newId}/`,
+            x: 64 + idx * 642,
+            y: baseY,
+            width: 560,
+            height: 520,
+            snapshots: [snap],
+            activeSnapshotId: snapId,
+            themeMode: item.themeMode,
+          }
+
+          tx.trackCreatedArtboardDir(newId)
+          tx.trackCreatedSnapshotFile(newId, snapId)
+          writeFileAtomic(this.artboardHtmlPath(meta.rootPath, newId), item.html)
+          writeFileAtomic(this.snapshotHtmlPath(meta.rootPath, newId, snapId), item.html)
+
+          created.push(newAb)
+          updatedBundles.push({ artboard: newAb, html: item.html })
+        }
+
+        nextArtboards = [...existingArtboards, ...created]
+        activeArtboardId = created[0]?.id ?? activeArtboardId
+      }
+
+      if (input.signal?.aborted) throw new Error('Aborted before metadata commit')
+      if (input.tokensPatch || input.clearPendingTokenReset) {
+        this.writeTokensJson(meta.rootPath, nextTokens)
+      }
+      this.writeArtboardsJson(meta.rootPath, nextArtboards)
+      this.writeProjectJson(updatedMeta)
+      this.database.upsertProjectIndex(updatedMeta)
+      tx.commit()
+
+      return {
+        meta: updatedMeta,
+        artboards: nextArtboards,
+        activeArtboardId,
+        iteratedArtboardId,
+        bundles: updatedBundles,
+      }
+    } catch (err) {
+      tx.rollback()
+      throw err
+    }
   }
 
   patchArtboardHtml(projectId: string, artboardId: string, html: string): boolean {
@@ -493,11 +745,14 @@ export class ProjectWorkspaceStore {
     return readJsonFile<DiskSessionJson>(this.sessionJsonPath(meta.rootPath))
   }
 
-  appendSessionMessage(projectId: string, message: Omit<DiskSessionMessage, 'id' | 'createdAt'>): void {
+  updateSession(
+    projectId: string,
+    updater: (current: DiskSessionJson, meta: ProjectMeta) => DiskSessionJson,
+  ): DiskSessionJson | null {
     const meta = this.getProjectMeta(projectId)
-    if (!meta) return
+    if (!meta) return null
     const now = new Date().toISOString()
-    const current =
+    const current: DiskSessionJson =
       this.getSession(projectId) ?? {
         schemaVersion: 1 as const,
         projectId,
@@ -506,22 +761,31 @@ export class ProjectWorkspaceStore {
         briefDraft: null,
         updatedAt: now,
       }
-    const next: DiskSessionJson = {
-      ...current,
+    const next = updater(current, meta)
+    const finalized: DiskSessionJson = {
+      ...next,
+      schemaVersion: 1,
+      projectId,
       activeSkillSlug: meta.activeSkillSlug,
+      updatedAt: now,
+    }
+    this.saveSession(meta.rootPath, finalized)
+    return finalized
+  }
+
+  appendSessionMessage(projectId: string, message: Omit<DiskSessionMessage, 'id' | 'createdAt'>): void {
+    const now = new Date().toISOString()
+    this.updateSession(projectId, (current) => ({
+      ...current,
       messages: [
         ...current.messages,
         {
+          ...message,
           id: `msg-${randomUUID().slice(0, 8)}`,
-          role: message.role,
-          text: message.text,
-          textEn: message.textEn,
           createdAt: now,
         },
       ],
-      updatedAt: now,
-    }
-    this.saveSession(meta.rootPath, next)
+    }))
   }
 
   private saveSession(projectRoot: string, session: DiskSessionJson): void {
@@ -576,6 +840,12 @@ export class ProjectWorkspaceStore {
   private artboardHtmlPath(projectRoot: string, artboardId: string): string {
     assertSafePathSegment(artboardId, 'artboardId')
     return join(projectRoot, 'artboards', artboardId, 'index.html')
+  }
+
+  private snapshotHtmlPath(projectRoot: string, artboardId: string, snapshotId: string): string {
+    assertSafePathSegment(artboardId, 'artboardId')
+    assertSafePathSegment(snapshotId, 'snapshotId')
+    return join(this.flyUiDir(projectRoot), 'snapshots', artboardId, `${snapshotId}.html`)
   }
 
   private hasDiskMetadata(projectRoot: string): boolean {

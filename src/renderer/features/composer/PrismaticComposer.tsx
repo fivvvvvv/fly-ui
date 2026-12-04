@@ -83,10 +83,15 @@ export const PrismaticComposer: React.FC = () => {
   const draftText = useAgentStore((s) => s.draftText)
   const attachments = useAgentStore((s) => s.attachments)
   const isGenerating = useAgentStore((s) => s.isGenerating)
+  const targetMode = useAgentStore((s) => s.targetMode)
+  const fastSkip = useAgentStore((s) => s.fastSkip)
+  const activeArtboardId = useProjectStore((s) => s.activeArtboardId)
   const setDraftText = useAgentStore((s) => s.setDraftText)
   const addAttachment = useAgentStore((s) => s.addAttachment)
   const removeAttachment = useAgentStore((s) => s.removeAttachment)
   const setEditingAttachmentId = useAgentStore((s) => s.setEditingAttachmentId)
+  const setTargetMode = useAgentStore((s) => s.setTargetMode)
+  const setFastSkip = useAgentStore((s) => s.setFastSkip)
   const sendPrompt = useAgentStore((s) => s.sendPrompt)
   const cancelRun = useAgentStore((s) => s.cancelRun)
 
@@ -327,7 +332,11 @@ export const PrismaticComposer: React.FC = () => {
                         <div className="opt-row">
                           <span className="opt-section-label">{t('opt_router')}</span>
                           <span className={`tag ${activeRoute?.hasSecret ? 'live' : ''}`}>
-                            {activeRoute?.hasSecret ? 'ENCRYPTED · READY' : 'PHASE 1 MOCK'}
+                            {activeRoute?.hasSecret
+                              ? 'ENCRYPTED · READY'
+                              : activeRoute
+                                ? 'LOCAL · READY'
+                                : 'SETUP REQUIRED'}
                           </span>
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -397,6 +406,46 @@ export const PrismaticComposer: React.FC = () => {
                 </div>
 
                 <div className="composer-right-pills">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    style={{
+                      height: 26,
+                      fontSize: 11,
+                      padding: '0 7px',
+                      color: targetMode === 'iterate' ? 'var(--accent)' : 'var(--text-secondary)',
+                    }}
+                    disabled={!activeArtboardId && targetMode === 'new'}
+                    title={
+                      targetMode === 'iterate'
+                        ? t('target_mode_iterate_title')
+                        : t('target_mode_new_title')
+                    }
+                    onClick={() => setTargetMode(targetMode === 'new' ? 'iterate' : 'new')}
+                    data-testid="composer-target-mode-toggle"
+                  >
+                    <span>
+                      {targetMode === 'iterate'
+                        ? t('target_mode_iterate')
+                        : t('target_mode_new')}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    style={{
+                      height: 26,
+                      fontSize: 11,
+                      padding: '0 7px',
+                      color: fastSkip ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                    onClick={() => setFastSkip(!fastSkip)}
+                    data-testid="composer-fast-skip-btn"
+                  >
+                    <span className="cdp-pill-label">{t('brief_fast_skip_pill')}</span>
+                  </button>
+
                   <button
                     type="button"
                     className="ghost-btn"

@@ -214,15 +214,45 @@ export interface SkillHubSearchResult {
   }
 }
 
+export interface PromptAttachmentInput {
+  id?: string
+  kind: 'prd' | 'file' | 'image'
+  label: string
+  content: string
+  mimeType?: string
+  dataBase64?: string
+}
+
+export interface DesignBriefTokenPlan {
+  mode: 'inherit' | 'reset'
+  sourceSkillSlug: string
+  accent: string
+  paletteName: string
+  fontFamily?: string
+  radius?: number
+}
+
 export interface DesignBriefDraft {
   id: string
   skillSlug: string
   prompt: string
+  title?: string
+  titleEn?: string
+  summary?: string
+  summaryEn?: string
   accent: string
-  direction: 'editorial' | 'hardware' | 'minimal'
+  direction: 'editorial' | 'hardware' | 'minimal' | string
   variantCount: 1 | 2 | 3
   fastSkip: boolean
   confirmed: boolean
+  quickControls?: SkillPresetQuickControl[]
+  controlValues?: Record<string, unknown>
+  tokenPlan?: DesignBriefTokenPlan
+  visionSummary?: string
+  knowledgeNotes?: string[]
+  targetMode?: 'new' | 'iterate'
+  targetArtboardId?: string | null
+  targetLoc?: string | null
 }
 
 export interface AgentPhaseStep {
@@ -276,6 +306,35 @@ export interface PythonRuntimeProgress {
   messageEn: string
 }
 
+export interface AgentSessionMessage {
+  id: string
+  role: 'user' | 'phase' | 'system' | 'failover' | 'permission' | 'missing_key'
+  text: string
+  textEn?: string
+  i18nKey?: string
+  steps?: AgentPhaseStep[]
+  badge?: string
+  attachmentLabels?: string[]
+  failover?: AgentStreamFailoverMeta
+  permission?: {
+    requestId: string
+    operationKind: PermissionOperationKind
+    target: string
+    decision?: PermissionDecision
+  }
+  errorCode?: string
+  createdAt: string
+}
+
+export interface AgentSessionSnapshot {
+  schemaVersion: 1
+  projectId: string
+  activeSkillSlug: string
+  messages: AgentSessionMessage[]
+  briefDraft: DesignBriefDraft | null
+  updatedAt: string
+}
+
 export interface AgentStreamEvent {
   runId: string
   type:
@@ -287,13 +346,26 @@ export interface AgentStreamEvent {
     | 'failover'
     | 'permission_request'
     | 'runtime_progress'
+    | 'missing_key'
   message: string
   messageEn?: string
+  errorCode?: string
+  badge?: string
   steps?: AgentPhaseStep[]
   brief?: DesignBriefDraft
   failover?: AgentStreamFailoverMeta
   permissionRequest?: PermissionPromptRequest
   runtimeProgress?: PythonRuntimeProgress
+  artboards?: Artboard[]
+  activeArtboardId?: string
+  iteratedArtboardId?: string
+  tokens?: ProjectTokens
+  pendingTokenReset?: boolean
+  notice?: {
+    kind: string
+    message: string
+    messageEn: string
+  }
 }
 
 export interface ModelRouteConfig {
@@ -352,7 +424,7 @@ export interface AppSettingsSnapshot {
     encryptionBackend: 'safeStorage' | 'unavailable'
     previewBaseUrl: string
     userDataPath: string
-    phase: 1
+    phase: 1 | 2
   }
 }
 

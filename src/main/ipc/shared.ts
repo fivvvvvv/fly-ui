@@ -2,6 +2,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { ERROR_CODES, type AppTheme } from '@shared/constants/workbench'
 import type { PhasePlaceholderResult } from '@shared/ipc/api'
 import type { AgentStreamEvent } from '@shared/types/domain'
+import type { IAgentExecutionProvider } from '../agent/types'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
 import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import type { AppDatabase } from '../storage/database'
@@ -16,7 +17,7 @@ export interface IpcRegistrar {
 }
 
 export interface AgentRunController {
-  scheduleMockAgentRun(runId: string, labelZh: string, labelEn?: string): void
+  provider: IAgentExecutionProvider
   cancelRun(runId: string): boolean
   approvalManager: SandboxApprovalManager
 }
