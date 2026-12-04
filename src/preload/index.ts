@@ -11,6 +11,7 @@ const flyApi: FlyApi = {
     listRecent: () => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_LIST_RECENT),
     getMeta: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_GET_META, input),
     updateTokens: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, input),
+    pickDirectory: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_PICK_DIRECTORY, input),
   },
   skill: {
     listInstalled: () => ipcRenderer.invoke(IPC_CHANNELS.SKILL_LIST_INSTALLED),

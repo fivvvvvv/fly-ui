@@ -9,11 +9,58 @@ import {
   WORKBENCH_LAYOUTS,
 } from '../constants/workbench'
 
+const HexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/)
+
 export const ProjectTokensSchema = z.object({
-  accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  schemaVersion: z.literal(1).optional(),
+  sourceSkillSlug: z.string().trim().min(1).max(120).optional(),
+  accent: HexColorSchema,
   radius: z.number().min(0).max(32),
   fontFamily: z.string().min(1).max(200),
   paletteName: z.string().min(1).max(80),
+  colors: z
+    .object({
+      accent: HexColorSchema,
+      background: HexColorSchema,
+      surface: HexColorSchema,
+      text: HexColorSchema,
+      muted: HexColorSchema,
+      border: HexColorSchema,
+    })
+    .partial()
+    .optional(),
+  typography: z
+    .object({
+      fontFamily: z.string().min(1).max(200),
+      headingFamily: z.string().min(1).max(200),
+      baseSizePx: z.number().min(10).max(28),
+      scaleRatio: z.number().min(1.05).max(2),
+    })
+    .partial()
+    .optional(),
+  spacing: z
+    .object({
+      unitPx: z.number().min(2).max(32),
+      sectionPyPx: z.number().min(8).max(160),
+      cardPaddingPx: z.number().min(4).max(80),
+    })
+    .partial()
+    .optional(),
+  radiusTokens: z
+    .object({
+      smPx: z.number().min(0).max(32),
+      mdPx: z.number().min(0).max(32),
+      lgPx: z.number().min(0).max(48),
+    })
+    .partial()
+    .optional(),
+  shadows: z
+    .object({
+      card: z.string().min(1).max(200),
+      elevated: z.string().min(1).max(200),
+    })
+    .partial()
+    .optional(),
 })
 
 export const CreateProjectInputSchema = z.object({
@@ -36,6 +83,13 @@ export const UpdateTokensInputSchema = z.object({
   projectId: z.string().trim().min(1),
   tokens: ProjectTokensSchema.partial(),
 })
+
+export const PickDirectoryInputSchema = z
+  .object({
+    defaultPath: z.string().trim().min(1).optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .optional()
 
 export const SwitchSkillInputSchema = z.object({
   projectId: z.string().trim().min(1),

@@ -11,6 +11,7 @@ import { RightInspector } from '../features/inspector/RightInspector'
 import { SettingsSetupModal } from '../features/settings/SettingsSetupModal'
 import { SkillHubModal } from '../features/skill-hub/SkillHubModal'
 import { CommandPaletteModal } from '../features/workbench/CommandPaletteModal'
+import { NewProjectModal } from '../features/workbench/NewProjectModal'
 import { TopBar } from '../features/workbench/TopBar'
 import { useAgentStore } from '../stores/useAgentStore'
 import { useCanvasStore } from '../stores/useCanvasStore'
@@ -86,6 +87,7 @@ export const App: React.FC = () => {
       const hasOpenModal =
         wb.expandedPrdOpen ||
         wb.cmdkOpen ||
+        wb.newProjectModalOpen ||
         wb.setupModalOpen ||
         wb.skillModalOpen ||
         wb.exportModalOpen ||
@@ -199,6 +201,7 @@ export const App: React.FC = () => {
       return (
         wb.expandedPrdOpen ||
         wb.cmdkOpen ||
+        wb.newProjectModalOpen ||
         wb.setupModalOpen ||
         wb.skillModalOpen ||
         wb.exportModalOpen ||
@@ -340,6 +343,7 @@ export const App: React.FC = () => {
       </div>
 
       <ExpandedPrdModal />
+      <NewProjectModal />
       <SettingsSetupModal />
       <SkillHubModal />
       <ExportCenterModal />

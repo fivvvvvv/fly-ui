@@ -8,11 +8,65 @@ import type {
   WorkbenchLayout,
 } from '../constants/workbench'
 
+export interface ProjectTokenColors {
+  accent: string
+  background: string
+  surface: string
+  text: string
+  muted: string
+  border: string
+}
+
+export interface ProjectTokenTypography {
+  fontFamily: string
+  headingFamily: string
+  baseSizePx: number
+  scaleRatio: number
+}
+
+export interface ProjectTokenSpacing {
+  unitPx: number
+  sectionPyPx: number
+  cardPaddingPx: number
+}
+
+export interface ProjectTokenRadius {
+  smPx: number
+  mdPx: number
+  lgPx: number
+}
+
+export interface ProjectTokenShadows {
+  card: string
+  elevated: string
+}
+
 export interface ProjectTokens {
+  schemaVersion: 1
+  sourceSkillSlug: string
   accent: string
   radius: number
   fontFamily: string
   paletteName: string
+  colors: ProjectTokenColors
+  typography: ProjectTokenTypography
+  spacing: ProjectTokenSpacing
+  radiusTokens: ProjectTokenRadius
+  shadows: ProjectTokenShadows
+}
+
+export interface ProjectTokensPatch {
+  schemaVersion?: 1
+  sourceSkillSlug?: string
+  accent?: string
+  radius?: number
+  fontFamily?: string
+  paletteName?: string
+  colors?: Partial<ProjectTokenColors>
+  typography?: Partial<ProjectTokenTypography>
+  spacing?: Partial<ProjectTokenSpacing>
+  radiusTokens?: Partial<ProjectTokenRadius>
+  shadows?: Partial<ProjectTokenShadows>
 }
 
 export interface ProjectMeta {

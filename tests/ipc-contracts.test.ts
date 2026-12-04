@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,9 +56,13 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   let db: AppDatabase
   let server: StaticPreviewServer
   let events: AgentStreamEvent[]
+  let docsDir: string
+  let pickedDir: string
 
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-'))
+    docsDir = join(tempDir, 'host-docs')
+    pickedDir = join(tempDir, 'custom-picked-project')
     dbPath = join(tempDir, 'app.db')
     ipc = new MockIpcRegistrar()
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
@@ -74,6 +78,9 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       previewServer: server,
       platform: 'darwin',
       userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      pickDirectory: async () => ({ canceled: false, path: pickedDir }),
       encryptionAvailable: true,
       emitAgentEvent: (ev) => events.push(ev),
     })
@@ -455,6 +462,145 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       if (stubServer.listening) {
         await new Promise<void>((resolve) => stubServer.close(() => resolve()))
       }
+    }
+  })
+
+  it('supports project:pickDirectory, disk .fly-ui/ creation, FLY_UI_USER_DATA_DIR protection, multi-project preview isolation & full restart recovery', async () => {
+    const picked = await ipc.invoke<{ canceled: boolean; path: string | null }>(
+      IPC_CHANNELS.PROJECT_PICK_DIRECTORY,
+    )
+    expect(picked).toEqual({ canceled: false, path: pickedDir })
+
+    // 1) Create Project A via default isolated path (never writes to docsDir)
+    const projA = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Alpha Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    expect(projA.rootPath.startsWith(join(tempDir, 'projects'))).toBe(true)
+    expect(existsSync(docsDir)).toBe(false)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'project.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'tokens.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'artboards.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'sessions', 'current.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, 'artboards', 'ab-v1', 'index.html'))).toBe(true)
+
+    // Patch Project A ab-v1 & move position & update structured tokens
+    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+      projectId: projA.id,
+      artboardId: 'ab-v1',
+      loc: 'Hero.tsx:26:6',
+      patch: { text: 'ALPHA_UNIQUE_HEADLINE' },
+    })
+    await ipc.invoke(IPC_CHANNELS.CANVAS_UPDATE_POSITION, {
+      projectId: projA.id,
+      artboardId: 'ab-v1',
+      x: 180,
+      y: 220,
+    })
+    const updatedA = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, {
+      projectId: projA.id,
+      tokens: { colors: { accent: '#0D9488' }, radius: 14 },
+    })
+    expect(updatedA.tokens.schemaVersion).toBe(1)
+    expect(updatedA.tokens.accent).toBe('#0D9488')
+    expect(updatedA.tokens.colors.accent).toBe('#0D9488')
+
+    // Switch active skill and verify tokens.json sourceSkillSlug & project.json stay in sync
+    await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+      projectId: projA.id,
+      skillSlug: 'frontend-design',
+      inheritTokens: true,
+    })
+    const diskTokensA = JSON.parse(
+      readFileSync(join(projA.rootPath, '.fly-ui', 'tokens.json'), 'utf8'),
+    )
+    expect(diskTokensA.schemaVersion).toBe(1)
+    expect(diskTokensA.sourceSkillSlug).toBe('frontend-design')
+    expect(diskTokensA.colors.accent).toBe('#0D9488')
+
+    // 2) Create Project B via picked explicit rootPath and patch its ab-v1
+    const projB = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Beta Studio',
+      mode: 'standalone',
+      rootPath: picked.path ?? undefined,
+      activeSkillSlug: 'ui-ux-pro-max',
+    })
+    expect(projB.rootPath).toBe(pickedDir)
+    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+      projectId: projB.id,
+      artboardId: 'ab-v1',
+      loc: 'Hero.tsx:26:6',
+      patch: { text: 'BETA_UNIQUE_HEADLINE' },
+    })
+
+    // While Project B is active, Project B preview returns 200 and Project A returns 404 (no cross-project leakage!)
+    const resBActive = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    expect(resBActive.status).toBe(200)
+    expect(await resBActive.text()).toContain('BETA_UNIQUE_HEADLINE')
+
+    const resALeak = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    expect(resALeak.status).toBe(404)
+
+    // Switch back to Project A via project:open -> Project A returns 200 with disk HTML, Project B returns 404
+    await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projA.id })
+    const resAActive = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    expect(resAActive.status).toBe(200)
+    expect(await resAActive.text()).toContain('ALPHA_UNIQUE_HEADLINE')
+
+    const resBLeak = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    expect(resBLeak.status).toBe(404)
+
+    // Rollback snapshot on Project A ab-v1
+    const rolled = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, {
+      projectId: projA.id,
+      artboardId: 'ab-v1',
+      snapshotId: 's2',
+    })
+    expect(rolled.activeSnapshotId).toBe('s2')
+
+    // Simulate full restart and verify Project A disk state & preview recovery
+    await server.stop()
+    db.close()
+
+    const restartedDb = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    const restartedServer = new StaticPreviewServer()
+    await restartedServer.start()
+    const restartedIpc = new MockIpcRegistrar()
+    registerIpcHandlers({
+      ipcMain: restartedIpc,
+      database: restartedDb,
+      secretStore: new SafeStorageSecretStore(restartedDb.db, mockAsyncCipher),
+      previewServer: restartedServer,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+    })
+
+    try {
+      const restoredMetaA = await restartedIpc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+        projectId: projA.id,
+      })
+      expect(restoredMetaA.tokens.accent).toBe('#0D9488')
+      const restoredArtboardsA = await restartedIpc.invoke<Artboard[]>(
+        IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
+        { projectId: projA.id },
+      )
+      const ab1 = restoredArtboardsA.find((a) => a.id === 'ab-v1')!
+      expect(ab1.x).toBe(180)
+      expect(ab1.y).toBe(220)
+      expect(ab1.activeSnapshotId).toBe('s2')
+
+      const resRestoredA = await fetch(`${restartedServer.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+      expect(resRestoredA.status).toBe(200)
+      expect(await resRestoredA.text()).toContain('ALPHA_UNIQUE_HEADLINE')
+    } finally {
+      await restartedServer.stop()
+      restartedDb.close()
+      db = new AppDatabase({ dbPath: ':memory:', defaultTheme: 'obsidian' })
+      server = new StaticPreviewServer()
     }
   })
 })

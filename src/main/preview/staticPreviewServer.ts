@@ -82,10 +82,22 @@ function findElementInnerSpan(
 export class StaticPreviewServer {
   private server: http.Server | null = null
   private port = 0
+  private activeProjectId: string | null = null
   private readonly pages = new Map<string, string>()
 
   private key(projectId: string, artboardId: string): string {
     return `${projectId}/${artboardId}`
+  }
+
+  activateProject(
+    projectId: string,
+    entries: Array<{ artboardId: string; html: string }>,
+  ): void {
+    this.activeProjectId = projectId
+    this.pages.clear()
+    for (const entry of entries) {
+      this.pages.set(this.key(projectId, entry.artboardId), entry.html)
+    }
   }
 
   registerArtboard(entry: RegisteredArtboardHtml): void {
@@ -195,6 +207,11 @@ export class StaticPreviewServer {
     }
 
     const [, projectId, artboardId] = match
+    if (this.activeProjectId !== null && projectId !== this.activeProjectId) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Artboard Not Found')
+      return
+    }
     const rawHtml = this.pages.get(this.key(projectId, artboardId))
     if (!rawHtml) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
