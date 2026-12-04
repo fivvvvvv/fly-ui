@@ -135,26 +135,52 @@ export const PickSkillImportSourceInputSchema = z
   })
   .optional()
 
+export const PromptAttachmentInputSchema = z.object({
+  id: z.string().optional(),
+  kind: z.enum(['prd', 'file', 'image']),
+  label: z.string().trim().min(1).max(300),
+  content: z.string().max(100000).default(''),
+  mimeType: z.string().max(100).optional(),
+  dataBase64: z.string().max(10_000_000).optional(),
+})
+
 export const StartBriefInputSchema = z.object({
   projectId: z.string().trim().min(1),
   skillSlug: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(50000),
+  attachments: z.array(PromptAttachmentInputSchema).default([]),
+  targetMode: z.enum(['new', 'iterate']).default('new'),
+  targetArtboardId: z.string().trim().min(1).optional(),
+  targetLoc: z.string().trim().min(1).optional(),
 })
 
 export const ConfirmBriefInputSchema = z.object({
   briefId: z.string().trim().min(1),
   projectId: z.string().trim().min(1),
   accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
-  direction: z.enum(['editorial', 'hardware', 'minimal']),
+  direction: z.string().trim().min(1).max(80).default('editorial'),
   variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   fastSkip: z.boolean(),
+  controlValues: z.record(z.string(), z.unknown()).optional(),
+  targetMode: z.enum(['new', 'iterate']).optional(),
+  targetArtboardId: z.string().trim().min(1).optional(),
+  targetLoc: z.string().trim().min(1).optional(),
 })
 
 export const SendPromptInputSchema = z.object({
   projectId: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(50000),
   attachmentLabels: z.array(z.string()).default([]),
+  attachments: z.array(PromptAttachmentInputSchema).default([]),
   cdpAudit: z.boolean().default(true),
+  fastSkip: z.boolean().default(false),
+  targetMode: z.enum(['new', 'iterate']).default('new'),
+  targetArtboardId: z.string().trim().min(1).optional(),
+  targetLoc: z.string().trim().min(1).optional(),
+})
+
+export const GetSessionInputSchema = z.object({
+  projectId: z.string().trim().min(1),
 })
 
 export const CancelRunInputSchema = z.object({

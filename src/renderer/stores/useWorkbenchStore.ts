@@ -40,6 +40,7 @@ interface WorkbenchState {
   dismissOnboardingBanner: () => void
   showToast: (msg: string) => void
   setCompanionMood: (mood: CompanionMood, bubble?: string, autoRevertMs?: number) => void
+  clearEphemeralNotices: () => void
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -127,5 +128,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       }, autoRevertMs)
     }
+  },
+
+  clearEphemeralNotices: () => {
+    if (toastTimer) {
+      clearTimeout(toastTimer)
+      toastTimer = null
+    }
+    if (bubbleTimer) {
+      clearTimeout(bubbleTimer)
+      bubbleTimer = null
+    }
+    set({ toastMessage: null, companionBubble: '' })
   },
 }))

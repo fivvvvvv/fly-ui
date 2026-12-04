@@ -21,6 +21,7 @@ import {
 } from '@shared/utils/modelRoutes'
 import { setPreviewOrigin } from '../features/canvas/iframeRegistry'
 import i18n from '../i18n'
+import { useWorkbenchStore } from './useWorkbenchStore'
 
 interface SettingsState {
   preferences: AppPreferences
@@ -75,7 +76,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     encryptionBackend: 'unavailable',
     previewBaseUrl: '',
     userDataPath: '',
-    phase: 1,
+    phase: 2,
   },
   hydrated: false,
 
@@ -118,6 +119,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setLocale: async (locale) => {
     await i18n.changeLanguage(locale)
+    useWorkbenchStore.getState().clearEphemeralNotices()
     set((s) => ({ preferences: { ...s.preferences, locale } }))
     const updated = await window.flyApi.settings.setLocale({ locale })
     set({ preferences: updated })

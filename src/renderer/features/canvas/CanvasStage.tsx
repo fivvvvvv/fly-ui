@@ -4,6 +4,7 @@ import { Clock, GitFork, Play, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
+import { useAgentStore } from '../../stores/useAgentStore'
 import { useCanvasStore } from '../../stores/useCanvasStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useProjectStore } from '../../stores/useProjectStore'
@@ -321,14 +322,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const text = inlinePrompt.trim()
     setInlinePrompt('')
     setInlineAiOpen(false)
-    await window.flyApi.canvas.selectAreaForAI({
-      projectId: currentProject.id,
-      artboardId: selectedElement.artboardId,
-      loc: selectedElement.loc,
-      instruction: text,
-    })
-    showToast(t('toast_inline_ai_queued', { loc: selectedElement.loc }))
-    setCompanionMood('working', t('companion_inline_ai', { loc: selectedElement.loc }))
+    const res = await useAgentStore
+      .getState()
+      .runScopedEdit(currentProject.id, selectedElement.artboardId, selectedElement.loc, text)
+    if (!res.code) {
+      showToast(t('toast_inline_ai_queued', { loc: selectedElement.loc }))
+    }
   }
 
   return (

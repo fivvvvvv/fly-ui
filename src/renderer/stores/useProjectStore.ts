@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import type { Artboard, ProjectMeta, ProjectTokens, ProjectTokensPatch } from '@shared/types/domain'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
-import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
+import { getArtboardIframe, postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
+import { useAgentStore } from './useAgentStore'
 import { useCanvasStore } from './useCanvasStore'
 import { useHistoryStore } from './useHistoryStore'
 
@@ -25,6 +26,13 @@ interface ProjectState {
   forkVariant: (sourceArtboardId: string) => Promise<Artboard | null>
   rollbackSnapshot: (artboardId: string, snapshotId: string) => Promise<void>
   switchActiveSkill: (skillSlug: string, inheritTokens: boolean) => Promise<void>
+  syncFromAgentResult: (result: {
+    artboards: Artboard[]
+    activeArtboardId?: string
+    iteratedArtboardId?: string
+    tokens?: ProjectTokens
+    pendingTokenReset?: boolean
+  }) => void
   setArtboardLocalPosition: (artboardId: string, x: number, y: number) => void
   commitArtboardPosition: (artboardId: string, x: number, y: number) => Promise<void>
 }
@@ -68,6 +76,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       activeArtboardId: artboards[0]?.id ?? null,
       loading: false,
     })
+    await useAgentStore.getState().loadSession(first.id)
   },
 
   createProject: async (input) => {
@@ -96,6 +105,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         activeArtboardId: artboards[0]?.id ?? null,
         loading: false,
       })
+      await useAgentStore.getState().loadSession(created.id)
       return created
     } catch (err) {
       set({ loading: false })
@@ -124,6 +134,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         activeArtboardId: artboards[0]?.id ?? null,
         loading: false,
       })
+      await useAgentStore.getState().loadSession(proj.id)
     } catch (err) {
       set({ loading: false })
       throw err
@@ -208,6 +219,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         radius: snap.radiusPx,
       })
     }
+    const iframe = getArtboardIframe(artboardId)
+    if (iframe?.contentWindow) {
+      iframe.contentWindow.location.reload()
+    }
   },
 
   switchActiveSkill: async (skillSlug, inheritTokens) => {
@@ -222,6 +237,38 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       currentProject: updated,
       recentProjects: s.recentProjects.map((p) => (p.id === updated.id ? updated : p)),
     }))
+  },
+
+  syncFromAgentResult: (result) => {
+    set((s) => {
+      const updatedProj = s.currentProject
+        ? {
+            ...s.currentProject,
+            tokens: result.tokens ?? s.currentProject.tokens,
+            pendingTokenReset:
+              typeof result.pendingTokenReset === 'boolean'
+                ? result.pendingTokenReset
+                : s.currentProject.pendingTokenReset,
+          }
+        : null
+      return {
+        artboards: result.artboards,
+        activeArtboardId: result.activeArtboardId ?? s.activeArtboardId,
+        currentProject: updatedProj,
+        recentProjects: updatedProj
+          ? s.recentProjects.map((p) => (p.id === updatedProj.id ? updatedProj : p))
+          : s.recentProjects,
+      }
+    })
+    if (result.tokens) {
+      applyProjectTokensCss(result.tokens)
+    }
+    if (result.iteratedArtboardId) {
+      const iframe = getArtboardIframe(result.iteratedArtboardId)
+      if (iframe?.contentWindow) {
+        iframe.contentWindow.location.reload()
+      }
+    }
   },
 
   setArtboardLocalPosition: (artboardId, x, y) => {

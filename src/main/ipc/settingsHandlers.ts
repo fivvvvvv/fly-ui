@@ -29,7 +29,7 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
         encryptionBackend: deps.encryptionAvailable ? 'safeStorage' : 'unavailable',
         previewBaseUrl: previewServer.getBaseUrl(),
         userDataPath: deps.userDataPath,
-        phase: 1,
+        phase: 2,
       },
     }
   })

@@ -9,6 +9,7 @@ import type {
   DeleteModelRouteInputSchema,
   ExportTargetInputSchema,
   ForkVariantInputSchema,
+  GetSessionInputSchema,
   HasSecretInputSchema,
   ImportLocalSkillInputSchema,
   InstallSkillInputSchema,
@@ -36,6 +37,7 @@ import type {
   UpdateTokensInputSchema,
 } from './schemas'
 import type {
+  AgentSessionSnapshot,
   AgentStreamEvent,
   AppPreferences,
   AppSettingsSnapshot,
@@ -93,12 +95,13 @@ export interface FlyApi {
   }
   agent: {
     startBrief(input: z.infer<typeof StartBriefInputSchema>): Promise<DesignBriefDraft>
-    confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string }>
-    sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string }>
+    confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string; code?: string }>
+    sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string; code?: string }>
     cancelRun(input: z.infer<typeof CancelRunInputSchema>): Promise<{ cancelled: boolean }>
     resolvePermission(
       input: z.infer<typeof ResolvePermissionInputSchema>,
     ): Promise<{ resolved: boolean; decision: PermissionDecision }>
+    getSession(input: z.infer<typeof GetSessionInputSchema>): Promise<AgentSessionSnapshot | null>
     onStreamEvent(listener: (event: AgentStreamEvent) => void): () => void
   }
   canvas: {
@@ -106,7 +109,7 @@ export interface FlyApi {
     forkVariant(input: z.infer<typeof ForkVariantInputSchema>): Promise<Artboard>
     rollbackSnapshot(input: z.infer<typeof RollbackSnapshotInputSchema>): Promise<Artboard>
     patchElement(input: z.infer<typeof PatchElementInputSchema>): Promise<{ ok: boolean }>
-    selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string }>
+    selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string; code?: string }>
     updatePosition(input: z.infer<typeof UpdateArtboardPositionInputSchema>): Promise<{ ok: boolean }>
   }
   cdp: {
