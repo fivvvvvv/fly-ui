@@ -4,7 +4,6 @@ import type {
   AppTheme,
   CompanionSpecies,
   ModelProviderId,
-  ModelRoleSlot,
 } from '@shared/constants/workbench'
 import type {
   AppPreferences,
@@ -14,6 +13,12 @@ import type {
   ModelConnectionTestResult,
   ModelRouteConfig,
 } from '@shared/types/domain'
+import {
+  buildModelRouteSavePayload,
+  buildReorderedSlotPayloads,
+  buildToggleRoutePayload,
+  type SaveModelConnectionInput,
+} from '@shared/utils/modelRoutes'
 import { setPreviewOrigin } from '../features/canvas/iframeRegistry'
 import i18n from '../i18n'
 
@@ -33,14 +38,10 @@ interface SettingsState {
   cycleCompanionSpecies: () => Promise<CompanionSpecies>
   setCompanionSpecies: (species: CompanionSpecies) => Promise<void>
   toggleCdpAudit: () => Promise<void>
-  saveModelConnection: (input: {
-    provider: ModelProviderId
-    roleSlot: ModelRoleSlot
-    label: string
-    baseUrl: string
-    modelName: string
-    apiKey?: string
-  }) => Promise<ModelRouteConfig>
+  saveModelConnection: (input: SaveModelConnectionInput) => Promise<ModelRouteConfig>
+  toggleModelRouteEnabled: (routeId: string) => Promise<void>
+  moveModelRoutePriority: (routeId: string, direction: 'up' | 'down') => Promise<void>
+  deleteModelRoute: (routeId: string) => Promise<void>
   testModelConnection: (input: {
     provider: ModelProviderId
     baseUrl: string
@@ -150,27 +151,39 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   saveModelConnection: async (input) => {
-    const secretRef = `provider:${input.provider}:${input.roleSlot}`
-    if (input.apiKey && input.apiKey.trim().length > 0) {
+    const { payload, secretPlaintext } = buildModelRouteSavePayload(get().modelRoutes, input)
+    if (secretPlaintext) {
       await window.flyApi.settings.setSecret({
-        keyId: secretRef,
-        plaintext: input.apiKey.trim(),
+        keyId: payload.secretRef,
+        plaintext: secretPlaintext,
       })
     }
-    const route = await window.flyApi.settings.saveModelRoute({
-      id: `route-${input.roleSlot}-${input.provider}`,
-      roleSlot: input.roleSlot,
-      provider: input.provider,
-      label: input.label,
-      baseUrl: input.baseUrl,
-      modelName: input.modelName,
-      priority: 1,
-      enabled: true,
-      secretRef,
-    })
+    const route = await window.flyApi.settings.saveModelRoute(payload)
     const snapshot = await window.flyApi.settings.getConfig()
     set({ modelRoutes: snapshot.modelRoutes })
     return route
+  },
+
+  toggleModelRouteEnabled: async (routeId) => {
+    const target = get().modelRoutes.find((r) => r.id === routeId)
+    if (!target) return
+    await window.flyApi.settings.saveModelRoute(buildToggleRoutePayload(target))
+    const snapshot = await window.flyApi.settings.getConfig()
+    set({ modelRoutes: snapshot.modelRoutes })
+  },
+
+  moveModelRoutePriority: async (routeId, direction) => {
+    const updates = buildReorderedSlotPayloads(get().modelRoutes, routeId, direction)
+    if (updates.length === 0) return
+    await Promise.all(updates.map((payload) => window.flyApi.settings.saveModelRoute(payload)))
+    const snapshot = await window.flyApi.settings.getConfig()
+    set({ modelRoutes: snapshot.modelRoutes })
+  },
+
+  deleteModelRoute: async (routeId) => {
+    await window.flyApi.settings.deleteModelRoute({ id: routeId })
+    const snapshot = await window.flyApi.settings.getConfig()
+    set({ modelRoutes: snapshot.modelRoutes })
   },
 
   testModelConnection: async (input) => {

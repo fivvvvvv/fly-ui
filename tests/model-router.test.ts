@@ -1,0 +1,827 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { invokeModelAdapter, ModelAdapterError } from '@main/model/llmAdapter'
+import { ModelRouter } from '@main/model/modelRouter'
+import type { ModelFailoverEvent } from '@main/model/types'
+import { AppDatabase } from '@main/storage/database'
+import { SafeStorageSecretStore, type SecretCipher } from '@main/storage/secretStore'
+import type { ModelRouteConfig } from '@shared/types/domain'
+
+interface CapturedRequest {
+  method: string
+  url: string
+  headers: Record<string, string | string[] | undefined>
+  body: unknown
+}
+
+function makeRoute(
+  overrides: Partial<ModelRouteConfig> & Pick<ModelRouteConfig, 'provider' | 'baseUrl' | 'modelName'>,
+): ModelRouteConfig {
+  return {
+    id: overrides.id ?? `route-${overrides.provider}`,
+    roleSlot: overrides.roleSlot ?? 'architect',
+    provider: overrides.provider,
+    label: overrides.label ?? overrides.provider,
+    baseUrl: overrides.baseUrl,
+    modelName: overrides.modelName,
+    priority: overrides.priority ?? 1,
+    enabled: overrides.enabled ?? true,
+    secretRef: overrides.secretRef ?? `route:${overrides.provider}`,
+    hasSecret: overrides.hasSecret ?? true,
+    maskedSecret: overrides.maskedSecret ?? 'sk-t••••123',
+    updatedAt: overrides.updatedAt ?? new Date().toISOString(),
+  }
+}
+
+describe('4-Protocol Native Fetch Adapter (Loopback HTTP Stub)', () => {
+  let server: Server
+  let baseUrl: string
+  let captured: CapturedRequest[]
+  let handler: (req: IncomingMessage, res: ServerResponse, bodyText: string) => void | Promise<void>
+
+  beforeEach(async () => {
+    captured = []
+    handler = (_req, res) => {
+      res.statusCode = 404
+      res.end('Unhandled stub route')
+    }
+    server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      const bodyText = Buffer.concat(chunks).toString('utf8')
+      let parsedBody: unknown = bodyText
+      try {
+        parsedBody = bodyText ? JSON.parse(bodyText) : null
+      } catch {
+        // keep raw text
+      }
+      captured.push({
+        method: req.method ?? 'GET',
+        url: req.url ?? '/',
+        headers: req.headers,
+        body: parsedBody,
+      })
+      await handler(req, res, bodyText)
+    })
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind stub server')
+    baseUrl = `http://127.0.0.1:${addr.port}`
+  })
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  it('rejects non-http(s) baseUrl protocols before making any network request', async () => {
+    const route = makeRoute({
+      provider: 'openai',
+      baseUrl: 'file:///etc/passwd',
+      modelName: 'gpt-4.1',
+    })
+
+    await expect(
+      invokeModelAdapter(route, 'sk-test-123456', {
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    ).rejects.toMatchObject({
+      name: 'ModelAdapterError',
+      kind: 'invalid_url',
+      retryable: false,
+    })
+    expect(captured).toHaveLength(0)
+  })
+
+  it('adapts OpenAI-Compatible streaming SSE, tool calling, multimodal images, and custom subpaths', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello ' } }],
+        })}\n\n`,
+      )
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                content: 'world',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'write_artboard', arguments: '{"title":' },
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [{ index: 0, function: { arguments: '"Studio"}' } }],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 8 },
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    const deltas: string[] = []
+    const route = makeRoute({
+      provider: 'openai',
+      baseUrl: `${baseUrl}/proxy/v1/`,
+      modelName: 'gpt-4.1',
+    })
+
+    const result = await invokeModelAdapter(route, 'sk-openai-test-key', {
+      systemPrompt: 'You are a UI architect.',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Inspect this wireframe' },
+            { type: 'image', mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' },
+          ],
+        },
+      ],
+      tools: [
+        {
+          name: 'write_artboard',
+          description: 'Write an Artboard HTML file',
+          inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+        },
+      ],
+      stream: true,
+      onDelta: (d) => {
+        if (d.type === 'text') deltas.push(d.text)
+      },
+    })
+
+    expect(captured).toHaveLength(1)
+    expect(captured[0].url).toBe('/proxy/v1/chat/completions')
+    expect(captured[0].headers.authorization).toBe('Bearer sk-openai-test-key')
+
+    const reqBody = captured[0].body as {
+      model: string
+      stream: boolean
+      messages: Array<{ role: string; content: unknown }>
+      tools: Array<{ type: string; function: { name: string } }>
+    }
+    expect(reqBody.model).toBe('gpt-4.1')
+    expect(reqBody.stream).toBe(true)
+    expect(reqBody.messages[0]).toEqual({ role: 'system', content: 'You are a UI architect.' })
+    expect(reqBody.messages[1].content).toEqual([
+      { type: 'text', text: 'Inspect this wireframe' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+    ])
+    expect(reqBody.tools[0].function.name).toBe('write_artboard')
+
+    expect(deltas.join('')).toBe('Hello world')
+    expect(result.text).toBe('Hello world')
+    expect(result.finishReason).toBe('tool_calls')
+    expect(result.toolCalls).toEqual([
+      {
+        id: 'call_1',
+        name: 'write_artboard',
+        arguments: { title: 'Studio' },
+        rawArguments: '{"title":"Studio"}',
+      },
+    ])
+    expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 8 })
+  })
+
+  it('adapts Anthropic Messages streaming SSE, tool_use, and base64 multimodal images', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.write(
+        `event: message_start\ndata: ${JSON.stringify({
+          type: 'message_start',
+          message: { usage: { input_tokens: 21 } },
+        })}\n\n`,
+      )
+      res.write(
+        `event: content_block_start\ndata: ${JSON.stringify({
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'text', text: '' },
+        })}\n\n`,
+      )
+      res.write(
+        `event: content_block_delta\ndata: ${JSON.stringify({
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'Designing Artboard' },
+        })}\n\n`,
+      )
+      res.write(
+        `event: content_block_start\ndata: ${JSON.stringify({
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'tool_use', id: 'toolu_1', name: 'apply_tokens' },
+        })}\n\n`,
+      )
+      res.write(
+        `event: content_block_delta\ndata: ${JSON.stringify({
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'input_json_delta', partial_json: '{"accent":"#2563EB"}' },
+        })}\n\n`,
+      )
+      res.write(
+        `event: message_delta\ndata: ${JSON.stringify({
+          type: 'message_delta',
+          delta: { stop_reason: 'tool_use' },
+          usage: { output_tokens: 14 },
+        })}\n\n`,
+      )
+      res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`)
+      res.end()
+    }
+
+    const route = makeRoute({
+      provider: 'anthropic',
+      baseUrl,
+      modelName: 'claude-sonnet-4-5',
+    })
+
+    const result = await invokeModelAdapter(route, 'sk-ant-test-key', {
+      systemPrompt: 'System guidance',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Audit screenshot' },
+            { type: 'image', mimeType: 'image/jpeg', dataBase64: '/9j/4AAQ' },
+          ],
+        },
+      ],
+      tools: [
+        {
+          name: 'apply_tokens',
+          description: 'Apply Project Tokens',
+          inputSchema: { type: 'object', properties: { accent: { type: 'string' } } },
+        },
+      ],
+    })
+
+    expect(captured[0].url).toBe('/v1/messages')
+    expect(captured[0].headers['x-api-key']).toBe('sk-ant-test-key')
+    expect(captured[0].headers['anthropic-version']).toBe('2023-06-01')
+
+    const body = captured[0].body as {
+      system: string
+      messages: Array<{ content: unknown[] }>
+      tools: Array<{ name: string; input_schema: unknown }>
+    }
+    expect(body.system).toBe('System guidance')
+    expect(body.messages[0].content[1]).toEqual({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' },
+    })
+    expect(body.tools[0].name).toBe('apply_tokens')
+
+    expect(result.text).toBe('Designing Artboard')
+    expect(result.finishReason).toBe('tool_calls')
+    expect(result.toolCalls).toEqual([
+      {
+        id: 'toolu_1',
+        name: 'apply_tokens',
+        arguments: { accent: '#2563EB' },
+        rawArguments: '{"accent":"#2563EB"}',
+      },
+    ])
+    expect(result.usage).toEqual({ inputTokens: 21, outputTokens: 14 })
+  })
+
+  it('adapts Google Gemini streaming SSE, functionCall, and inlineData multimodal images', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'Checked contrast. ' },
+                  { functionCall: { name: 'patch_element', args: { loc: 'hero:10:2' } } },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 11 },
+        })}\n\n`,
+      )
+      res.end()
+    }
+
+    const route = makeRoute({
+      provider: 'gemini',
+      baseUrl,
+      modelName: 'gemini-2.5-flash',
+    })
+
+    const result = await invokeModelAdapter(route, 'AIzaSy-test-key', {
+      systemPrompt: 'Vision critic',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Check overflow' },
+            { type: 'image', mimeType: 'image/png', dataBase64: 'AAAA' },
+          ],
+        },
+      ],
+      tools: [
+        {
+          name: 'patch_element',
+          description: 'Patch element',
+          inputSchema: { type: 'object' },
+        },
+      ],
+    })
+
+    expect(captured[0].url).toBe('/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse')
+    expect(captured[0].headers['x-goog-api-key']).toBe('AIzaSy-test-key')
+    const body = captured[0].body as {
+      contents: Array<{ parts: unknown[] }>
+    }
+    expect(body.contents[0].parts[1]).toEqual({
+      inlineData: { mimeType: 'image/png', data: 'AAAA' },
+    })
+    expect(result.text).toBe('Checked contrast. ')
+    expect(result.toolCalls).toEqual([
+      { id: 'gemini_0', name: 'patch_element', arguments: { loc: 'hero:10:2' } },
+    ])
+    expect(result.usage).toEqual({ inputTokens: 30, outputTokens: 11 })
+  })
+
+  it('adapts Local Ollama NDJSON streaming, tool_calls, and multimodal images without requiring API key', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+      res.write(`${JSON.stringify({ message: { role: 'assistant', content: 'Local ' }, done: false })}\n`)
+      res.write(
+        `${JSON.stringify({
+          message: {
+            role: 'assistant',
+            content: 'reply',
+            tool_calls: [{ function: { name: 'read_brief', arguments: { id: 'b1' } } }],
+          },
+          done: true,
+          done_reason: 'stop',
+          prompt_eval_count: 15,
+          eval_count: 9,
+        })}\n`,
+      )
+      res.end()
+    }
+
+    const route = makeRoute({
+      provider: 'ollama',
+      baseUrl,
+      modelName: 'qwen2.5-coder:14b',
+      hasSecret: false,
+      maskedSecret: null,
+    })
+
+    const result = await invokeModelAdapter(route, null, {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Summarize UI' },
+            { type: 'image', mimeType: 'image/png', dataBase64: 'BBBB' },
+          ],
+        },
+      ],
+    })
+
+    expect(captured[0].url).toBe('/api/chat')
+    expect(captured[0].headers.authorization).toBeUndefined()
+    const body = captured[0].body as { messages: Array<{ images?: string[] }> }
+    expect(body.messages[0].images).toEqual(['BBBB'])
+    expect(result.text).toBe('Local reply')
+    expect(result.toolCalls).toEqual([
+      { id: 'ollama_0', name: 'read_brief', arguments: { id: 'b1' } },
+    ])
+    expect(result.usage).toEqual({ inputTokens: 15, outputTokens: 9 })
+  })
+
+  it('aborts an in-flight request immediately via AbortSignal and detects mid-stream SSE drop', async () => {
+    const controller = new AbortController()
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'partial' } }] })}\n\n`)
+      setTimeout(() => controller.abort(), 20)
+    }
+
+    const route = makeRoute({ provider: 'openai', baseUrl, modelName: 'gpt-4.1' })
+
+    await expect(
+      invokeModelAdapter(route, 'sk-test', {
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ kind: 'aborted', retryable: false })
+
+    // Mid-stream SSE drop (closes without [DONE] or finish_reason)
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'halfway' } }] })}\n\n`)
+      res.end()
+    }
+
+    let caught: unknown
+    try {
+      await invokeModelAdapter(route, 'sk-test', {
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(ModelAdapterError)
+    expect((caught as ModelAdapterError).kind).toBe('stream_dropped')
+    expect((caught as ModelAdapterError).retryable).toBe(true)
+  })
+})
+
+const testCipher: SecretCipher = {
+  backendName: 'safeStorage',
+  isEncryptionAvailableAsync: async () => true,
+  encryptStringAsync: async (s) => Buffer.from(s, 'utf8'),
+  decryptStringAsync: async (b) => ({ shouldReEncrypt: false, result: b.toString('utf8') }),
+}
+
+describe('ModelRouter Failover, Cooldown & Slot Fallback (Loopback HTTP Stub)', () => {
+  let tempDir: string
+  let db: AppDatabase
+  let secretStore: SafeStorageSecretStore
+  let server: Server
+  let baseUrl: string
+  let requestLog: Array<{ url: string; auth?: string; xApiKey?: string; model?: string }>
+  let handler: (req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>) => void
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-router-'))
+    db = new AppDatabase({ dbPath: join(tempDir, 'app.db'), defaultTheme: 'obsidian' })
+    secretStore = new SafeStorageSecretStore(db.db, testCipher)
+    requestLog = []
+    handler = (_req, res) => {
+      res.statusCode = 404
+      res.end()
+    }
+    server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      const raw = Buffer.concat(chunks).toString('utf8')
+      let parsed: Record<string, unknown> = {}
+      try {
+        parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+      } catch {
+        // ignore
+      }
+      requestLog.push({
+        url: req.url ?? '/',
+        auth: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+        xApiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+        model: typeof parsed.model === 'string' ? parsed.model : undefined,
+      })
+      handler(req, res, parsed)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('No address')
+    baseUrl = `http://127.0.0.1:${addr.port}`
+  })
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    db.close()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('retries once on 429/503/SSE-drop, trips 60s cooldown, fails over to same-provider backup key, and emits failover event + audit', async () => {
+    await secretStore.setSecret('route:oa-1', 'sk-primary-111111')
+    await secretStore.setSecret('route:oa-2', 'sk-backup-222222')
+
+    db.saveModelRoute({
+      id: 'route-oa-1',
+      roleSlot: 'architect',
+      provider: 'openai',
+      label: 'OpenAI Primary',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1',
+      priority: 1,
+      enabled: true,
+      secretRef: 'route:oa-1',
+    })
+    db.saveModelRoute({
+      id: 'route-oa-2',
+      roleSlot: 'architect',
+      provider: 'openai',
+      label: 'OpenAI Backup',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1-mini',
+      priority: 2,
+      enabled: true,
+      secretRef: 'route:oa-2',
+    })
+
+    let primaryAttempts = 0
+    handler = (req, res) => {
+      if (req.headers.authorization === 'Bearer sk-primary-111111') {
+        primaryAttempts++
+        if (primaryAttempts === 1) {
+          res.writeHead(429, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: { message: 'rate limited' } }))
+          return
+        }
+        // Second attempt drops SSE stream mid-flight
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'cut' } }] })}\n\n`)
+        res.end()
+        return
+      }
+
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Recovered on backup' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    let fakeNow = 1_000_000
+    const sleepDelays: number[] = []
+    const failovers: ModelFailoverEvent[] = []
+    const router = new ModelRouter({
+      database: db,
+      secretStore,
+      cooldownMs: 60_000,
+      retryDelayMs: 800,
+      now: () => fakeNow,
+      sleep: async (ms) => {
+        sleepDelays.push(ms)
+      },
+      onFailover: (ev) => failovers.push(ev),
+    })
+
+    const res1 = await router.generate('architect', {
+      messages: [{ role: 'user', content: 'Design hero' }],
+    })
+
+    expect(res1.text).toBe('Recovered on backup')
+    expect(res1.routeId).toBe('route-oa-2')
+    expect(primaryAttempts).toBe(2) // initial + 1 retry
+    expect(sleepDelays).toEqual([800])
+    expect(failovers).toHaveLength(1)
+    expect(failovers[0]).toMatchObject({
+      roleSlot: 'architect',
+      fromRouteId: 'route-oa-1',
+      toRouteId: 'route-oa-2',
+      cooldownMs: 60_000,
+    })
+
+    const auditRows = db.db
+      .prepare("SELECT * FROM audit_logs WHERE category = 'model-router'")
+      .all() as Array<{ message: string }>
+    expect(auditRows.length).toBeGreaterThanOrEqual(1)
+
+    // Subsequent call within 60s skips cooled-down route-oa-1 completely
+    requestLog = []
+    fakeNow += 30_000
+    const res2 = await router.generate('architect', {
+      messages: [{ role: 'user', content: 'Second request' }],
+    })
+    expect(res2.routeId).toBe('route-oa-2')
+    expect(requestLog).toHaveLength(1)
+    expect(requestLog[0].auth).toBe('Bearer sk-backup-222222')
+
+    // After 60s cooldown expires, primary is eligible again (and if healthy, serves request)
+    fakeNow += 31_000
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Primary back online' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+    requestLog = []
+    const res3 = await router.generate('architect', {
+      messages: [{ role: 'user', content: 'Third request' }],
+    })
+    expect(res3.routeId).toBe('route-oa-1')
+    expect(res3.text).toBe('Primary back online')
+  })
+
+  it('skips retry on 401/403 auth errors and fails over immediately', async () => {
+    await secretStore.setSecret('route:ant-1', 'sk-ant-expired-key')
+    await secretStore.setSecret('route:oa-2', 'sk-oa-healthy-key')
+
+    db.saveModelRoute({
+      id: 'route-ant-1',
+      roleSlot: 'architect',
+      provider: 'anthropic',
+      label: 'Anthropic Primary',
+      baseUrl,
+      modelName: 'claude-sonnet-4-5',
+      priority: 1,
+      enabled: true,
+      secretRef: 'route:ant-1',
+    })
+    db.saveModelRoute({
+      id: 'route-oa-2',
+      roleSlot: 'architect',
+      provider: 'openai',
+      label: 'OpenAI Backup',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1',
+      priority: 2,
+      enabled: true,
+      secretRef: 'route:oa-2',
+    })
+
+    handler = (req, res) => {
+      if (req.headers['x-api-key'] === 'sk-ant-expired-key') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'invalid x-api-key' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Failover immediate' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    const sleepDelays: number[] = []
+    const failovers: ModelFailoverEvent[] = []
+    const router = new ModelRouter({
+      database: db,
+      secretStore,
+      sleep: async (ms) => {
+        sleepDelays.push(ms)
+      },
+      onFailover: (ev) => failovers.push(ev),
+    })
+
+    const res = await router.generate('architect', {
+      messages: [{ role: 'user', content: 'Hello' }],
+    })
+
+    expect(res.text).toBe('Failover immediate')
+    expect(res.routeId).toBe('route-oa-2')
+    expect(sleepDelays).toEqual([]) // NO retry delay on 401!
+    expect(requestLog.filter((r) => r.url === '/v1/messages')).toHaveLength(1)
+    expect(failovers).toHaveLength(1)
+    expect(failovers[0].statusCode).toBe(401)
+  })
+
+  it('falls back to architect routes when vision or fast slot has no enabled routes', async () => {
+    await secretStore.setSecret('route:arch-1', 'sk-arch-key-12345')
+    db.saveModelRoute({
+      id: 'route-arch-1',
+      roleSlot: 'architect',
+      provider: 'openai',
+      label: 'Architect Main',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1',
+      priority: 1,
+      enabled: true,
+      secretRef: 'route:arch-1',
+    })
+    // Disabled vision route should NOT block fallback to architect
+    db.saveModelRoute({
+      id: 'route-vis-disabled',
+      roleSlot: 'vision',
+      provider: 'ollama',
+      label: 'Disabled Vision',
+      baseUrl,
+      modelName: 'llava',
+      priority: 1,
+      enabled: false,
+      secretRef: 'route:vis-disabled',
+    })
+
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Served by architect fallback' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    const router = new ModelRouter({ database: db, secretStore })
+    const visionRes = await router.generate('vision', {
+      messages: [{ role: 'user', content: 'Audit image' }],
+    })
+    const fastRes = await router.generate('fast', {
+      messages: [{ role: 'user', content: 'Quick brief' }],
+    })
+
+    expect(visionRes.routeId).toBe('route-arch-1')
+    expect(fastRes.routeId).toBe('route-arch-1')
+  })
+
+  it('retries once on 503 and timeout, then fails over to healthy backup route', async () => {
+    await secretStore.setSecret('route:p1', 'sk-p1-111111')
+    await secretStore.setSecret('route:p2', 'sk-p2-222222')
+
+    db.saveModelRoute({
+      id: 'route-p1',
+      roleSlot: 'fast',
+      provider: 'openai',
+      label: 'Fast Primary',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1-mini',
+      priority: 1,
+      enabled: true,
+      secretRef: 'route:p1',
+    })
+    db.saveModelRoute({
+      id: 'route-p2',
+      roleSlot: 'fast',
+      provider: 'openai',
+      label: 'Fast Backup',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1-nano',
+      priority: 2,
+      enabled: true,
+      secretRef: 'route:p2',
+    })
+
+    let p1Hits = 0
+    handler = (req, res) => {
+      if (req.headers.authorization === 'Bearer sk-p1-111111') {
+        p1Hits++
+        if (p1Hits === 1) {
+          res.writeHead(503, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: { message: 'upstream unavailable' } }))
+          return
+        }
+        // Second attempt stalls past timeoutMs
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Fast backup ok' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    const sleepDelays: number[] = []
+    const router = new ModelRouter({
+      database: db,
+      secretStore,
+      retryDelayMs: 100,
+      sleep: async (ms) => {
+        sleepDelays.push(ms)
+      },
+    })
+
+    const res = await router.generate('fast', {
+      messages: [{ role: 'user', content: 'Fast task' }],
+      timeoutMs: 40,
+    })
+
+    expect(p1Hits).toBe(2)
+    expect(sleepDelays).toEqual([100])
+    expect(res.routeId).toBe('route-p2')
+    expect(res.text).toBe('Fast backup ok')
+  })
+})

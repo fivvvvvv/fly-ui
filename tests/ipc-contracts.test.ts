@@ -12,6 +12,7 @@ import type {
   AppSettingsSnapshot,
   Artboard,
   DesignSkillSummary,
+  ModelConnectionTestResult,
   ProjectMeta,
   SkillHubSearchResult,
   SkillOperationResult,
@@ -204,6 +205,55 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(snapshot.runtime.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
   })
 
+  it('allows multiple routes in the same roleSlot and provider with independent UUIDs and secrets', async () => {
+    const key1 = 'sk-primary-alpha-1111'
+    const key2 = 'sk-backup-beta-2222'
+    await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+      keyId: 'route:openai-primary',
+      plaintext: key1,
+    })
+    await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+      keyId: 'route:openai-backup',
+      plaintext: key2,
+    })
+
+    const r1 = await ipc.invoke<{ id: string; secretRef: string; priority: number }>(
+      IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE,
+      {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'OpenAI Primary',
+        baseUrl: 'https://api.openai.com/v1',
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:openai-primary',
+      },
+    )
+    const r2 = await ipc.invoke<{ id: string; secretRef: string; priority: number }>(
+      IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE,
+      {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'OpenAI Backup',
+        baseUrl: 'https://proxy.example.com/v1',
+        modelName: 'gpt-4.1-mini',
+        priority: 2,
+        enabled: true,
+        secretRef: 'route:openai-backup',
+      },
+    )
+
+    expect(r1.id).not.toBe(r2.id)
+    const snapshot = await ipc.invoke<AppSettingsSnapshot>(IPC_CHANNELS.SETTINGS_GET_CONFIG)
+    expect(snapshot.modelRoutes).toHaveLength(2)
+    expect(snapshot.modelRoutes.map((r) => r.priority)).toEqual([1, 2])
+    expect(snapshot.modelRoutes[0].maskedSecret).toBe('sk-p••••111')
+    expect(snapshot.modelRoutes[1].maskedSecret).toBe('sk-b••••222')
+    expect(JSON.stringify(snapshot)).not.toContain(key1)
+    expect(JSON.stringify(snapshot)).not.toContain(key2)
+  })
+
   it('persists created project artboards & forked variants across simulated app restart', async () => {
     const created = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
       name: 'Brand Refresh',
@@ -291,6 +341,135 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     )
     expect(exportStub.implemented).toBe(false)
     expect(exportStub.phaseTarget).toBe(5)
+  })
+
+  it('performs real live HTTP probe in settings:testConnection with bilingual diagnostics', async () => {
+    let stubMode: 'ok' | 'auth_fail' | 'not_found' | 'ollama_tags_missing' = 'ok'
+    const stubServer = createServer((req, res) => {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: stubMode === 'ollama_tags_missing' ? [{ name: 'other-model:latest' }] : [{ name: 'qwen2.5-coder:14b' }],
+          }),
+        )
+        return
+      }
+      if (stubMode === 'auth_fail') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Invalid API key' } }))
+        return
+      }
+      if (stubMode === 'not_found') {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Model not found' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: 'probe-ok', choices: [{ message: { content: 'pong' } }] }))
+    })
+    await new Promise<void>((resolve) => stubServer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = stubServer.address()
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind stub')
+    const stubBaseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      // 1) Live success with candidateApiKey
+      const okRes = await ipc.invoke<ModelConnectionTestResult>(IPC_CHANNELS.SETTINGS_TEST_CONNECTION, {
+        provider: 'openai',
+        baseUrl: `${stubBaseUrl}/v1`,
+        modelName: 'gpt-4.1',
+        candidateApiKey: 'sk-live-probe-123456',
+      })
+      expect(okRes.ok).toBe(true)
+      expect(okRes.mode).toBe('live')
+      expect(okRes.latencyMs).toBeGreaterThanOrEqual(1)
+      expect(okRes.message).toContain('实时探测成功')
+      expect(okRes.messageEn).toContain('live probe succeeded')
+
+      // 2) Live success using stored secretRef without passing candidateApiKey
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:stored-probe',
+        plaintext: 'sk-stored-probe-987654',
+      })
+      const storedRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'anthropic',
+          baseUrl: stubBaseUrl,
+          modelName: 'claude-sonnet-4-5',
+          secretRef: 'route:stored-probe',
+        },
+      )
+      expect(storedRes.ok).toBe(true)
+      expect(storedRes.mode).toBe('live')
+
+      // 3) 401 auth failure
+      stubMode = 'auth_fail'
+      const authRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'openai',
+          baseUrl: `${stubBaseUrl}/v1`,
+          modelName: 'gpt-4.1',
+          candidateApiKey: 'sk-bad-key-123456',
+        },
+      )
+      expect(authRes.ok).toBe(false)
+      expect(authRes.mode).toBe('live')
+      expect(authRes.message).toContain('鉴权失败')
+      expect(authRes.messageEn).toContain('Authentication failed')
+
+      // 4) 404 model not found
+      stubMode = 'not_found'
+      const notFoundRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'openai',
+          baseUrl: `${stubBaseUrl}/v1`,
+          modelName: 'nonexistent-model',
+          candidateApiKey: 'sk-valid-key-123456',
+        },
+      )
+      expect(notFoundRes.ok).toBe(false)
+      expect(notFoundRes.mode).toBe('live')
+      expect(notFoundRes.message).toContain('未找到模型')
+      expect(notFoundRes.messageEn).toContain('not found')
+
+      // 5) Ollama tags missing model
+      stubMode = 'ollama_tags_missing'
+      const ollamaMissing = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'ollama',
+          baseUrl: stubBaseUrl,
+          modelName: 'qwen2.5-coder:14b',
+        },
+      )
+      expect(ollamaMissing.ok).toBe(false)
+      expect(ollamaMissing.mode).toBe('live')
+      expect(ollamaMissing.messageEn).toContain('qwen2.5-coder:14b')
+
+      // 6) Unreachable endpoint after closing server
+      await new Promise<void>((resolve) => stubServer.close(() => resolve()))
+      const unreachableRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'openai',
+          baseUrl: `${stubBaseUrl}/v1`,
+          modelName: 'gpt-4.1',
+          candidateApiKey: 'sk-valid-key-123456',
+        },
+      )
+      expect(unreachableRes.ok).toBe(false)
+      expect(unreachableRes.mode).toBe('live')
+      expect(unreachableRes.message).toContain('无法连接端点')
+      expect(unreachableRes.messageEn).toContain('Endpoint unreachable')
+    } finally {
+      if (stubServer.listening) {
+        await new Promise<void>((resolve) => stubServer.close(() => resolve()))
+      }
+    }
   })
 
   it('supports project:pickDirectory, disk .fly-ui/ creation, FLY_UI_USER_DATA_DIR protection, multi-project preview isolation & full restart recovery', async () => {

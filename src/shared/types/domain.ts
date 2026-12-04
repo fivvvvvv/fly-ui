@@ -233,13 +233,24 @@ export interface AgentPhaseStep {
   status: 'pending' | 'running' | 'done' | 'warn'
 }
 
+export interface AgentStreamFailoverMeta {
+  roleSlot: ModelRoleSlot
+  fromRouteId: string
+  fromLabel: string
+  toRouteId: string
+  toLabel: string
+  reason: string
+  cooldownMs: number
+}
+
 export interface AgentStreamEvent {
   runId: string
-  type: 'phase' | 'brief' | 'complete' | 'error' | 'cancelled'
+  type: 'phase' | 'brief' | 'complete' | 'error' | 'cancelled' | 'failover'
   message: string
   messageEn?: string
   steps?: AgentPhaseStep[]
   brief?: DesignBriefDraft
+  failover?: AgentStreamFailoverMeta
 }
 
 export interface ModelRouteConfig {
@@ -263,7 +274,7 @@ export interface ModelConnectionTestResult {
   latencyMs: number
   message: string
   messageEn?: string
-  mode: 'phase1-contract'
+  mode: 'live'
 }
 
 export interface AppPreferences {
