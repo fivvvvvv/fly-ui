@@ -7,7 +7,7 @@ import type { AgentStreamEvent } from '@shared/types/domain'
 import { registerIpcHandlers } from './ipc/registerHandlers'
 import { StaticPreviewServer } from './preview/staticPreviewServer'
 import { AppDatabase } from './storage/database'
-import { SafeStorageSecretStore, type SecretCipher } from './storage/secretStore'
+import { createSafeStorageCipher, SafeStorageSecretStore } from './storage/secretStore'
 
 // Ensure macOS ~/Library/Application Support/Fly-UI/ & Windows %APPDATA%/Fly-UI/
 app.setName('Fly-UI')
@@ -21,15 +21,6 @@ let previewServer: StaticPreviewServer | null = null
 
 function getSystemDefaultTheme(): AppTheme {
   return nativeTheme.shouldUseDarkColors ? 'obsidian' : 'crystal'
-}
-
-function createElectronSafeStorageCipher(encryptionAvailable: boolean): SecretCipher {
-  return {
-    backendName: encryptionAvailable ? 'safeStorage' : 'unavailable',
-    isEncryptionAvailableAsync: () => safeStorage.isAsyncEncryptionAvailable(),
-    encryptStringAsync: (plaintext: string) => safeStorage.encryptStringAsync(plaintext),
-    decryptStringAsync: (encrypted: Buffer) => safeStorage.decryptStringAsync(encrypted),
-  }
 }
 
 function applyWindowThemeColors(win: BrowserWindow | null, theme: AppTheme): void {
@@ -131,8 +122,7 @@ async function bootstrap(): Promise<void> {
   const defaultTheme = getSystemDefaultTheme()
 
   database = new AppDatabase({ dbPath, defaultTheme })
-  const encryptionAvailable = await safeStorage.isAsyncEncryptionAvailable()
-  const cipher = createElectronSafeStorageCipher(encryptionAvailable)
+  const { cipher, encryptionAvailable } = await createSafeStorageCipher(safeStorage)
   const secretStore = new SafeStorageSecretStore(database.db, cipher)
   previewServer = new StaticPreviewServer()
   await previewServer.start()

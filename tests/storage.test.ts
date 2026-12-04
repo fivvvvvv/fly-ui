@@ -6,6 +6,7 @@ import { ERROR_CODES } from '@shared/constants/workbench'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { AppDatabase } from '@main/storage/database'
 import {
+  createSafeStorageCipher,
   maskSecret,
   SafeStorageSecretStore,
   SecretStoreError,
@@ -164,5 +165,38 @@ describe('AppDatabase & Async SafeStorageSecretStore', () => {
     const ab1 = db.getArtboard(DEMO_PROJECT_ID, 'ab-v1')
     expect(ab1?.artboard.x).toBe(120)
     expect(ab1?.artboard.y).toBe(95)
+  })
+
+  it('prefers async safeStorage API on Electron 45+ and falls back to sync API on older runtimes', async () => {
+    let syncCalled = false
+    const modernRuntime = await createSafeStorageCipher({
+      isAsyncEncryptionAvailable: async () => true,
+      encryptStringAsync: async (s) => Buffer.from(`async:${s}`),
+      decryptStringAsync: async (b) => ({
+        shouldReEncrypt: false,
+        result: b.toString('utf8').replace(/^async:/, ''),
+      }),
+      isEncryptionAvailable: () => {
+        syncCalled = true
+        return true
+      },
+    })
+    expect(modernRuntime.encryptionAvailable).toBe(true)
+    const enc1 = await modernRuntime.cipher.encryptStringAsync('k1')
+    expect(syncCalled).toBe(false)
+    expect((await modernRuntime.cipher.decryptStringAsync(enc1)).result).toBe('k1')
+
+    const legacyRuntime = await createSafeStorageCipher({
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(`sync:${s}`),
+      decryptString: (b) => b.toString('utf8').replace(/^sync:/, ''),
+    })
+    expect(legacyRuntime.encryptionAvailable).toBe(true)
+    expect(legacyRuntime.cipher.backendName).toBe('safeStorage')
+    const enc2 = await legacyRuntime.cipher.encryptStringAsync('k2')
+    expect(await legacyRuntime.cipher.decryptStringAsync(enc2)).toEqual({
+      shouldReEncrypt: false,
+      result: 'k2',
+    })
   })
 })

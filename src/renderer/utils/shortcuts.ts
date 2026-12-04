@@ -65,9 +65,14 @@ export interface ShortcutHandlers {
   onEscape: () => void
 }
 
+export interface ShortcutDispatchOptions {
+  modalOpen?: boolean
+}
+
 export function dispatchGlobalShortcut(
   e: ShortcutKeyLike,
   handlers: ShortcutHandlers,
+  options: ShortcutDispatchOptions = {},
 ): boolean {
   const mod = e.metaKey || e.ctrlKey
   const lower = e.key.toLowerCase()
@@ -117,6 +122,9 @@ export function dispatchGlobalShortcut(
     return true
   }
   if (e.key === 'Escape') {
+    if (options.modalOpen) {
+      return false
+    }
     handlers.onEscape()
     return true
   }

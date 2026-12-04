@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Share, X } from 'lucide-react'
+import { computeMcpQuotaStats } from '@shared/utils/workbenchMath'
 import { StudioDialog, StudioTabs } from '../../components/ui/StudioPrimitives'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
@@ -20,11 +21,12 @@ export const ExportCenterModal: React.FC = () => {
   const [pngScale, setPngScale] = useState<1 | 2 | 3>(2)
 
   const lang = i18n.language === 'en' ? 'en' : 'zh'
-  const figmaServer = mcpServers.find((s) => s.id === 'figma-official')
-  const figmaUsed = figmaServer?.quotaUsed ?? 0
-  const figmaLimit = figmaServer?.quotaLimit ?? 20
-  const figmaLeft = Math.max(0, figmaLimit - figmaUsed)
-  const figmaPct = figmaLimit > 0 ? Math.min(100, Math.round((figmaLeft / figmaLimit) * 100)) : 0
+  const {
+    server: figmaServer,
+    remaining: figmaLeft,
+    limit: figmaLimit,
+    remainingPct: figmaPct,
+  } = computeMcpQuotaStats(mcpServers, 'figma-official')
 
   const handleRunExport = async () => {
     if (!currentProject) return

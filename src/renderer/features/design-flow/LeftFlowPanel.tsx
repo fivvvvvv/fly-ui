@@ -21,7 +21,6 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
   const setLeftDrawerOpen = useWorkbenchStore((s) => s.setLeftDrawerOpen)
-  const showToast = useWorkbenchStore((s) => s.showToast)
 
   const currentProject = useProjectStore((s) => s.currentProject)
   const artboards = useProjectStore((s) => s.artboards)
@@ -31,11 +30,9 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const messages = useAgentStore((s) => s.messages)
   const briefDraft = useAgentStore((s) => s.briefDraft)
   const cdpCapsuleOpen = useAgentStore((s) => s.cdpCapsuleOpen)
-  const securityCardVisible = useAgentStore((s) => s.securityCardVisible)
   const setBriefDraft = useAgentStore((s) => s.setBriefDraft)
   const confirmBrief = useAgentStore((s) => s.confirmBrief)
   const toggleCdpCapsule = useAgentStore((s) => s.toggleCdpCapsule)
-  const setSecurityCardVisible = useAgentStore((s) => s.setSecurityCardVisible)
 
   const isZh = i18n.language === 'zh'
   const closedInDock = layout === 'dock' && !leftDrawerOpen
@@ -262,42 +259,6 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
             </div>
           )}
         </div>
-
-        {/* Optional L2 Sandbox Security Authorization Mock Preview */}
-        {securityCardVisible && (
-          <div className="security-card">
-            <div className="security-head">
-              <span>{t('sec_title')}</span>
-              <span className="tag warn">ui-ux-pro-max</span>
-            </div>
-            <div style={{ fontSize: 11.5 }}>{t('sec_desc')}</div>
-            <div className="security-cmd">uv pip install --target .fly-ui/env pillow-avif</div>
-            <div className="security-actions">
-              <button
-                type="button"
-                className="outline-btn"
-                style={{ height: 24, fontSize: 11 }}
-                onClick={() => {
-                  setSecurityCardVisible(false)
-                  showToast(t('toast_deny_sandbox'))
-                }}
-              >
-                {t('sec_deny')}
-              </button>
-              <button
-                type="button"
-                className="primary-btn"
-                style={{ height: 24, fontSize: 11 }}
-                onClick={() => {
-                  setSecurityCardVisible(false)
-                  showToast(t('toast_allow_sandbox'))
-                }}
-              >
-                {t('sec_allow')}
-              </button>
-            </div>
-          </div>
-        )}
       </div>
     </aside>
   )

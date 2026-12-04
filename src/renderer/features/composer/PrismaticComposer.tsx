@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUp, FileUp, Maximize2, Plus, Sparkles, Square, Zap } from 'lucide-react'
+import { computeMcpQuotaStats } from '@shared/utils/workbenchMath'
 import {
   StudioContextMenu,
   StudioDropdownMenu,
@@ -10,11 +11,14 @@ import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
-import { filesToAttachmentChips } from '../../utils/attachments'
+import { attachSelectedFiles } from '../../utils/attachments'
+import { createThrottledPrismUpdater } from '../../utils/prismPointer'
 import { formatShortcut } from '../../utils/shortcuts'
+import { AttachmentChipsList } from './AttachmentChipsList'
 import { StudioCompanion } from './StudioCompanion'
 
-export const SAMPLE_LONG_PRD = `# Kino Audio Studio 官网改版 PRD（完整需求）
+const SAMPLE_LONG_PRD_BY_LOCALE = {
+  zh: `# Kino Audio Studio 官网改版 PRD（完整需求）
 
 ## 1. 目标用户与调性
 - 目标群体：独立播客主理人、播客剪辑师、声音设计师。
@@ -32,7 +36,31 @@ export const SAMPLE_LONG_PRD = `# Kino Audio Studio 官网改版 PRD（完整需
 ## 3. 验收与导出约束
 - 所有数值统一采用等宽数字 tabular-nums；
 - 移动端 340px 视口不可出现横向滚动条与按钮文字折行溢出；
-- 完成后经 Figma 官方 MCP 输出带 Auto Layout 的可编辑画框。`
+- 完成后经 Figma 官方 MCP 输出带 Auto Layout 的可编辑画框。`,
+  en: `# Kino Audio Studio Landing Revamp PRD (Full Spec)
+
+## 1. Audience & Aesthetic Direction
+- Target users: independent podcasters, dialogue editors, and sound designers.
+- Aesthetic posture: restrained Swiss editorial typography + hardware studio discipline; no cliché purple gradients or bloated 3D orbs.
+- Deliver two parallel Variants: v1 Editorial Paper Daylight (launch homepage) and v2 Darkroom Low-Glare (late-night mastering).
+
+## 2. Above-the-Fold Hierarchy
+1. Minimal Top Bar: Brand Mark + 3 concise links (Workflow / Engine / Pricing).
+2. Hero Block:
+   - Version pill (Studio Release 2.4 · Lossless Multitrack Editing)
+   - High-contrast single headline + two restrained value lines
+   - Primary + secondary CTA buttons (Download Desktop + Listen A/B Master)
+3. Interactive Acoustic Spec Tabs: Acoustics / Latency / Export Spec, backed by two tabular-nums cards (-16.0 LUFS loudness and 0.8 ms roundtrip).
+
+## 3. Acceptance & Export Constraints
+- Force tabular-nums across every numeric indicator and metric;
+- Zero horizontal overflow or button label wrapping on 340px Mobile viewport;
+- Export editable Figma Auto Layout layers via Figma Official MCP.`,
+} as const
+
+export function getSampleLongPrd(locale: string): string {
+  return locale === 'en' ? SAMPLE_LONG_PRD_BY_LOCALE.en : SAMPLE_LONG_PRD_BY_LOCALE.zh
+}
 
 export const PrismaticComposer: React.FC = () => {
   const { t, i18n } = useTranslation()
@@ -75,11 +103,12 @@ export const PrismaticComposer: React.FC = () => {
     installedSkills.find((s) => s.slug === currentProject?.activeSkillSlug) ?? installedSkills[0]
   const activeRoute = modelRoutes.find((r) => r.roleSlot === 'architect' && r.enabled)
   const visionRoute = modelRoutes.find((r) => r.roleSlot === 'vision' && r.enabled)
-  const figmaServer = mcpServers.find((s) => s.id === 'figma-official')
-  const figmaUsed = figmaServer?.quotaUsed ?? 0
-  const figmaLimit = figmaServer?.quotaLimit ?? 20
-  const figmaLeft = Math.max(0, figmaLimit - figmaUsed)
-  const figmaPct = figmaLimit > 0 ? Math.min(100, Math.round((figmaLeft / figmaLimit) * 100)) : 0
+  const {
+    server: figmaServer,
+    limit: figmaLimit,
+    remaining: figmaLeft,
+    remainingPct: figmaPct,
+  } = computeMcpQuotaStats(mcpServers, 'figma-official')
 
   const totalDraftChars =
     draftText.length + attachments.reduce((sum, a) => sum + a.content.length, 0)
@@ -87,57 +116,18 @@ export const PrismaticComposer: React.FC = () => {
 
   // Pointer-tracked 1.5px Prismatic Spectral Border (0fps when idle)
   useEffect(() => {
-    let rafId = 0
-    let lastX = 0
-    let lastY = 0
+    const updater = createThrottledPrismUpdater(() => prismRef.current, 220)
 
-    const flush = () => {
-      rafId = 0
-      const el = prismRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      if (rect.width === 0 || rect.height === 0) return
-
-      const x = lastX - rect.left
-      const y = lastY - rect.top
-      const dx = Math.max(rect.left - lastX, 0, lastX - rect.right)
-      const dy = Math.max(rect.top - lastY, 0, lastY - rect.bottom)
-      const dist = Math.hypot(dx, dy)
-      const prox = Math.max(0, 1 - dist / 220)
-
-      el.style.setProperty('--prism-prox', prox.toFixed(3))
-      if (prox > 0) {
-        el.style.setProperty('--mx', `${x.toFixed(1)}px`)
-        el.style.setProperty('--my', `${y.toFixed(1)}px`)
-        const angle = Math.atan2(y - rect.height / 2, x - rect.width / 2) * (180 / Math.PI) + 90
-        el.style.setProperty('--prism-angle', `${angle.toFixed(1)}deg`)
-      }
-    }
-
-    const onPointerMove = (e: PointerEvent) => {
-      lastX = e.clientX
-      lastY = e.clientY
-      if (!rafId) rafId = requestAnimationFrame(flush)
-    }
-
-    const resetProximity = () => {
-      if (rafId) {
-        cancelAnimationFrame(rafId)
-        rafId = 0
-      }
-      prismRef.current?.style.setProperty('--prism-prox', '0')
-    }
-
-    window.addEventListener('pointermove', onPointerMove, { passive: true })
-    window.addEventListener('blur', resetProximity)
-    window.addEventListener('fly:reset-prism-proximity', resetProximity)
-    document.addEventListener('pointerleave', resetProximity)
+    window.addEventListener('pointermove', updater.onPointerMove, { passive: true })
+    window.addEventListener('blur', updater.reset)
+    window.addEventListener('fly:reset-prism-proximity', updater.reset)
+    document.addEventListener('pointerleave', updater.reset)
     return () => {
-      if (rafId) cancelAnimationFrame(rafId)
-      window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('blur', resetProximity)
-      window.removeEventListener('fly:reset-prism-proximity', resetProximity)
-      document.removeEventListener('pointerleave', resetProximity)
+      updater.cancel()
+      window.removeEventListener('pointermove', updater.onPointerMove)
+      window.removeEventListener('blur', updater.reset)
+      window.removeEventListener('fly:reset-prism-proximity', updater.reset)
+      document.removeEventListener('pointerleave', updater.reset)
     }
   }, [])
 
@@ -167,14 +157,10 @@ export const PrismaticComposer: React.FC = () => {
     }
   }
 
-  const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || files.length === 0) return
-    const chips = await filesToAttachmentChips(files)
-    for (const c of chips) addAttachment(c)
-    if (chips.length > 0) {
-      showToast(t('toast_files_attached', { count: chips.length }))
-    }
-  }
+  const handleFilesSelected = (files: FileList | null) =>
+    attachSelectedFiles(files, addAttachment, (count) =>
+      showToast(t('toast_files_attached', { count })),
+    )
 
   const handleSend = async () => {
     if (!currentProject) return
@@ -219,49 +205,17 @@ export const PrismaticComposer: React.FC = () => {
             data-testid="prism-shell"
           >
             <div className="prism-inner">
-              {attachments.length > 0 && (
-                <div className="attachment-chips" data-testid="composer-attachment-chips">
-                  {attachments.map((chip) => (
-                    <span
-                      key={chip.id}
-                      className="attach-chip"
-                      data-testid={`attach-chip-${chip.id}`}
-                      onClick={() => {
-                        if (chip.kind === 'image') return
-                        setEditingAttachmentId(chip.id)
-                        setExpandedPrdOpen(true)
-                      }}
-                    >
-                      {chip.kind === 'image' && chip.previewDataUrl ? (
-                        <img
-                          src={chip.previewDataUrl}
-                          alt={chip.label}
-                          style={{
-                            width: 16,
-                            height: 16,
-                            objectFit: 'cover',
-                            borderRadius: 3,
-                          }}
-                        />
-                      ) : (
-                        <span>📄</span>
-                      )}
-                      <span>{chip.label}</span>
-                      <button
-                        type="button"
-                        className="chip-del"
-                        aria-label={t('aria_remove_attachment')}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          removeAttachment(chip.id)
-                        }}
-                      >
-                        ✕
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
+              <AttachmentChipsList
+                attachments={attachments}
+                className="attachment-chips"
+                testId="composer-attachment-chips"
+                onRemove={removeAttachment}
+                onSelect={(chip) => {
+                  if (chip.kind === 'image') return
+                  setEditingAttachmentId(chip.id)
+                  setExpandedPrdOpen(true)
+                }}
+              />
 
               <div className="composer-input-row">
                 <textarea
@@ -316,7 +270,13 @@ export const PrismaticComposer: React.FC = () => {
                       </button>
                     </StudioDropdownMenu.Trigger>
                     <StudioDropdownMenu.Portal>
-                      <StudioDropdownMenu.Content side="top" align="start" sideOffset={8} className="studio-menu">
+                      <StudioDropdownMenu.Content
+                        side="top"
+                        align="start"
+                        sideOffset={8}
+                        className="studio-menu"
+                        data-testid="composer-add-menu"
+                      >
                         <StudioDropdownMenu.Item
                           className="studio-menu-item"
                           onSelect={() => fileInputRef.current?.click()}
@@ -328,7 +288,7 @@ export const PrismaticComposer: React.FC = () => {
                         </StudioDropdownMenu.Item>
                         <StudioDropdownMenu.Item
                           className="studio-menu-item"
-                          onSelect={() => foldPrdIntoChip(SAMPLE_LONG_PRD)}
+                          onSelect={() => foldPrdIntoChip(getSampleLongPrd(i18n.language))}
                         >
                           <span>{t('menu_insert_sample_prd')}</span>
                         </StudioDropdownMenu.Item>
@@ -481,7 +441,11 @@ export const PrismaticComposer: React.FC = () => {
               data-testid="ctx-toggle-companion"
               onSelect={async () => {
                 await toggleCompanionVisible()
-                showToast(!companionVisible ? t('toast_companion_shown') : t('toast_companion_hidden'))
+                showToast(
+                  !companionVisible
+                    ? t('toast_companion_shown')
+                    : t('toast_companion_hidden', { shortcut: formatShortcut(platform, 'mod+k') }),
+                )
               }}
             >
               <span>{companionVisible ? t('ctx_hide_companion') : t('ctx_show_companion')}</span>

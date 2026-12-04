@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Tooltip } from 'radix-ui'
 import { CanvasStage } from '../features/canvas/CanvasStage'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
 import { ExpandedPrdModal } from '../features/composer/ExpandedPrdModal'
@@ -83,42 +82,56 @@ export const App: React.FC = () => {
 
   const handleGlobalShortcut = useCallback(
     (keyLike: ShortcutKeyLike): boolean => {
-      return dispatchGlobalShortcut(keyLike, {
-        onTogglePrdEditor: () =>
-          setExpandedPrdOpen(!useWorkbenchStore.getState().expandedPrdOpen),
-        onToggleCmdk: () => setCmdkOpen(!useWorkbenchStore.getState().cmdkOpen),
-        onSetLayout: (next) => setLayout(next),
-        onToggleLeft: () => toggleLeftPanel(),
-        onToggleRight: () =>
-          setRightInspectorOpen(!useWorkbenchStore.getState().rightInspectorOpen),
-        onFitStage: () => runFitStage(),
-        onUndo: () => {
-          useHistoryStore
-            .getState()
-            .undo()
-            .then((ok) => {
-              if (ok) showToast(t('toast_undone'))
-            })
-            .catch(() => {})
+      const wb = useWorkbenchStore.getState()
+      const hasOpenModal =
+        wb.expandedPrdOpen ||
+        wb.cmdkOpen ||
+        wb.setupModalOpen ||
+        wb.skillModalOpen ||
+        wb.exportModalOpen ||
+        wb.opticalPopoverOpen ||
+        Boolean(document.querySelector('[role="dialog"]'))
+
+      return dispatchGlobalShortcut(
+        keyLike,
+        {
+          onTogglePrdEditor: () =>
+            setExpandedPrdOpen(!useWorkbenchStore.getState().expandedPrdOpen),
+          onToggleCmdk: () => setCmdkOpen(!useWorkbenchStore.getState().cmdkOpen),
+          onSetLayout: (next) => setLayout(next),
+          onToggleLeft: () => toggleLeftPanel(),
+          onToggleRight: () =>
+            setRightInspectorOpen(!useWorkbenchStore.getState().rightInspectorOpen),
+          onFitStage: () => runFitStage(),
+          onUndo: () => {
+            useHistoryStore
+              .getState()
+              .undo()
+              .then((ok) => {
+                if (ok) showToast(t('toast_undone'))
+              })
+              .catch(() => {})
+          },
+          onRedo: () => {
+            useHistoryStore
+              .getState()
+              .redo()
+              .then((ok) => {
+                if (ok) showToast(t('toast_redone'))
+              })
+              .catch(() => {})
+          },
+          onEscape: () => {
+            if (useCanvasStore.getState().interactArtboardId) {
+              exitInteractMode()
+              return
+            }
+            setSelectedElement(null)
+            postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
+          },
         },
-        onRedo: () => {
-          useHistoryStore
-            .getState()
-            .redo()
-            .then((ok) => {
-              if (ok) showToast(t('toast_redone'))
-            })
-            .catch(() => {})
-        },
-        onEscape: () => {
-          if (useCanvasStore.getState().interactArtboardId) {
-            exitInteractMode()
-            return
-          }
-          setSelectedElement(null)
-          postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
-        },
-      })
+        { modalOpen: hasOpenModal },
+      )
     },
     [
       exitInteractMode,
@@ -179,6 +192,27 @@ export const App: React.FC = () => {
 
   // Global keyboard shortcuts & Space-pan blur safety reset
   useEffect(() => {
+    let modalConsumedEscTimeStamp = -1
+
+    const isAnyModalOrMenuOpen = (): boolean => {
+      const wb = useWorkbenchStore.getState()
+      return (
+        wb.expandedPrdOpen ||
+        wb.cmdkOpen ||
+        wb.setupModalOpen ||
+        wb.skillModalOpen ||
+        wb.exportModalOpen ||
+        wb.opticalPopoverOpen ||
+        Boolean(document.querySelector('[role="dialog"], [role="menu"], [data-state="open"][role]'))
+      )
+    }
+
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isAnyModalOrMenuOpen()) {
+        modalConsumedEscTimeStamp = e.timeStamp
+      }
+    }
+
     const onKeyDown = (e: KeyboardEvent) => {
       const activeTag = document.activeElement?.tagName ?? ''
       const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA'
@@ -186,6 +220,15 @@ export const App: React.FC = () => {
       if (e.code === 'Space' && !inInput) {
         e.preventDefault()
         setSpacePressed(true)
+        return
+      }
+
+      if (
+        e.key === 'Escape' &&
+        (e.defaultPrevented ||
+          e.timeStamp === modalConsumedEscTimeStamp ||
+          isAnyModalOrMenuOpen())
+      ) {
         return
       }
 
@@ -221,11 +264,13 @@ export const App: React.FC = () => {
       if (document.hidden) resetPanState()
     }
 
+    window.addEventListener('keydown', onKeyDownCapture, true)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', resetPanState)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      window.removeEventListener('keydown', onKeyDownCapture, true)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', resetPanState)
@@ -266,45 +311,43 @@ export const App: React.FC = () => {
     .join(' ')
 
   return (
-    <Tooltip.Provider>
-      <div className="app-shell">
-        <TopBar onFitStage={runFitStage} />
+    <div className="app-shell">
+      <TopBar onFitStage={runFitStage} />
 
-        <div className={workbenchClasses} data-layout={layout} data-testid="workbench-root">
-          <LeftFlowPanel onFocusArtboard={focusArtboard} />
+      <div className={workbenchClasses} data-layout={layout} data-testid="workbench-root">
+        <LeftFlowPanel onFocusArtboard={focusArtboard} />
 
-          <div
-            className="split-resizer"
-            title="Drag to resize sidebar (300px–560px)"
-            onMouseDown={() => {
-              resizerDraggingRef.current = true
-              document.body.style.cursor = 'col-resize'
-            }}
-          />
+        <div
+          className="split-resizer"
+          title={t('split_resize_hint')}
+          onMouseDown={() => {
+            resizerDraggingRef.current = true
+            document.body.style.cursor = 'col-resize'
+          }}
+        />
 
-          <CanvasStage
-            stageViewportRef={stageViewportRef}
-            onFitStage={runFitStage}
-            onShortcutFromIframe={handleGlobalShortcut}
-          />
+        <CanvasStage
+          stageViewportRef={stageViewportRef}
+          onFitStage={runFitStage}
+          onShortcutFromIframe={handleGlobalShortcut}
+        />
 
-          <FocusArtboardRail onFocusArtboard={focusArtboard} />
+        <FocusArtboardRail onFocusArtboard={focusArtboard} />
 
-          <RightInspector />
+        <RightInspector />
 
-          <PrismaticComposer />
-        </div>
-
-        <ExpandedPrdModal />
-        <SettingsSetupModal />
-        <SkillHubModal />
-        <ExportCenterModal />
-        <CommandPaletteModal onFitStage={runFitStage} />
-
-        <div className={`toast ${toastMessage ? 'show' : ''}`} role="status">
-          {toastMessage ?? ''}
-        </div>
+        <PrismaticComposer />
       </div>
-    </Tooltip.Provider>
+
+      <ExpandedPrdModal />
+      <SettingsSetupModal />
+      <SkillHubModal />
+      <ExportCenterModal />
+      <CommandPaletteModal onFitStage={runFitStage} />
+
+      <div className={`toast ${toastMessage ? 'show' : ''}`} role="status">
+        {toastMessage ?? ''}
+      </div>
+    </div>
   )
 }

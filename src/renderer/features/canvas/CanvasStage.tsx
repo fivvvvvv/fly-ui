@@ -129,7 +129,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (!vp) return
     const onNativeWheel = (e: WheelEvent) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest('.artboard-node.interact-mode')) return
+      if (target?.closest('.artboard-node.interact-mode, .filmstrip')) return
       e.preventDefault()
       processWheelGesture(e.deltaX, e.deltaY, e.ctrlKey, e.metaKey, e.clientX, e.clientY)
     }

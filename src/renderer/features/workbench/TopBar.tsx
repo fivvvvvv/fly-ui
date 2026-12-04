@@ -88,7 +88,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
 
       <div className="topbar-center">
         <SegmentedControl<WorkbenchLayout>
-          ariaLabel="Workbench Layout Modes"
+          ariaLabel={t('aria_layout_modes')}
           value={layout}
           onChange={setLayout}
           options={[
@@ -116,7 +116,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <div className="divider-v" />
 
         <SegmentedControl<ViewportPreset>
-          ariaLabel="Viewport Preset"
+          ariaLabel={t('aria_viewport_preset')}
           value={viewportPreset}
           onChange={setViewportPreset}
           options={[
@@ -143,8 +143,8 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
             <button
               type="button"
               className="outline-btn"
-              title="App Theme"
-              aria-label="App Theme"
+              title={t('aria_app_theme')}
+              aria-label={t('aria_app_theme')}
               style={{ padding: '0 8px' }}
               data-testid="theme-popover-trigger"
             >
@@ -168,7 +168,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
               style={{ width: 220, padding: 8, gap: 4 }}
             >
               <div className="opt-section-label" style={{ padding: '2px 6px 4px' }}>
-                App Theme
+                {t('aria_app_theme')}
               </div>
               {APP_THEMES.map((th) => {
                 const meta = APP_THEME_METADATA[th]
@@ -222,7 +222,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <button
           type="button"
           className="outline-btn"
-          title={`Command Palette (${formatShortcut(platform, 'mod+k')})`}
+          title={`${t('cmd_palette_title')} (${formatShortcut(platform, 'mod+k')})`}
           onClick={() => setCmdkOpen(true)}
           data-testid="cmdk-trigger"
         >

@@ -1,6 +1,8 @@
 export const APP_THEMES = ['obsidian', 'warm', 'crystal', 'alabaster'] as const
 export type AppTheme = (typeof APP_THEMES)[number]
 
+export const DEFAULT_ACCENT_COLOR = '#2563EB'
+
 export interface AppThemeMeta {
   id: AppTheme
   isDark: boolean

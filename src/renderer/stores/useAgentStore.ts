@@ -30,7 +30,6 @@ interface AgentState {
   activeRunId: string | null
   isGenerating: boolean
   cdpCapsuleOpen: boolean
-  securityCardVisible: boolean
 
   setDraftText: (text: string) => void
   addAttachment: (chip: Omit<PromptAttachmentChip, 'id'>) => string
@@ -40,7 +39,6 @@ interface AgentState {
   clearComposer: () => void
   setBriefDraft: (patch: Partial<DesignBriefDraft>) => void
   toggleCdpCapsule: () => void
-  setSecurityCardVisible: (visible: boolean) => void
   sendPrompt: (projectId: string, prompt: string, cdpAudit: boolean) => Promise<string>
   confirmBrief: (projectId: string) => Promise<string>
   cancelRun: () => Promise<void>
@@ -72,7 +70,6 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   activeRunId: null,
   isGenerating: false,
   cdpCapsuleOpen: false,
-  securityCardVisible: false,
 
   setDraftText: (draftText) => set({ draftText }),
 
@@ -105,7 +102,6 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     })),
 
   toggleCdpCapsule: () => set((s) => ({ cdpCapsuleOpen: !s.cdpCapsuleOpen })),
-  setSecurityCardVisible: (securityCardVisible) => set({ securityCardVisible }),
 
   sendPrompt: async (projectId, prompt, cdpAudit) => {
     const attachments = get().attachments

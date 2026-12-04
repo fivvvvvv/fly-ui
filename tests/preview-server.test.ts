@@ -72,4 +72,16 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
     })
     expect(missing).toBe(false)
   })
+
+  it('never patches across element boundaries when target data-fly-loc lacks .editable-text', async () => {
+    const patchedDynamic = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', 'Hero.tsx:52:6', {
+      text: 'HIJACKED_NEXT_ELEMENT',
+    })
+    expect(patchedDynamic).toBe(false)
+
+    const res = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
+    const html = await res.text()
+    expect(html).not.toContain('HIJACKED_NEXT_ELEMENT')
+    expect(html).toContain('0.8 ms')
+  })
 })

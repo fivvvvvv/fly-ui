@@ -6,9 +6,10 @@ import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
-import { filesToAttachmentChips } from '../../utils/attachments'
+import { attachSelectedFiles } from '../../utils/attachments'
 import { formatShortcut } from '../../utils/shortcuts'
-import { SAMPLE_LONG_PRD } from './PrismaticComposer'
+import { AttachmentChipsList } from './AttachmentChipsList'
+import { getSampleLongPrd } from './PrismaticComposer'
 
 export const ExpandedPrdModal: React.FC = () => {
   const { t, i18n } = useTranslation()
@@ -38,13 +39,14 @@ export const ExpandedPrdModal: React.FC = () => {
 
   useEffect(() => {
     if (!open) return
+    const state = useAgentStore.getState()
     if (editingAttachmentId) {
-      const chip = attachments.find((a) => a.id === editingAttachmentId)
+      const chip = state.attachments.find((a) => a.id === editingAttachmentId)
       setLocalText(chip?.content ?? '')
     } else {
-      setLocalText(draftText)
+      setLocalText(state.draftText)
     }
-  }, [open, editingAttachmentId, attachments, draftText])
+  }, [open, editingAttachmentId])
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen)
@@ -59,14 +61,10 @@ export const ExpandedPrdModal: React.FC = () => {
   const formatPrdLabel = (len: number) =>
     t('chip_pasted_prd', { count: len.toLocaleString() })
 
-  const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || files.length === 0) return
-    const chips = await filesToAttachmentChips(files)
-    for (const c of chips) addAttachment(c)
-    if (chips.length > 0) {
-      showToast(t('toast_files_attached', { count: chips.length }))
-    }
-  }
+  const handleFilesSelected = (files: FileList | null) =>
+    attachSelectedFiles(files, addAttachment, (count) =>
+      showToast(t('toast_files_attached', { count })),
+    )
 
   const handleFoldToChip = () => {
     const trimmed = localText.trim()
@@ -144,7 +142,7 @@ export const ExpandedPrdModal: React.FC = () => {
             type="button"
             className="outline-btn"
             style={{ height: 24, fontSize: 11 }}
-            onClick={() => setLocalText(SAMPLE_LONG_PRD)}
+            onClick={() => setLocalText(getSampleLongPrd(i18n.language))}
           >
             {t('exp_ed_tpl')}
           </button>
@@ -182,28 +180,11 @@ export const ExpandedPrdModal: React.FC = () => {
         }}
       >
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-          {attachments.map((chip) => (
-            <span key={chip.id} className="attach-chip">
-              {chip.kind === 'image' && chip.previewDataUrl ? (
-                <img
-                  src={chip.previewDataUrl}
-                  alt={chip.label}
-                  style={{ width: 16, height: 16, objectFit: 'cover', borderRadius: 3 }}
-                />
-              ) : (
-                <span>📄</span>
-              )}
-              <span>{chip.label}</span>
-              <button
-                type="button"
-                className="chip-del"
-                aria-label={t('aria_remove_attachment')}
-                onClick={() => removeAttachment(chip.id)}
-              >
-                ✕
-              </button>
-            </span>
-          ))}
+          <AttachmentChipsList
+            attachments={attachments}
+            className="attachment-chips"
+            onRemove={removeAttachment}
+          />
           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('exp_ed_hint')}</span>
         </div>
 

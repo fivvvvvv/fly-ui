@@ -195,7 +195,7 @@ select:focus-visible {
 .accent-btn {
   padding: 0 12px;
   background: var(--accent);
-  color: #FFFFFF;
+  color: var(--accent-fg);
   font-weight: 600;
 }
 
@@ -265,7 +265,7 @@ select:focus-visible {
 .seg-btn.active {
   background: var(--bg-elevated);
   color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 1px 0 var(--optical-top-edge);
+  box-shadow: var(--shadow-control), inset 0 1px 0 var(--optical-top-edge);
 }
 
 .divider-v {
@@ -530,13 +530,13 @@ select:focus-visible {
 }
 
 .rail-mini-preview.light {
-  background: #FAF9F6;
-  color: #141413;
+  background: var(--preview-light-bg);
+  color: var(--preview-light-fg);
 }
 
 .rail-mini-preview.dark {
-  background: #111215;
-  color: #F4F4F5;
+  background: var(--preview-dark-bg);
+  color: var(--preview-dark-fg);
 }
 
 /* Drawer header inside Dock Mode */
@@ -791,7 +791,7 @@ select:focus-visible {
   width: 11px;
   height: 11px;
   border-radius: var(--r-xs);
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  border: 1px solid var(--border-swatch);
 }
 
 .palette-name {
@@ -839,41 +839,6 @@ select:focus-visible {
   cursor: pointer;
 }
 
-/* L2 Sandbox Security Card */
-.security-card {
-  border-radius: var(--r-md);
-  background: var(--status-warn-soft);
-  border: 1px solid var(--status-warn);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.security-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--status-warn);
-}
-
-.security-cmd {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 6px 8px;
-  border-radius: var(--r-sm);
-  background: var(--bg-sidebar);
-  border: 1px solid var(--border-subtle);
-}
-
-.security-actions {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-
 /* ==========================================================================
    PRISMATIC COMPOSER (1.5px Pointer-Tracked Spectral Border + Companion)
    ========================================================================== */
@@ -908,10 +873,15 @@ select:focus-visible {
 }
 
 /* Yield floating composer cleanly while bottom Snapshot filmstrip is open */
-.workbench[data-layout="dock"].filmstrip-open .composer-host {
+.workbench[data-layout="dock"].filmstrip-open .composer-host,
+.workbench[data-layout="split"].left-collapsed.filmstrip-open .composer-host {
   opacity: 0;
   pointer-events: none;
   transform: translateX(-50%) translateY(20px);
+}
+
+.workbench[data-layout="dock"].drawer-open .filmstrip {
+  left: 422px;
 }
 
 /* Studio Companion perched on top-left rim of Prismatic Composer */
@@ -945,7 +915,7 @@ select:focus-visible {
   width: 30px;
   height: 30px;
   display: block;
-  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35));
+  filter: var(--shadow-companion);
   transition: transform 180ms var(--ease-spring);
 }
 
@@ -1253,7 +1223,7 @@ select:focus-visible {
 .tier-tag {
   font-size: 11px;
   font-weight: 600;
-  background: linear-gradient(90deg, #60A5FA, #A78BFA);
+  background: var(--tier-gradient);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -1581,7 +1551,7 @@ select:focus-visible {
   padding: 3px 9px;
   border-radius: 99px;
   background: var(--status-live);
-  color: #FFFFFF;
+  color: var(--status-fg);
   font-size: 11px;
   font-weight: 600;
   display: inline-flex;
@@ -1617,7 +1587,7 @@ select:focus-visible {
   padding: 2px 6px;
   border-radius: var(--r-xs);
   background: var(--accent);
-  color: #FFFFFF;
+  color: var(--accent-fg);
   font-size: 10.5px;
   font-weight: 600;
   font-family: var(--font-mono);
@@ -1808,7 +1778,7 @@ select:focus-visible {
 .insp-tab.active {
   background: var(--bg-elevated);
   color: var(--text-primary);
-  box-shadow: inset 0 1px 0 var(--optical-top-edge), 0 1px 2px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 1px 0 var(--optical-top-edge), var(--shadow-control);
 }
 
 .insp-body {
@@ -1937,6 +1907,7 @@ select:focus-visible {
   color: var(--text-muted);
   min-width: 22px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 
@@ -2182,7 +2153,7 @@ select:focus-visible {
 .export-tab.active {
   background: var(--bg-elevated);
   color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 1px 0 var(--optical-top-edge);
+  box-shadow: var(--shadow-control), inset 0 1px 0 var(--optical-top-edge);
 }
 
 .diff-box {

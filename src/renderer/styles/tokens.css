@@ -27,6 +27,17 @@
   --proj-radius: 10px;
   --proj-font: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
 
+  /* Semantic foregrounds & neutral thumbnail / border tokens */
+  --accent-fg: #FFFFFF;
+  --status-fg: #FFFFFF;
+  --switch-thumb-bg: #FFFFFF;
+  --border-swatch: rgba(128, 128, 128, 0.26);
+  --tier-gradient: linear-gradient(90deg, #60A5FA, #A78BFA);
+  --preview-light-bg: #FAF9F6;
+  --preview-light-fg: #141413;
+  --preview-dark-bg: #111215;
+  --preview-dark-fg: #F4F4F5;
+
   /* Prismatic color stops (evaluated dynamically against --prism-angle on pseudo-elements) */
   --prism-stops:
     #F43F5E 0deg,
@@ -70,11 +81,12 @@
   --status-danger: #F43F5E;
   --status-danger-soft: rgba(244, 63, 94, 0.16);
   --shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.78), 0 18px 50px -8px rgba(0, 0, 0, 0.88), 0 4px 14px rgba(0, 0, 0, 0.55);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-companion: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35));
   --shadow-panel-edge: 4px 0 24px rgba(0, 0, 0, 0.45);
   --shadow-inspector: -4px 0 24px rgba(0, 0, 0, 0.45);
   --shadow-artboard: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 22px 54px -12px rgba(0, 0, 0, 0.78);
   --scrim: rgba(4, 4, 6, 0.72);
-  --prism-idle-opacity: 0.62;
   --prism-glow-opacity: 0.22;
 }
 
@@ -109,11 +121,12 @@
   --status-danger: #F43F5E;
   --status-danger-soft: rgba(244, 63, 94, 0.16);
   --shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.78), 0 18px 50px -8px rgba(0, 0, 0, 0.88), 0 4px 14px rgba(0, 0, 0, 0.55);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-companion: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35));
   --shadow-panel-edge: 4px 0 24px rgba(0, 0, 0, 0.45);
   --shadow-inspector: -4px 0 24px rgba(0, 0, 0, 0.45);
   --shadow-artboard: 0 0 0 1px rgba(255, 250, 240, 0.08), 0 22px 54px -12px rgba(0, 0, 0, 0.78);
   --scrim: rgba(8, 8, 7, 0.72);
-  --prism-idle-opacity: 0.58;
   --prism-glow-opacity: 0.20;
 }
 
@@ -148,11 +161,12 @@
   --status-danger: #E11D48;
   --status-danger-soft: rgba(225, 29, 72, 0.1);
   --shadow-popover: 0 0 0 1px rgba(15, 23, 42, 0.08), 0 18px 44px -10px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --shadow-control: 0 1px 2px rgba(15, 23, 42, 0.12);
+  --shadow-companion: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.22));
   --shadow-panel-edge: 4px 0 18px rgba(15, 23, 42, 0.06);
   --shadow-inspector: -4px 0 18px rgba(15, 23, 42, 0.07);
   --shadow-artboard: 0 0 0 1px rgba(15, 23, 42, 0.08), 0 18px 40px -14px rgba(15, 23, 42, 0.18);
   --scrim: rgba(15, 23, 42, 0.36);
-  --prism-idle-opacity: 0.62;
   --prism-glow-opacity: 0.14;
 }
 
@@ -187,10 +201,11 @@
   --status-danger: #E11D48;
   --status-danger-soft: rgba(225, 29, 72, 0.1);
   --shadow-popover: 0 0 0 1px rgba(28, 25, 23, 0.08), 0 18px 44px -10px rgba(28, 25, 23, 0.22), 0 4px 12px rgba(28, 25, 23, 0.08);
+  --shadow-control: 0 1px 2px rgba(28, 25, 23, 0.12);
+  --shadow-companion: drop-shadow(0 3px 6px rgba(28, 25, 23, 0.22));
   --shadow-panel-edge: 4px 0 18px rgba(28, 25, 23, 0.06);
   --shadow-inspector: -4px 0 18px rgba(28, 25, 23, 0.07);
   --shadow-artboard: 0 0 0 1px rgba(28, 25, 23, 0.08), 0 18px 40px -14px rgba(28, 25, 23, 0.18);
   --scrim: rgba(28, 25, 23, 0.36);
-  --prism-idle-opacity: 0.58;
   --prism-glow-opacity: 0.13;
 }

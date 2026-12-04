@@ -14,7 +14,7 @@ const BUNDLED_SKILLS: DesignSkillSummary[] = [
     slug: 'superdesign',
     name: 'SuperDesign',
     summary: {
-      zh: '代码库上下文感知、无限画布多变体探索与组件落地。',
+      zh: '代码库上下文感知、Canvas Stage 多 Variant 探索与组件落地。',
       en: 'Repo-context aware multi-variant Canvas Stage exploration and component synthesis.',
     },
     bundled: true,

@@ -122,12 +122,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
         run: () => setLocale(locale === 'zh' ? 'en' : 'zh'),
       },
       {
-        id: 'toggle-pet',
-        label: t('cmdk_toggle_pet'),
+        id: 'toggle-companion',
+        label: t('cmdk_toggle_companion'),
         kbd: 'Companion',
         run: async () => {
           await toggleCompanionVisible()
-          showToast(!companionVisible ? t('toast_companion_shown') : t('toast_companion_hidden'))
+          showToast(
+            !companionVisible
+              ? t('toast_companion_shown')
+              : t('toast_companion_hidden', { shortcut: formatShortcut(platform, 'mod+k') }),
+          )
         },
       },
       {

@@ -191,10 +191,6 @@ export interface CdpAuditSummary {
   summary: string
 }
 
-export interface PreviewUrlInfo {
-  baseUrl: string
-}
-
 /** Messages exchanged between Parent Workbench and isolated Artboard iframe */
 export type ParentToIframeMessage =
   | { type: 'FLY_SET_MODE'; mode: CanvasMode }

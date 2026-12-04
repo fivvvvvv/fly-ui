@@ -18,7 +18,7 @@ export const FocusArtboardRail: React.FC<FocusArtboardRailProps> = ({ onFocusArt
     <aside className="focus-rail" data-testid="focus-artboard-rail">
       <div className="opt-row">
         <span className="opt-section-label">{t('rail_title')}</span>
-        <span className="tag accent">{artboards.length} Artboards</span>
+        <span className="tag accent tabular">{t('rail_count', { count: artboards.length })}</span>
       </div>
 
       {artboards.map((ab) => (
@@ -62,7 +62,7 @@ export const FocusArtboardRail: React.FC<FocusArtboardRailProps> = ({ onFocusArt
                   padding: '3px 7px',
                   borderRadius: 4,
                   background: 'var(--proj-accent)',
-                  color: '#fff',
+                  color: 'var(--accent-fg)',
                   fontSize: 9,
                   fontWeight: 600,
                 }}
@@ -73,7 +73,7 @@ export const FocusArtboardRail: React.FC<FocusArtboardRailProps> = ({ onFocusArt
                 style={{
                   padding: '3px 7px',
                   borderRadius: 4,
-                  border: '1px solid rgba(128,128,128,0.28)',
+                  border: '1px solid var(--border-swatch)',
                   fontSize: 9,
                 }}
               >

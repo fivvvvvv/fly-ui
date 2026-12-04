@@ -46,3 +46,16 @@ export async function filesToAttachmentChips(
 
   return chips
 }
+
+export async function attachSelectedFiles(
+  files: FileList | null,
+  addAttachment: (chip: Omit<PromptAttachmentChip, 'id'>) => string,
+  onAttached: (count: number) => void,
+): Promise<void> {
+  if (!files || files.length === 0) return
+  const chips = await filesToAttachmentChips(files)
+  for (const c of chips) addAttachment(c)
+  if (chips.length > 0) {
+    onAttached(chips.length)
+  }
+}

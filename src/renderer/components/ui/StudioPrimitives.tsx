@@ -1,5 +1,9 @@
-import React, { useEffect, useId, useRef } from 'react'
-import { ContextMenu, Dialog, DropdownMenu, Popover, Switch, Tabs, Tooltip } from 'radix-ui'
+import React, { useEffect, useId, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ContextMenu, Dialog, DropdownMenu, Popover, Switch, Tabs } from 'radix-ui'
+import { DEFAULT_ACCENT_COLOR } from '@shared/constants/workbench'
+import { normalizeCompleteHexColor } from '@shared/utils/workbenchMath'
+import { createThrottledPrismUpdater, resetPrismPointer } from '../../utils/prismPointer'
 
 export interface StudioDialogProps {
   open: boolean
@@ -56,45 +60,21 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({
 
 const PrismModalWrap: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const wrapRef = useRef<HTMLDivElement>(null)
-  const rafRef = useRef<number>(0)
-  const coordsRef = useRef({ x: 0, y: 0 })
+  const updaterRef = useRef<ReturnType<typeof createThrottledPrismUpdater> | null>(null)
 
   useEffect(() => {
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current)
-    }
+    updaterRef.current = createThrottledPrismUpdater(() => wrapRef.current, 0)
+    return () => updaterRef.current?.cancel()
   }, [])
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    coordsRef.current = { x: e.clientX, y: e.clientY }
-    if (rafRef.current) return
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = 0
-      const el = wrapRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      if (rect.width === 0 || rect.height === 0) return
-      const x = coordsRef.current.x - rect.left
-      const y = coordsRef.current.y - rect.top
-      el.style.setProperty('--mx', `${x.toFixed(1)}px`)
-      el.style.setProperty('--my', `${y.toFixed(1)}px`)
-      el.style.setProperty('--prism-prox', '1')
-      const angle = Math.atan2(y - rect.height / 2, x - rect.width / 2) * (180 / Math.PI) + 90
-      el.style.setProperty('--prism-angle', `${angle.toFixed(1)}deg`)
-    })
-  }
 
   return (
     <div
       ref={wrapRef}
       className="prism-modal-wrap"
-      onPointerMove={handlePointerMove}
+      onPointerMove={(e) => updaterRef.current?.onPointerMove(e)}
       onPointerLeave={() => {
-        if (rafRef.current) {
-          cancelAnimationFrame(rafRef.current)
-          rafRef.current = 0
-        }
-        wrapRef.current?.style.setProperty('--prism-prox', '0')
+        updaterRef.current?.cancel()
+        resetPrismPointer(wrapRef.current)
       }}
     >
       {children}
@@ -107,23 +87,6 @@ export const StudioPopover = Popover
 export const StudioContextMenu = ContextMenu
 export const StudioDropdownMenu = DropdownMenu
 
-export const StudioTooltip: React.FC<{
-  content: string
-  children: React.ReactNode
-}> = ({ content, children }) => (
-  <Tooltip.Root delayDuration={350}>
-    <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
-    <Tooltip.Portal>
-      <Tooltip.Content
-        sideOffset={6}
-        className="z-[150] rounded-[6px] border border-[var(--border-floating)] bg-[var(--bg-popover)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop-blur-md"
-      >
-        {content}
-      </Tooltip.Content>
-    </Tooltip.Portal>
-  </Tooltip.Root>
-)
-
 export const StudioSwitch: React.FC<{
   checked: boolean
   onCheckedChange: (checked: boolean) => void
@@ -135,7 +98,7 @@ export const StudioSwitch: React.FC<{
     aria-label={ariaLabel}
     className="relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-strong)] transition-colors data-[state=checked]:border-[var(--accent)] data-[state=checked]:bg-[var(--accent)] data-[state=unchecked]:bg-[var(--bg-elevated)]"
   >
-    <Switch.Thumb className="block h-[12px] w-[12px] translate-x-[2px] rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[16px]" />
+    <Switch.Thumb className="block h-[12px] w-[12px] translate-x-[2px] rounded-full bg-[var(--switch-thumb-bg)] shadow transition-transform data-[state=checked]:translate-x-[16px]" />
   </Switch.Root>
 )
 
@@ -187,6 +150,7 @@ export const ScrubNumberInput: React.FC<{
   disabled?: boolean
   onChange: (next: number) => void
 }> = ({ label, value, min = 0, max = 200, disabled, onChange }) => {
+  const { t } = useTranslation()
   const inputId = useId()
   const startXRef = useRef(0)
   const startValRef = useRef(value)
@@ -221,7 +185,7 @@ export const ScrubNumberInput: React.FC<{
       <label
         htmlFor={inputId}
         className="prop-label cursor-ew-resize select-none"
-        title="Drag horizontally to scrub value"
+        title={t('scrub_hint')}
         onPointerDown={handleLabelPointerDown}
         onPointerMove={handleLabelPointerMove}
         onPointerUp={handleLabelPointerUp}
@@ -254,8 +218,18 @@ export const ColorField: React.FC<{
   disabled?: boolean
   onChange: (hex: string) => void
 }> = ({ label, value, disabled, onChange }) => {
+  const { t } = useTranslation()
   const inputId = useId()
-  const safeColor = /^#[0-9A-Fa-f]{6}$/.test(value) ? value : '#2563EB'
+  const [draft, setDraft] = useState(value)
+  const focusedRef = useRef(false)
+  const safeColor = normalizeCompleteHexColor(value) ?? DEFAULT_ACCENT_COLOR
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(value)
+    }
+  }, [value])
+
   return (
     <div className="prop-row">
       <label htmlFor={inputId} className="prop-label">
@@ -267,16 +241,42 @@ export const ColorField: React.FC<{
           className="color-swatch-input"
           value={safeColor}
           disabled={disabled}
-          aria-label={`${label} swatch`}
-          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          aria-label={t('color_swatch_aria', { label })}
+          onChange={(e) => {
+            const next = e.target.value.toUpperCase()
+            setDraft(next)
+            onChange(next)
+          }}
         />
         <input
           id={inputId}
           type="text"
           className="prop-input tabular"
-          value={value}
+          value={draft}
           disabled={disabled}
-          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          onFocus={() => {
+            focusedRef.current = true
+          }}
+          onChange={(e) => {
+            const nextRaw = e.target.value.toUpperCase()
+            setDraft(nextRaw)
+            const complete = normalizeCompleteHexColor(nextRaw)
+            if (complete) {
+              onChange(complete)
+            }
+          }}
+          onBlur={() => {
+            focusedRef.current = false
+            const complete = normalizeCompleteHexColor(draft)
+            if (complete) {
+              setDraft(complete)
+              if (complete !== value.toUpperCase()) {
+                onChange(complete)
+              }
+            } else {
+              setDraft(value)
+            }
+          }}
         />
       </div>
     </div>

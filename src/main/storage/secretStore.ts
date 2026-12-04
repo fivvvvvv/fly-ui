@@ -9,6 +9,76 @@ export interface SecretCipher {
   readonly backendName: 'safeStorage' | 'unavailable'
 }
 
+export interface ElectronSafeStorageLike {
+  isAsyncEncryptionAvailable?: () => Promise<boolean>
+  encryptStringAsync?: (plaintext: string) => Promise<Buffer>
+  decryptStringAsync?: (encrypted: Buffer) => Promise<{ shouldReEncrypt: boolean; result: string }>
+  isEncryptionAvailable?: () => boolean
+  encryptString?: (plaintext: string) => Buffer
+  decryptString?: (encrypted: Buffer) => string
+}
+
+/**
+ * Adapt Electron `safeStorage` across runtimes: prefers Electron 45+ async APIs
+ * (zero deprecation warnings) and falls back cleanly to legacy sync APIs.
+ */
+export async function createSafeStorageCipher(
+  api: ElectronSafeStorageLike,
+): Promise<{ cipher: SecretCipher; encryptionAvailable: boolean }> {
+  const hasAsync =
+    typeof api.isAsyncEncryptionAvailable === 'function' &&
+    typeof api.encryptStringAsync === 'function' &&
+    typeof api.decryptStringAsync === 'function'
+
+  if (hasAsync) {
+    const encryptionAvailable = await api.isAsyncEncryptionAvailable!()
+    return {
+      encryptionAvailable,
+      cipher: {
+        backendName: encryptionAvailable ? 'safeStorage' : 'unavailable',
+        isEncryptionAvailableAsync: () => api.isAsyncEncryptionAvailable!(),
+        encryptStringAsync: (plaintext: string) => api.encryptStringAsync!(plaintext),
+        decryptStringAsync: (encrypted: Buffer) => api.decryptStringAsync!(encrypted),
+      },
+    }
+  }
+
+  const hasSync =
+    typeof api.isEncryptionAvailable === 'function' &&
+    typeof api.encryptString === 'function' &&
+    typeof api.decryptString === 'function'
+
+  if (hasSync) {
+    const encryptionAvailable = api.isEncryptionAvailable!()
+    return {
+      encryptionAvailable,
+      cipher: {
+        backendName: encryptionAvailable ? 'safeStorage' : 'unavailable',
+        isEncryptionAvailableAsync: async () => api.isEncryptionAvailable!(),
+        encryptStringAsync: async (plaintext: string) => api.encryptString!(plaintext),
+        decryptStringAsync: async (encrypted: Buffer) => ({
+          shouldReEncrypt: false,
+          result: api.decryptString!(encrypted),
+        }),
+      },
+    }
+  }
+
+  return {
+    encryptionAvailable: false,
+    cipher: {
+      backendName: 'unavailable',
+      isEncryptionAvailableAsync: async () => false,
+      encryptStringAsync: async () => {
+        throw new Error('safeStorage unavailable')
+      },
+      decryptStringAsync: async () => {
+        throw new Error('safeStorage unavailable')
+      },
+    },
+  }
+}
+
 export class SecretStoreError extends Error {
   constructor(
     public readonly code: string,
@@ -127,10 +197,5 @@ export class SafeStorageSecretStore {
       await this.setSecret(keyId, decrypted.result)
     }
     return decrypted.result
-  }
-
-  deleteSecret(keyId: string): boolean {
-    const info = this.db.prepare('DELETE FROM secrets WHERE key_id = ?').run(keyId)
-    return info.changes > 0
   }
 }

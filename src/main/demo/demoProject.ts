@@ -6,7 +6,6 @@ export const DEMO_PROJECT_NAME = 'Kino Audio Studio'
 export interface DemoArtboardBundle {
   artboard: Artboard
   html: string
-  sourceLines: string[]
 }
 
 function buildEditorialHtml(opts: {
@@ -486,23 +485,12 @@ export function createDemoArtboards(projectId = DEMO_PROJECT_ID): DemoArtboardBu
         ],
       },
       html: html1,
-      sourceLines: [
-        'export function HeroSection() {',
-        '  return (',
-        '    <section className="demo-hero">',
-        '      <Badge>{/* Studio Release 2.4 */}</Badge>',
-        '      <h1>让每一次声音剪辑，像排布文字一样精准。</h1>',
-        '      <button className="btn-primary">免费下载桌面端</button>',
-        '    </section>',
-        '  );',
-        '}',
-      ],
     },
     {
       artboard: {
         id: ab2Id,
         projectId,
-        title: '暗房极简变体 v2',
+        title: '暗房极简 Variant v2',
         titleEn: 'Darkroom Minimal v2',
         parentId: ab1Id,
         variantLabel: 'Variant',
@@ -530,7 +518,7 @@ export function createDemoArtboards(projectId = DEMO_PROJECT_ID): DemoArtboardBu
           {
             id: 's1-v2',
             artboardId: ab2Id,
-            label: '#1 派生暗色变体',
+            label: '#1 Fork 暗色 Variant',
             labelEn: '#1 Forked Dark Variant',
             reason: 'Initial Fork',
             timestamp: '16:16',
@@ -540,17 +528,6 @@ export function createDemoArtboards(projectId = DEMO_PROJECT_ID): DemoArtboardBu
         ],
       },
       html: html2,
-      sourceLines: [
-        'export function HeroDarkSection() {',
-        '  return (',
-        '    <section className="demo-hero dark-ed">',
-        '      <Badge>Darkroom Edition</Badge>',
-        '      <h1>让每一次声音剪辑，像排布文字一样精准。</h1>',
-        '      <button className="btn-primary">立即体验暗房版</button>',
-        '    </section>',
-        '  );',
-        '}',
-      ],
     },
     {
       artboard: {
@@ -583,16 +560,6 @@ export function createDemoArtboards(projectId = DEMO_PROJECT_ID): DemoArtboardBu
         ],
       },
       html: html3,
-      sourceLines: [
-        'export function PricingMatrix() {',
-        '  return (',
-        '    <section className="tiers">',
-        '      <h2>一次买断，终身本地无损制作</h2>',
-        '      <button className="cta">升级 Pro 工作站</button>',
-        '    </section>',
-        '  );',
-        '}',
-      ],
     },
   ]
 }

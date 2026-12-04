@@ -1,7 +1,16 @@
 import { create } from 'zustand'
-import type { ViewportPreset } from '@shared/constants/workbench'
+import { VIEWPORT_SPECS, type ViewportPreset } from '@shared/constants/workbench'
 import type { Artboard, SelectedElementInfo } from '@shared/types/domain'
 import { postToAllArtboardIframes, postToArtboardIframe } from '../features/canvas/iframeRegistry'
+
+export interface ElementPatchValues {
+  text?: string
+  color?: string
+  backgroundColor?: string
+  fontSize?: number
+  borderRadius?: number
+  padding?: number
+}
 
 interface CanvasState {
   zoom: number
@@ -23,6 +32,12 @@ interface CanvasState {
   exitInteractMode: () => void
   setSelectedElement: (el: SelectedElementInfo | null) => void
   updateSelectedElementComputed: (patch: Partial<SelectedElementInfo['computed']>) => void
+  applyElementPatch: (params: {
+    projectId: string
+    artboardId: string
+    loc: string
+    patch: ElementPatchValues
+  }) => Promise<void>
   setInlineAiOpen: (open: boolean) => void
   toggleFilmstrip: (artboardId: string | null) => void
   setSpacePressed: (pressed: boolean) => void
@@ -50,10 +65,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   fitStage: (viewportWidth, viewportHeight, artboards, bottomReserve) => {
     if (viewportWidth < 120 || artboards.length === 0) return
-    const presetWidth =
-      get().viewportPreset === 'desktop' ? 560 : get().viewportPreset === 'tablet' ? 440 : 340
-    const presetHeight =
-      get().viewportPreset === 'desktop' ? 520 : get().viewportPreset === 'tablet' ? 540 : 580
+    const { width: presetWidth, height: presetHeight } = VIEWPORT_SPECS[get().viewportPreset]
 
     let minX = Infinity
     let minY = Infinity
@@ -113,6 +125,33 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         ...cur,
         computed: { ...cur.computed, ...patch },
       },
+    })
+  },
+
+  applyElementPatch: async ({ projectId, artboardId, loc, patch }) => {
+    postToArtboardIframe(artboardId, {
+      type: 'FLY_PATCH_ELEMENT',
+      loc,
+      patch,
+    })
+
+    const cur = get().selectedElement
+    if (cur && cur.artboardId === artboardId && cur.loc === loc) {
+      get().updateSelectedElementComputed({
+        ...(patch.text !== undefined ? { text: patch.text } : {}),
+        ...(patch.color !== undefined ? { color: patch.color } : {}),
+        ...(patch.backgroundColor !== undefined ? { backgroundColor: patch.backgroundColor } : {}),
+        ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+        ...(patch.borderRadius !== undefined ? { borderRadius: patch.borderRadius } : {}),
+        ...(patch.padding !== undefined ? { paddingTop: patch.padding } : {}),
+      })
+    }
+
+    await window.flyApi.canvas.patchElement({
+      projectId,
+      artboardId,
+      loc,
+      patch,
     })
   },
 

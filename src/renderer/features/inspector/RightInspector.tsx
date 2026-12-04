@@ -1,5 +1,6 @@
 import React, { useId } from 'react'
 import { useTranslation } from 'react-i18next'
+import { DEFAULT_ACCENT_COLOR } from '@shared/constants/workbench'
 import {
   ColorField,
   ScrubNumberInput,
@@ -9,7 +10,6 @@ import { useCanvasStore } from '../../stores/useCanvasStore'
 import { type ElementPatchValues, useHistoryStore } from '../../stores/useHistoryStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
-import { postToArtboardIframe } from '../canvas/iframeRegistry'
 
 const QUICK_TOKENS = [
   { hex: '#2563EB', key: 'qt_cobalt' },
@@ -31,7 +31,7 @@ export const RightInspector: React.FC = () => {
   const updateProjectTokens = useProjectStore((s) => s.updateProjectTokens)
 
   const selectedElement = useCanvasStore((s) => s.selectedElement)
-  const updateSelectedElementComputed = useCanvasStore((s) => s.updateSelectedElementComputed)
+  const applyElementPatchToCanvas = useCanvasStore((s) => s.applyElementPatch)
   const setInlineAiOpen = useCanvasStore((s) => s.setInlineAiOpen)
 
   const isDynamic = selectedElement?.kind === 'dynamic'
@@ -61,27 +61,12 @@ export const RightInspector: React.FC = () => {
       after: patch,
     })
 
-    postToArtboardIframe(selectedElement.artboardId, {
-      type: 'FLY_PATCH_ELEMENT',
+    applyElementPatchToCanvas({
+      projectId: currentProject.id,
+      artboardId: selectedElement.artboardId,
       loc: selectedElement.loc,
       patch,
-    })
-    updateSelectedElementComputed({
-      ...(patch.text !== undefined ? { text: patch.text } : {}),
-      ...(patch.color !== undefined ? { color: patch.color } : {}),
-      ...(patch.backgroundColor !== undefined ? { backgroundColor: patch.backgroundColor } : {}),
-      ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
-      ...(patch.borderRadius !== undefined ? { borderRadius: patch.borderRadius } : {}),
-      ...(patch.padding !== undefined ? { paddingTop: patch.padding } : {}),
-    })
-    window.flyApi.canvas
-      .patchElement({
-        projectId: currentProject.id,
-        artboardId: selectedElement.artboardId,
-        loc: selectedElement.loc,
-        patch,
-      })
-      .catch(() => {})
+    }).catch(() => {})
   }
 
   const targetLine = selectedElement
@@ -121,7 +106,7 @@ export const RightInspector: React.FC = () => {
               <div className="insp-section">
                 <div className="insp-section-title">
                   <span>{t('insp_target')}</span>
-                  <span className="mono" style={{ color: 'var(--accent)' }}>
+                  <span className="mono tabular" style={{ color: 'var(--accent)' }}>
                     {selectedElement.loc}
                   </span>
                 </div>
@@ -231,12 +216,8 @@ export const RightInspector: React.FC = () => {
 
             <ColorField
               label={t('tok_accent')}
-              value={currentProject?.tokens.accent ?? '#2563EB'}
-              onChange={(hex) => {
-                if (/^#[0-9A-Fa-f]{6}$/.test(hex)) {
-                  updateProjectTokens({ accent: hex }).catch(() => {})
-                }
-              }}
+              value={currentProject?.tokens.accent ?? DEFAULT_ACCENT_COLOR}
+              onChange={(hex) => updateProjectTokens({ accent: hex }).catch(() => {})}
             />
 
             <div className="prop-row">

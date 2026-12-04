@@ -12,6 +12,70 @@ function escapeHtmlText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+])
+
+/**
+ * Locate the exact `[innerStart, innerEnd]` character span for the HTML element
+ * carrying `data-fly-loc="<loc>"`, respecting matching open/close tag depth.
+ */
+function findElementInnerSpan(
+  html: string,
+  loc: string,
+): { tagName: string; innerStart: number; innerEnd: number } | null {
+  const attrNeedle = `data-fly-loc="${loc}"`
+  const attrIdx = html.indexOf(attrNeedle)
+  if (attrIdx === -1) return null
+
+  const openLt = html.lastIndexOf('<', attrIdx)
+  if (openLt === -1) return null
+
+  const tagMatch = /^<([a-zA-Z][a-zA-Z0-9:-]*)/.exec(html.slice(openLt))
+  if (!tagMatch) return null
+  const tagName = tagMatch[1].toLowerCase()
+
+  const openGt = html.indexOf('>', attrIdx)
+  if (openGt === -1 || openGt < attrIdx) return null
+  if (VOID_HTML_TAGS.has(tagName) || html[openGt - 1] === '/') {
+    return { tagName, innerStart: openGt + 1, innerEnd: openGt + 1 }
+  }
+
+  const innerStart = openGt + 1
+  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const tagScanner = new RegExp(`<(\\/)?${escapedTag}(?=[\\s>/])[^>]*>`, 'gi')
+  tagScanner.lastIndex = innerStart
+
+  let depth = 1
+  let token: RegExpExecArray | null
+  while ((token = tagScanner.exec(html)) !== null) {
+    const isClosing = token[1] === '/'
+    const isSelfClosing = token[0].endsWith('/>')
+    if (isClosing) {
+      depth -= 1
+      if (depth === 0) {
+        return { tagName, innerStart, innerEnd: token.index }
+      }
+    } else if (!isSelfClosing) {
+      depth += 1
+    }
+  }
+  return null
+}
+
 /**
  * Local loopback-only HTTP server (127.0.0.1:<port>) serving isolated static
  * Artboard previews with lightweight fly-preview-bridge injection.
@@ -42,24 +106,26 @@ export class StaticPreviewServer {
     const k = this.key(projectId, artboardId)
     const html = this.pages.get(k)
     if (!html) return false
+
+    const span = findElementInnerSpan(html, loc)
+    if (!span) return false
     if (typeof patch.text !== 'string') {
-      return html.includes(`data-fly-loc="${loc}"`)
+      return true
     }
 
-    const escapedLoc = loc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const regex = new RegExp(
-      `(data-fly-loc="${escapedLoc}"[^>]*>[\\s\\S]*?<span class="editable-text">)([\\s\\S]*?)(<\\/span>)`,
-    )
-    if (!regex.test(html)) {
+    const innerHtml = html.slice(span.innerStart, span.innerEnd)
+    const editableRegex = /(<span class="editable-text">)([\s\S]*?)(<\/span>)/
+    if (!editableRegex.test(innerHtml)) {
       return false
     }
 
     const sanitized = escapeHtmlText(patch.text)
     // Function replacer prevents $-pattern injection ($1, $', $&, $$)
-    const updated = html.replace(
-      regex,
+    const patchedInner = innerHtml.replace(
+      editableRegex,
       (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
     )
+    const updated = `${html.slice(0, span.innerStart)}${patchedInner}${html.slice(span.innerEnd)}`
     this.pages.set(k, updated)
     return true
   }

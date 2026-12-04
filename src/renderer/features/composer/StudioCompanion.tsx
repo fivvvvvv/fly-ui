@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { CompanionMood, CompanionSpecies } from '@shared/constants/workbench'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+import { formatShortcut } from '../../utils/shortcuts'
 
 const SwiftSprite: React.FC<{ mood: CompanionMood }> = ({ mood }) => {
   const isWorking = mood === 'working'
@@ -117,6 +118,7 @@ export const StudioCompanion: React.FC = () => {
   const { t } = useTranslation()
   const visible = useSettingsStore((s) => s.preferences.companionVisible)
   const species = useSettingsStore((s) => s.preferences.companionSpecies)
+  const platform = useSettingsStore((s) => s.runtime.platform)
   const cycleSpecies = useSettingsStore((s) => s.cycleCompanionSpecies)
   const toggleVisible = useSettingsStore((s) => s.toggleCompanionVisible)
 
@@ -141,7 +143,7 @@ export const StudioCompanion: React.FC = () => {
   const handleContextMenu = async (e: React.MouseEvent) => {
     e.preventDefault()
     await toggleVisible()
-    showToast(t('toast_companion_hidden'))
+    showToast(t('toast_companion_hidden', { shortcut: formatShortcut(platform, 'mod+k') }))
   }
 
   const stateClass =

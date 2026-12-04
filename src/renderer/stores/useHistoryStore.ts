@@ -1,17 +1,9 @@
 import { create } from 'zustand'
 import type { ProjectTokens } from '@shared/types/domain'
-import { postToArtboardIframe } from '../features/canvas/iframeRegistry'
-import { useCanvasStore } from './useCanvasStore'
+import { type ElementPatchValues, useCanvasStore } from './useCanvasStore'
 import { useProjectStore } from './useProjectStore'
 
-export interface ElementPatchValues {
-  text?: string
-  color?: string
-  backgroundColor?: string
-  fontSize?: number
-  borderRadius?: number
-  padding?: number
-}
+export type { ElementPatchValues }
 
 export type HistoryEntry =
   | {
@@ -50,29 +42,7 @@ const MAX_HISTORY = 50
 async function applyEntry(entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<void> {
   if (entry.kind === 'element-patch') {
     const patch = direction === 'undo' ? entry.before : entry.after
-    postToArtboardIframe(entry.artboardId, {
-      type: 'FLY_PATCH_ELEMENT',
-      loc: entry.loc,
-      patch,
-    })
-
-    const canvas = useCanvasStore.getState()
-    if (
-      canvas.selectedElement &&
-      canvas.selectedElement.artboardId === entry.artboardId &&
-      canvas.selectedElement.loc === entry.loc
-    ) {
-      canvas.updateSelectedElementComputed({
-        ...(patch.text !== undefined ? { text: patch.text } : {}),
-        ...(patch.color !== undefined ? { color: patch.color } : {}),
-        ...(patch.backgroundColor !== undefined ? { backgroundColor: patch.backgroundColor } : {}),
-        ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
-        ...(patch.borderRadius !== undefined ? { borderRadius: patch.borderRadius } : {}),
-        ...(patch.padding !== undefined ? { paddingTop: patch.padding } : {}),
-      })
-    }
-
-    await window.flyApi.canvas.patchElement({
+    await useCanvasStore.getState().applyElementPatch({
       projectId: entry.projectId,
       artboardId: entry.artboardId,
       loc: entry.loc,
