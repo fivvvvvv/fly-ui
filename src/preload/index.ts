@@ -1,0 +1,79 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { FlyApi } from '@shared/ipc/api'
+import { IPC_CHANNELS } from '@shared/ipc/channels'
+import type { AgentStreamEvent } from '@shared/types/domain'
+
+const flyApi: FlyApi = {
+  project: {
+    create: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_CREATE, input),
+    open: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_OPEN, input),
+    mountRepo: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_MOUNT_REPO, input),
+    listRecent: () => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_LIST_RECENT),
+    getMeta: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_GET_META, input),
+    updateTokens: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, input),
+  },
+  skill: {
+    listInstalled: () => ipcRenderer.invoke(IPC_CHANNELS.SKILL_LIST_INSTALLED),
+    switchActive: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, input),
+    searchHub: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_SEARCH_HUB, input),
+    install: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_INSTALL, input),
+    importLocal: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_IMPORT_LOCAL, input),
+    update: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_UPDATE, input),
+  },
+  agent: {
+    startBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_START_BRIEF, input),
+    confirmBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, input),
+    sendPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_SEND_PROMPT, input),
+    cancelRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CANCEL_RUN, input),
+    onStreamEvent: (listener) => {
+      const wrapped = (_event: IpcRendererEvent, payload: AgentStreamEvent) => {
+        listener(payload)
+      }
+      ipcRenderer.on(IPC_CHANNELS.AGENT_STREAM_EVENT, wrapped)
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.AGENT_STREAM_EVENT, wrapped)
+      }
+    },
+  },
+  canvas: {
+    listArtboards: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, input),
+    forkVariant: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_FORK_VARIANT, input),
+    rollbackSnapshot: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, input),
+    patchElement: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, input),
+    selectAreaForAI: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, input),
+    updatePosition: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_UPDATE_POSITION, input),
+  },
+  cdp: {
+    capturePng: (input) => ipcRenderer.invoke(IPC_CHANNELS.CDP_CAPTURE_PNG, input),
+    runVisualAudit: (input) => ipcRenderer.invoke(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, input),
+    inspectComputedStyles: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CDP_INSPECT_COMPUTED_STYLES, input),
+  },
+  mcp: {
+    listServers: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_LIST_SERVERS),
+    addServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.MCP_ADD_SERVER, input),
+    connectFigmaOAuth: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_CONNECT_FIGMA_OAUTH),
+    callTool: (input) => ipcRenderer.invoke(IPC_CHANNELS.MCP_CALL_TOOL, input),
+    getFigmaQuotaHint: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_FIGMA_QUOTA_HINT),
+  },
+  export: {
+    toPng: (input) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_TO_PNG, input),
+    toSvg: (input) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_TO_SVG, input),
+    toFigmaMcp: (input) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_TO_FIGMA_MCP, input),
+    toProjectZip: (input) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_TO_PROJECT_ZIP, input),
+    writeBackToRepo: (input) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_WRITE_BACK_TO_REPO, input),
+  },
+  settings: {
+    getConfig: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET_CONFIG),
+    saveModelRoute: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, input),
+    deleteModelRoute: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_DELETE_MODEL_ROUTE, input),
+    setSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, input),
+    hasSecret: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_HAS_SECRET, input),
+    testConnection: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_TEST_CONNECTION, input),
+    setLocale: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_LOCALE, input),
+    setTheme: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_THEME, input),
+    setPreferences: (input) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, input),
+  },
+}
+
+contextBridge.exposeInMainWorld('flyApi', flyApi)

@@ -1,0 +1,235 @@
+import type {
+  AppLocale,
+  AppTheme,
+  CanvasMode,
+  CompanionSpecies,
+  ModelProviderId,
+  ModelRoleSlot,
+  WorkbenchLayout,
+} from '../constants/workbench'
+
+export interface ProjectTokens {
+  accent: string
+  radius: number
+  fontFamily: string
+  paletteName: string
+}
+
+export interface ProjectMeta {
+  id: string
+  name: string
+  mode: 'standalone' | 'repo'
+  rootPath: string
+  activeSkillSlug: string
+  tokens: ProjectTokens
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Snapshot {
+  id: string
+  artboardId: string
+  label: string
+  reason: string
+  timestamp: string
+  accentHex: string
+  radiusPx: number
+}
+
+export interface Artboard {
+  id: string
+  projectId: string
+  title: string
+  titleEn: string
+  parentId: string | null
+  variantLabel?: string
+  originLabel?: string
+  sourceFile: string
+  previewPath: string
+  x: number
+  y: number
+  width: number
+  height: number
+  snapshots: Snapshot[]
+  activeSnapshotId: string
+  themeMode: 'light' | 'dark'
+}
+
+export interface SelectedElementRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export interface ElementComputedSummary {
+  text: string
+  color: string
+  backgroundColor: string
+  fontSize: number
+  borderRadius: number
+  paddingTop: number
+  tagName: string
+}
+
+export interface SelectedElementInfo {
+  artboardId: string
+  loc: string
+  kind: 'text' | 'button' | 'dynamic' | 'container'
+  expr?: string
+  computed: ElementComputedSummary
+  rect: SelectedElementRect
+}
+
+export interface DesignSkillSummary {
+  slug: string
+  name: string
+  summary: { zh: string; en: string }
+  bundled: boolean
+  installed: boolean
+  hasPreset: boolean
+  tags: string[]
+  source: 'bundled' | 'skillhub.cn' | 'clawhub' | 'local'
+}
+
+export interface DesignBriefDraft {
+  id: string
+  skillSlug: string
+  prompt: string
+  accent: string
+  direction: 'editorial' | 'hardware' | 'minimal'
+  variantCount: 1 | 2 | 3
+  fastSkip: boolean
+  confirmed: boolean
+}
+
+export interface AgentPhaseStep {
+  id: string
+  title: string
+  durationLabel: string
+  status: 'pending' | 'running' | 'done' | 'warn'
+}
+
+export interface AgentStreamEvent {
+  runId: string
+  type: 'phase' | 'brief' | 'complete' | 'error' | 'cancelled'
+  message: string
+  steps?: AgentPhaseStep[]
+  brief?: DesignBriefDraft
+}
+
+export interface ModelRouteConfig {
+  id: string
+  roleSlot: ModelRoleSlot
+  provider: ModelProviderId
+  label: string
+  baseUrl: string
+  modelName: string
+  priority: number
+  enabled: boolean
+  secretRef: string
+  hasSecret: boolean
+  maskedSecret: string | null
+  updatedAt: string
+}
+
+export interface ModelConnectionTestResult {
+  ok: boolean
+  provider: ModelProviderId
+  latencyMs: number
+  message: string
+  mode: 'phase1-contract'
+}
+
+export interface AppPreferences {
+  theme: AppTheme
+  themeExplicit: boolean
+  locale: AppLocale
+  layout: WorkbenchLayout
+  splitLeftWidth: number
+  companionVisible: boolean
+  companionSpecies: CompanionSpecies
+  cdpAuditEnabled: boolean
+  trustMode: boolean
+}
+
+export interface McpServerSummary {
+  id: string
+  name: string
+  transport: 'streamable-http' | 'stdio'
+  endpoint: string
+  connected: boolean
+  quotaUsed?: number
+  quotaLimit?: number
+}
+
+export interface AppSettingsSnapshot {
+  preferences: AppPreferences
+  modelRoutes: ModelRouteConfig[]
+  mcpServers: McpServerSummary[]
+  runtime: {
+    platform: string
+    encryptionAvailable: boolean
+    encryptionBackend: 'safeStorage' | 'unavailable'
+    previewBaseUrl: string
+    userDataPath: string
+    phase: 1
+  }
+}
+
+export interface CdpAuditSummary {
+  artboardId: string
+  passed: boolean
+  consoleErrors: number
+  overflowIssues: number
+  brokenImages: number
+  summary: string
+}
+
+export interface PreviewUrlInfo {
+  baseUrl: string
+}
+
+/** Messages exchanged between Parent Workbench and isolated Artboard iframe */
+export type ParentToIframeMessage =
+  | { type: 'FLY_SET_MODE'; mode: CanvasMode }
+  | { type: 'FLY_APPLY_TOKENS'; tokens: Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> }
+  | {
+      type: 'FLY_PATCH_ELEMENT'
+      loc: string
+      patch: {
+        text?: string
+        color?: string
+        backgroundColor?: string
+        fontSize?: number
+        borderRadius?: number
+        padding?: number
+      }
+    }
+  | { type: 'FLY_CLEAR_SELECTION' }
+  | { type: 'FLY_SELECT_LOC'; loc: string }
+
+export type IframeToParentMessage =
+  | { type: 'FLY_IFRAME_READY'; artboardId: string; loadedAt: number }
+  | { type: 'FLY_ELEMENT_SELECTED'; element: SelectedElementInfo }
+  | { type: 'FLY_DESELECT'; artboardId: string }
+  | { type: 'FLY_EXIT_INTERACT'; artboardId: string }
+  | {
+      type: 'FLY_WHEEL'
+      artboardId: string
+      deltaX: number
+      deltaY: number
+      ctrlKey: boolean
+      metaKey: boolean
+      clientX: number
+      clientY: number
+    }
+  | {
+      type: 'FLY_SHORTCUT'
+      key: string
+      code: string
+      metaKey: boolean
+      ctrlKey: boolean
+      shiftKey: boolean
+    }
+  | { type: 'FLY_SPACE_KEY'; pressed: boolean }

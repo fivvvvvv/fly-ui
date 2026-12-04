@@ -1,0 +1,124 @@
+import type { z } from 'zod'
+import type {
+  AddMcpServerInputSchema,
+  CallMcpToolInputSchema,
+  CancelRunInputSchema,
+  CdpArtboardInputSchema,
+  ConfirmBriefInputSchema,
+  CreateProjectInputSchema,
+  DeleteModelRouteInputSchema,
+  ExportTargetInputSchema,
+  ForkVariantInputSchema,
+  HasSecretInputSchema,
+  ImportLocalSkillInputSchema,
+  ListArtboardsInputSchema,
+  MountRepoInputSchema,
+  OpenProjectInputSchema,
+  PatchElementInputSchema,
+  RollbackSnapshotInputSchema,
+  SaveModelRouteInputSchema,
+  SearchSkillHubInputSchema,
+  SelectAreaForAiInputSchema,
+  SendPromptInputSchema,
+  SetLocaleInputSchema,
+  SetPreferencesInputSchema,
+  SetSecretInputSchema,
+  SetThemeInputSchema,
+  SkillSlugInputSchema,
+  StartBriefInputSchema,
+  SwitchSkillInputSchema,
+  TestConnectionInputSchema,
+  UpdateArtboardPositionInputSchema,
+  UpdateTokensInputSchema,
+} from './schemas'
+import type {
+  AgentStreamEvent,
+  AppPreferences,
+  AppSettingsSnapshot,
+  Artboard,
+  CdpAuditSummary,
+  DesignBriefDraft,
+  DesignSkillSummary,
+  McpServerSummary,
+  ModelConnectionTestResult,
+  ModelRouteConfig,
+  ProjectMeta,
+} from '../types/domain'
+
+export interface SecretStatusResult {
+  keyId: string
+  exists: boolean
+  masked: string | null
+  encryptionBackend: 'safeStorage' | 'unavailable'
+}
+
+export interface PhasePlaceholderResult {
+  ok: boolean
+  phaseTarget: number
+  implemented: boolean
+  message: string
+}
+
+export interface FlyApi {
+  project: {
+    create(input: z.infer<typeof CreateProjectInputSchema>): Promise<ProjectMeta>
+    open(input: z.infer<typeof OpenProjectInputSchema>): Promise<ProjectMeta>
+    mountRepo(input: z.infer<typeof MountRepoInputSchema>): Promise<ProjectMeta>
+    listRecent(): Promise<ProjectMeta[]>
+    getMeta(input: z.infer<typeof OpenProjectInputSchema>): Promise<ProjectMeta>
+    updateTokens(input: z.infer<typeof UpdateTokensInputSchema>): Promise<ProjectMeta>
+  }
+  skill: {
+    listInstalled(): Promise<DesignSkillSummary[]>
+    switchActive(input: z.infer<typeof SwitchSkillInputSchema>): Promise<ProjectMeta>
+    searchHub(input: z.infer<typeof SearchSkillHubInputSchema>): Promise<DesignSkillSummary[]>
+    install(input: z.infer<typeof SkillSlugInputSchema>): Promise<PhasePlaceholderResult>
+    importLocal(input: z.infer<typeof ImportLocalSkillInputSchema>): Promise<PhasePlaceholderResult>
+    update(input: z.infer<typeof SkillSlugInputSchema>): Promise<PhasePlaceholderResult>
+  }
+  agent: {
+    startBrief(input: z.infer<typeof StartBriefInputSchema>): Promise<DesignBriefDraft>
+    confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string }>
+    sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string }>
+    cancelRun(input: z.infer<typeof CancelRunInputSchema>): Promise<{ cancelled: boolean }>
+    onStreamEvent(listener: (event: AgentStreamEvent) => void): () => void
+  }
+  canvas: {
+    listArtboards(input: z.infer<typeof ListArtboardsInputSchema>): Promise<Artboard[]>
+    forkVariant(input: z.infer<typeof ForkVariantInputSchema>): Promise<Artboard>
+    rollbackSnapshot(input: z.infer<typeof RollbackSnapshotInputSchema>): Promise<Artboard>
+    patchElement(input: z.infer<typeof PatchElementInputSchema>): Promise<{ ok: boolean }>
+    selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string }>
+    updatePosition(input: z.infer<typeof UpdateArtboardPositionInputSchema>): Promise<{ ok: boolean }>
+  }
+  cdp: {
+    capturePng(input: z.infer<typeof CdpArtboardInputSchema>): Promise<PhasePlaceholderResult>
+    runVisualAudit(input: z.infer<typeof CdpArtboardInputSchema>): Promise<CdpAuditSummary>
+    inspectComputedStyles(input: z.infer<typeof CdpArtboardInputSchema>): Promise<PhasePlaceholderResult>
+  }
+  mcp: {
+    listServers(): Promise<McpServerSummary[]>
+    addServer(input: z.infer<typeof AddMcpServerInputSchema>): Promise<McpServerSummary>
+    connectFigmaOAuth(): Promise<PhasePlaceholderResult>
+    callTool(input: z.infer<typeof CallMcpToolInputSchema>): Promise<PhasePlaceholderResult>
+    getFigmaQuotaHint(): Promise<{ used: number; limit: number; plan: string }>
+  }
+  export: {
+    toPng(input: z.infer<typeof ExportTargetInputSchema>): Promise<PhasePlaceholderResult>
+    toSvg(input: z.infer<typeof ExportTargetInputSchema>): Promise<PhasePlaceholderResult>
+    toFigmaMcp(input: z.infer<typeof ExportTargetInputSchema>): Promise<PhasePlaceholderResult>
+    toProjectZip(input: z.infer<typeof ExportTargetInputSchema>): Promise<PhasePlaceholderResult>
+    writeBackToRepo(input: z.infer<typeof ExportTargetInputSchema>): Promise<PhasePlaceholderResult>
+  }
+  settings: {
+    getConfig(): Promise<AppSettingsSnapshot>
+    saveModelRoute(input: z.infer<typeof SaveModelRouteInputSchema>): Promise<ModelRouteConfig>
+    deleteModelRoute(input: z.infer<typeof DeleteModelRouteInputSchema>): Promise<{ deleted: boolean }>
+    setSecret(input: z.infer<typeof SetSecretInputSchema>): Promise<SecretStatusResult>
+    hasSecret(input: z.infer<typeof HasSecretInputSchema>): Promise<SecretStatusResult>
+    testConnection(input: z.infer<typeof TestConnectionInputSchema>): Promise<ModelConnectionTestResult>
+    setLocale(input: z.infer<typeof SetLocaleInputSchema>): Promise<AppPreferences>
+    setTheme(input: z.infer<typeof SetThemeInputSchema>): Promise<AppPreferences>
+    setPreferences(input: z.infer<typeof SetPreferencesInputSchema>): Promise<AppPreferences>
+  }
+}

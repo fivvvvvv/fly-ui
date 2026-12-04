@@ -1,0 +1,204 @@
+import { z } from 'zod'
+import {
+  APP_THEMES,
+  COMPANION_SPECIES,
+  LOCALES,
+  MODEL_PROVIDERS,
+  MODEL_ROLE_SLOTS,
+  WORKBENCH_LAYOUTS,
+} from '../constants/workbench'
+
+export const ProjectTokensSchema = z.object({
+  accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  radius: z.number().min(0).max(32),
+  fontFamily: z.string().min(1).max(200),
+  paletteName: z.string().min(1).max(80),
+})
+
+export const CreateProjectInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  mode: z.enum(['standalone', 'repo']).default('standalone'),
+  rootPath: z.string().trim().min(1).optional(),
+  activeSkillSlug: z.string().trim().min(1).default('superdesign'),
+})
+
+export const OpenProjectInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+})
+
+export const MountRepoInputSchema = z.object({
+  repoPath: z.string().trim().min(1),
+  name: z.string().trim().min(1).max(120).optional(),
+})
+
+export const UpdateTokensInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  tokens: ProjectTokensSchema.partial(),
+})
+
+export const SwitchSkillInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  skillSlug: z.string().trim().min(1),
+  inheritTokens: z.boolean().default(true),
+})
+
+export const SearchSkillHubInputSchema = z.object({
+  query: z.string().trim().max(120),
+  registry: z.enum(['skillhub.cn', 'clawhub', 'github']).default('skillhub.cn'),
+})
+
+export const SkillSlugInputSchema = z.object({
+  slug: z.string().trim().min(1),
+})
+
+export const ImportLocalSkillInputSchema = z.object({
+  sourcePath: z.string().trim().min(1),
+})
+
+export const StartBriefInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  skillSlug: z.string().trim().min(1),
+  prompt: z.string().trim().min(1).max(50000),
+})
+
+export const ConfirmBriefInputSchema = z.object({
+  briefId: z.string().trim().min(1),
+  projectId: z.string().trim().min(1),
+  accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  direction: z.enum(['editorial', 'hardware', 'minimal']),
+  variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  fastSkip: z.boolean(),
+})
+
+export const SendPromptInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  prompt: z.string().trim().min(1).max(50000),
+  attachmentLabels: z.array(z.string()).default([]),
+  cdpAudit: z.boolean().default(true),
+})
+
+export const CancelRunInputSchema = z.object({
+  runId: z.string().trim().min(1),
+})
+
+export const ListArtboardsInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+})
+
+export const ForkVariantInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  sourceArtboardId: z.string().trim().min(1),
+  label: z.string().trim().min(1).max(80).optional(),
+})
+
+export const RollbackSnapshotInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  snapshotId: z.string().trim().min(1),
+})
+
+export const PatchElementInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  loc: z.string().trim().min(1),
+  patch: z.object({
+    text: z.string().optional(),
+    color: z.string().optional(),
+    backgroundColor: z.string().optional(),
+    fontSize: z.number().min(8).max(160).optional(),
+    borderRadius: z.number().min(0).max(120).optional(),
+    padding: z.number().min(0).max(120).optional(),
+  }),
+})
+
+export const SelectAreaForAiInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  loc: z.string().trim().min(1),
+  instruction: z.string().trim().min(1).max(2000),
+})
+
+export const UpdateArtboardPositionInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  x: z.number().finite(),
+  y: z.number().finite(),
+})
+
+export const CdpArtboardInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  loc: z.string().optional(),
+})
+
+export const AddMcpServerInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  transport: z.enum(['streamable-http', 'stdio']),
+  endpoint: z.string().trim().min(1).max(500),
+})
+
+export const CallMcpToolInputSchema = z.object({
+  serverId: z.string().trim().min(1),
+  toolName: z.string().trim().min(1),
+  args: z.record(z.string(), z.unknown()).default({}),
+})
+
+export const ExportTargetInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+})
+
+export const SaveModelRouteInputSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  roleSlot: z.enum(MODEL_ROLE_SLOTS),
+  provider: z.enum(MODEL_PROVIDERS),
+  label: z.string().trim().min(1).max(100),
+  baseUrl: z.string().trim().min(1).max(300),
+  modelName: z.string().trim().min(1).max(120),
+  priority: z.number().int().min(1).max(20).default(1),
+  enabled: z.boolean().default(true),
+  secretRef: z.string().trim().min(1),
+})
+
+export const DeleteModelRouteInputSchema = z.object({
+  id: z.string().trim().min(1),
+})
+
+export const SetSecretInputSchema = z.object({
+  keyId: z.string().trim().min(1).max(120),
+  plaintext: z.string().min(1).max(4096),
+})
+
+export const HasSecretInputSchema = z.object({
+  keyId: z.string().trim().min(1).max(120),
+})
+
+export const TestConnectionInputSchema = z.object({
+  provider: z.enum(MODEL_PROVIDERS),
+  baseUrl: z.string().trim().min(1).max(300),
+  modelName: z.string().trim().min(1).max(120),
+  secretRef: z.string().trim().min(1).optional(),
+  candidateApiKey: z.string().max(4096).optional(),
+})
+
+export const SetLocaleInputSchema = z.object({
+  locale: z.enum(LOCALES),
+})
+
+export const SetThemeInputSchema = z.object({
+  theme: z.enum(APP_THEMES),
+})
+
+export const SetPreferencesInputSchema = z.object({
+  theme: z.enum(APP_THEMES).optional(),
+  themeExplicit: z.boolean().optional(),
+  locale: z.enum(LOCALES).optional(),
+  layout: z.enum(WORKBENCH_LAYOUTS).optional(),
+  splitLeftWidth: z.number().min(280).max(600).optional(),
+  companionVisible: z.boolean().optional(),
+  companionSpecies: z.enum(COMPANION_SPECIES).optional(),
+  cdpAuditEnabled: z.boolean().optional(),
+  trustMode: z.boolean().optional(),
+})

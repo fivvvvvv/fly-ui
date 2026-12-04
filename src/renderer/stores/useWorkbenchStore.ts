@@ -1,0 +1,117 @@
+import { create } from 'zustand'
+import type { CompanionMood, WorkbenchLayout } from '@shared/constants/workbench'
+
+export type InspectorTab = 'style' | 'tokens' | 'code'
+
+interface WorkbenchState {
+  layout: WorkbenchLayout
+  leftDrawerOpen: boolean
+  splitLeftOpen: boolean
+  rightInspectorOpen: boolean
+  inspectorTab: InspectorTab
+  splitLeftWidth: number
+  expandedPrdOpen: boolean
+  cmdkOpen: boolean
+  setupModalOpen: boolean
+  skillModalOpen: boolean
+  exportModalOpen: boolean
+  opticalPopoverOpen: boolean
+  onboardingBannerVisible: boolean
+  toastMessage: string | null
+  companionMood: CompanionMood
+  companionBubble: string
+
+  setLayout: (layout: WorkbenchLayout) => void
+  toggleLeftPanel: () => void
+  setLeftDrawerOpen: (open: boolean) => void
+  setRightInspectorOpen: (open: boolean) => void
+  setInspectorTab: (tab: InspectorTab) => void
+  setSplitLeftWidth: (width: number) => void
+  setExpandedPrdOpen: (open: boolean) => void
+  setCmdkOpen: (open: boolean) => void
+  setSetupModalOpen: (open: boolean) => void
+  setSkillModalOpen: (open: boolean) => void
+  setExportModalOpen: (open: boolean) => void
+  setOpticalPopoverOpen: (open: boolean) => void
+  dismissOnboardingBanner: () => void
+  showToast: (msg: string) => void
+  setCompanionMood: (mood: CompanionMood, bubble?: string, autoRevertMs?: number) => void
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+let bubbleTimer: ReturnType<typeof setTimeout> | null = null
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  layout: 'dock',
+  leftDrawerOpen: false,
+  splitLeftOpen: true,
+  rightInspectorOpen: false,
+  inspectorTab: 'style',
+  splitLeftWidth: 388,
+  expandedPrdOpen: false,
+  cmdkOpen: false,
+  setupModalOpen: false,
+  skillModalOpen: false,
+  exportModalOpen: false,
+  opticalPopoverOpen: false,
+  onboardingBannerVisible: true,
+  toastMessage: null,
+  companionMood: 'idle',
+  companionBubble: '',
+
+  setLayout: (layout) => {
+    set({
+      layout,
+      leftDrawerOpen: layout === 'dock' ? false : get().leftDrawerOpen,
+      splitLeftOpen: layout === 'split' ? true : get().splitLeftOpen,
+    })
+    window.flyApi?.settings.setPreferences({ layout }).catch(() => {})
+  },
+
+  toggleLeftPanel: () => {
+    const { layout, leftDrawerOpen, splitLeftOpen } = get()
+    if (layout === 'dock') {
+      set({ leftDrawerOpen: !leftDrawerOpen })
+    } else if (layout === 'split') {
+      set({ splitLeftOpen: !splitLeftOpen })
+    }
+  },
+
+  setLeftDrawerOpen: (open) => set({ leftDrawerOpen: open }),
+  setRightInspectorOpen: (open) => set({ rightInspectorOpen: open }),
+  setInspectorTab: (tab) => set({ inspectorTab: tab }),
+
+  setSplitLeftWidth: (width) => {
+    const clamped = Math.min(560, Math.max(300, Math.round(width)))
+    document.documentElement.style.setProperty('--split-left-w', `${clamped}px`)
+    set({ splitLeftWidth: clamped })
+  },
+
+  setExpandedPrdOpen: (open) => set({ expandedPrdOpen: open }),
+  setCmdkOpen: (open) => set({ cmdkOpen: open }),
+  setSetupModalOpen: (open) => set({ setupModalOpen: open }),
+  setSkillModalOpen: (open) => set({ skillModalOpen: open }),
+  setExportModalOpen: (open) => set({ exportModalOpen: open }),
+  setOpticalPopoverOpen: (open) => set({ opticalPopoverOpen: open }),
+  dismissOnboardingBanner: () => set({ onboardingBannerVisible: false }),
+
+  showToast: (msg) => {
+    if (toastTimer) clearTimeout(toastTimer)
+    set({ toastMessage: msg })
+    toastTimer = setTimeout(() => {
+      set({ toastMessage: null })
+    }, 2400)
+  },
+
+  setCompanionMood: (mood, bubble = '', autoRevertMs = 0) => {
+    if (bubbleTimer) clearTimeout(bubbleTimer)
+    set({ companionMood: mood, companionBubble: bubble })
+    if (autoRevertMs > 0) {
+      bubbleTimer = setTimeout(() => {
+        if (get().companionMood === mood) {
+          set({ companionMood: 'idle', companionBubble: '' })
+        }
+      }, autoRevertMs)
+    }
+  },
+}))

@@ -1,0 +1,64 @@
+export const IPC_CHANNELS = {
+  // project:*
+  PROJECT_CREATE: 'project:create',
+  PROJECT_OPEN: 'project:open',
+  PROJECT_MOUNT_REPO: 'project:mountRepo',
+  PROJECT_LIST_RECENT: 'project:listRecent',
+  PROJECT_GET_META: 'project:getMeta',
+  PROJECT_UPDATE_TOKENS: 'project:updateTokens',
+
+  // skill:*
+  SKILL_LIST_INSTALLED: 'skill:listInstalled',
+  SKILL_SWITCH_ACTIVE: 'skill:switchActive',
+  SKILL_SEARCH_HUB: 'skill:searchHub',
+  SKILL_INSTALL: 'skill:install',
+  SKILL_IMPORT_LOCAL: 'skill:importLocal',
+  SKILL_UPDATE: 'skill:update',
+
+  // agent:*
+  AGENT_START_BRIEF: 'agent:startBrief',
+  AGENT_CONFIRM_BRIEF: 'agent:confirmBrief',
+  AGENT_SEND_PROMPT: 'agent:sendPrompt',
+  AGENT_CANCEL_RUN: 'agent:cancelRun',
+  AGENT_STREAM_EVENT: 'agent:onStreamEvent',
+
+  // canvas:*
+  CANVAS_LIST_ARTBOARDS: 'canvas:listArtboards',
+  CANVAS_FORK_VARIANT: 'canvas:forkVariant',
+  CANVAS_ROLLBACK_SNAPSHOT: 'canvas:rollbackSnapshot',
+  CANVAS_PATCH_ELEMENT: 'canvas:patchElement',
+  CANVAS_SELECT_AREA_FOR_AI: 'canvas:selectAreaForAI',
+  CANVAS_UPDATE_POSITION: 'canvas:updatePosition',
+
+  // cdp:*
+  CDP_CAPTURE_PNG: 'cdp:capturePng',
+  CDP_RUN_VISUAL_AUDIT: 'cdp:runVisualAudit',
+  CDP_INSPECT_COMPUTED_STYLES: 'cdp:inspectComputedStyles',
+
+  // mcp:*
+  MCP_LIST_SERVERS: 'mcp:listServers',
+  MCP_ADD_SERVER: 'mcp:addServer',
+  MCP_CONNECT_FIGMA_OAUTH: 'mcp:connectFigmaOAuth',
+  MCP_CALL_TOOL: 'mcp:callTool',
+  MCP_GET_FIGMA_QUOTA_HINT: 'mcp:getFigmaQuotaHint',
+
+  // export:*
+  EXPORT_TO_PNG: 'export:toPng',
+  EXPORT_TO_SVG: 'export:toSvg',
+  EXPORT_TO_FIGMA_MCP: 'export:toFigmaMcp',
+  EXPORT_TO_PROJECT_ZIP: 'export:toProjectZip',
+  EXPORT_WRITE_BACK_TO_REPO: 'export:writeBackToRepo',
+
+  // settings:*
+  SETTINGS_GET_CONFIG: 'settings:getConfig',
+  SETTINGS_SAVE_MODEL_ROUTE: 'settings:saveModelRoute',
+  SETTINGS_DELETE_MODEL_ROUTE: 'settings:deleteModelRoute',
+  SETTINGS_SET_SECRET: 'settings:setSecret',
+  SETTINGS_HAS_SECRET: 'settings:hasSecret',
+  SETTINGS_TEST_CONNECTION: 'settings:testConnection',
+  SETTINGS_SET_LOCALE: 'settings:setLocale',
+  SETTINGS_SET_THEME: 'settings:setTheme',
+  SETTINGS_SET_PREFERENCES: 'settings:setPreferences',
+} as const
+
+export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]
