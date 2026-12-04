@@ -1,0 +1,45 @@
+{
+  "id": "frontend-design-preset",
+  "skillSlug": "frontend-design",
+  "displayName": {
+    "zh": "Frontend Design",
+    "en": "Frontend Design"
+  },
+  "summary": {
+    "zh": "强美学方向承诺、防 AI-slop 约束与严格无障碍底线检查。",
+    "en": "Distinctive aesthetic commitment, anti-AI-slop rules & A11y baseline checks."
+  },
+  "quickControls": [
+    {
+      "key": "aestheticPosture",
+      "label": { "zh": "美学方向承诺", "en": "Aesthetic Posture" },
+      "type": "chips",
+      "options": [
+        { "value": "editorial", "label": { "zh": "编辑杂志风", "en": "Editorial Magazine" } },
+        { "value": "brutalist", "label": { "zh": "实用粗野主义", "en": "Utilitarian Brutalist" } },
+        { "value": "retro-future", "label": { "zh": "复古未来精密", "en": "Retro-Future" } },
+        { "value": "minimal", "label": { "zh": "高对比极简", "en": "Minimal High-Contrast" } }
+      ],
+      "defaultValue": "editorial"
+    },
+    {
+      "key": "contrastBaseline",
+      "label": { "zh": "无障碍对比度底线", "en": "A11y Contrast Baseline" },
+      "type": "select",
+      "options": [
+        { "value": "aa", "label": { "zh": "WCAG AA (>= 4.5:1)", "en": "WCAG AA (>= 4.5:1)" } },
+        { "value": "aaa", "label": { "zh": "WCAG AAA (>= 7:1)", "en": "WCAG AAA (>= 7:1)" } }
+      ],
+      "defaultValue": "aa"
+    }
+  ],
+  "designSystemBridge": {
+    "sourceFileGlob": "design-system/**/tokens.css",
+    "parser": "css-vars"
+  },
+  "attribution": {
+    "upstreamRepo": "https://github.com/anthropics/skills",
+    "license": "Apache-2.0",
+    "bundledVersion": "1.0.0"
+  }
+}

@@ -75,6 +75,7 @@ export interface ProjectMeta {
   mode: 'standalone' | 'repo'
   rootPath: string
   activeSkillSlug: string
+  pendingTokenReset?: boolean
   tokens: ProjectTokens
   createdAt: string
   updatedAt: string
@@ -137,6 +138,48 @@ export interface SelectedElementInfo {
   rect: SelectedElementRect
 }
 
+export type SkillSource = 'bundled' | 'skillhub.cn' | 'clawhub' | 'github' | 'local'
+
+export interface SkillPresetQuickControl {
+  key: string
+  label: { zh: string; en: string }
+  type: 'select' | 'chips' | 'color-palette' | 'variant-count'
+  options?: Array<{ value: string; label: { zh: string; en: string } }>
+  defaultValue: unknown
+}
+
+export interface SkillPresetManifest {
+  id: string
+  skillSlug: string
+  displayName: { zh: string; en: string }
+  summary: { zh: string; en: string }
+  quickControls?: SkillPresetQuickControl[]
+  designSystemBridge?: {
+    sourceFileGlob: string
+    parser: 'markdown-tokens' | 'css-vars' | 'json'
+  }
+  fallbackCapabilities?: Array<'ts-bm25-csv-search'>
+  attribution: {
+    upstreamRepo: string
+    license: string
+    bundledVersion: string
+  }
+}
+
+export interface SkillFrontmatter {
+  name: string
+  description: string
+  triggers: string[]
+  version?: string
+  license?: string
+  metadata?: Record<string, unknown>
+}
+
+export interface ParsedSkillDocument {
+  frontmatter: SkillFrontmatter
+  body: string
+}
+
 export interface DesignSkillSummary {
   slug: string
   name: string
@@ -145,7 +188,30 @@ export interface DesignSkillSummary {
   installed: boolean
   hasPreset: boolean
   tags: string[]
-  source: 'bundled' | 'skillhub.cn' | 'clawhub' | 'local'
+  source: SkillSource
+  version?: string
+  license?: string
+  downloadUrl?: string
+  preset?: SkillPresetManifest
+}
+
+export interface SkillOperationResult {
+  ok: boolean
+  code?: string
+  slug?: string
+  skill?: DesignSkillSummary
+  message: string
+  messageEn: string
+}
+
+export interface SkillHubSearchResult {
+  ok: boolean
+  items: DesignSkillSummary[]
+  error?: {
+    code: string
+    message: string
+    messageEn: string
+  }
 }
 
 export interface DesignBriefDraft {

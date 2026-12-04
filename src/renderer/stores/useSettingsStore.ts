@@ -25,6 +25,7 @@ interface SettingsState {
   runtime: AppSettingsSnapshot['runtime']
   hydrated: boolean
   hydrate: () => Promise<AppSettingsSnapshot>
+  refreshInstalledSkills: () => Promise<DesignSkillSummary[]>
   applySyncedPreferences: (prefs: AppPreferences) => void
   setTheme: (theme: AppTheme) => Promise<void>
   setLocale: (locale: AppLocale) => Promise<void>
@@ -93,6 +94,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       hydrated: true,
     })
     return config
+  },
+
+  refreshInstalledSkills: async () => {
+    const skills = await window.flyApi.skill.listInstalled()
+    set({ installedSkills: skills })
+    return skills
   },
 
   applySyncedPreferences: (prefs) => {

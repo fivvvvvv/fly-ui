@@ -1,11 +1,21 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import type { AgentStreamEvent, AppSettingsSnapshot, Artboard, ProjectMeta } from '@shared/types/domain'
+import type {
+  AgentStreamEvent,
+  AppSettingsSnapshot,
+  Artboard,
+  DesignSkillSummary,
+  ProjectMeta,
+  SkillHubSearchResult,
+  SkillOperationResult,
+} from '@shared/types/domain'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
@@ -51,11 +61,13 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   let events: AgentStreamEvent[]
   let docsDir: string
   let pickedDir: string
+  let pickedSkillZip: string
 
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-'))
     docsDir = join(tempDir, 'host-docs')
     pickedDir = join(tempDir, 'custom-picked-project')
+    pickedSkillZip = join(tempDir, 'picked-skill.zip')
     dbPath = join(tempDir, 'app.db')
     ipc = new MockIpcRegistrar()
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
@@ -74,6 +86,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       documentsPath: docsDir,
       env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
       pickDirectory: async () => ({ canceled: false, path: pickedDir }),
+      pickSkillImportSource: async () => ({ canceled: false, path: pickedSkillZip }),
       encryptionAvailable: true,
       emitAgentEvent: (ev) => events.push(ev),
     })
@@ -417,5 +430,250 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       db = new AppDatabase({ dbPath: ':memory:', defaultTheme: 'obsidian' })
       server = new StaticPreviewServer()
     }
+  })
+
+  it('executes full T3 Skill Engine IPC lifecycle (bundled presets, loopback registry, safe import, uninstall protection, and pendingTokenReset)', async () => {
+    // Helper to build minimal zip buffer
+    const buildZip = (entries: Array<{ name: string; content: string }>): Buffer => {
+      const locals: Buffer[] = []
+      const centrals: Buffer[] = []
+      let offset = 0
+      for (const e of entries) {
+        const nameBuf = Buffer.from(e.name, 'utf8')
+        const rawBuf = Buffer.from(e.content, 'utf8')
+        const compBuf = deflateRawSync(rawBuf)
+        let crc = 0xffffffff
+        for (let i = 0; i < rawBuf.length; i += 1) {
+          crc ^= rawBuf[i]
+          for (let b = 0; b < 8; b += 1) {
+            crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+          }
+        }
+        crc = (crc ^ 0xffffffff) >>> 0
+        const lh = Buffer.alloc(30 + nameBuf.length)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(0x0800, 6)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(crc, 14)
+        lh.writeUInt32LE(compBuf.length, 18)
+        lh.writeUInt32LE(rawBuf.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        nameBuf.copy(lh, 30)
+        locals.push(lh, compBuf)
+
+        const ch = Buffer.alloc(46 + nameBuf.length)
+        ch.writeUInt32LE(0x02014b50, 0)
+        ch.writeUInt16LE((3 << 8) | 20, 4)
+        ch.writeUInt16LE(20, 6)
+        ch.writeUInt16LE(0x0800, 8)
+        ch.writeUInt16LE(8, 10)
+        ch.writeUInt32LE(crc, 16)
+        ch.writeUInt32LE(compBuf.length, 20)
+        ch.writeUInt32LE(rawBuf.length, 24)
+        ch.writeUInt16LE(nameBuf.length, 28)
+        ch.writeUInt32LE((0o100644 << 16) >>> 0, 38)
+        ch.writeUInt32LE(offset, 42)
+        nameBuf.copy(ch, 46)
+        centrals.push(ch)
+        offset += lh.length + compBuf.length
+      }
+      const cdir = Buffer.concat(centrals)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(entries.length, 8)
+      eocd.writeUInt16LE(entries.length, 10)
+      eocd.writeUInt32LE(cdir.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...locals, cdir, eocd])
+    }
+
+    // 1) Bundled 3 Design Skills loaded with presets
+    const bundled = await ipc.invoke<DesignSkillSummary[]>(IPC_CHANNELS.SKILL_LIST_INSTALLED)
+    expect(bundled.map((s) => s.slug).sort()).toEqual([
+      'frontend-design',
+      'superdesign',
+      'ui-ux-pro-max',
+    ])
+    expect(bundled.every((s) => s.bundled && s.hasPreset)).toBe(true)
+
+    // 2) Loopback Registry search, install, update, and offline failure
+    let hubUrl = ''
+    let hubVersion = '1.0.0'
+    const hubServer: Server = createServer((req, res) => {
+      const u = new URL(req.url ?? '/', hubUrl || 'http://127.0.0.1')
+      if (u.pathname === '/api/v1/search') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            results: [
+              {
+                slug: 'swiss-poster-kit',
+                displayName: 'Swiss Poster Kit',
+                summary: { zh: '瑞士海报栅格', en: 'Swiss poster grid' },
+                version: hubVersion,
+              },
+            ],
+          }),
+        )
+        return
+      }
+      if (u.pathname === '/api/v1/skills/swiss-poster-kit') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            slug: 'swiss-poster-kit',
+            version: hubVersion,
+            downloadUrl: `${hubUrl}/dl/swiss-${hubVersion}.zip`,
+          }),
+        )
+        return
+      }
+      if (u.pathname.startsWith('/dl/swiss-')) {
+        res.writeHead(200, { 'Content-Type': 'application/zip' })
+        res.end(
+          buildZip([
+            {
+              name: 'SKILL.md',
+              content: `---\nname: swiss-poster-kit\ndescription: Swiss poster grid\nversion: ${hubVersion}\n---\nBody`,
+            },
+          ]),
+        )
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    await new Promise<void>((r) => {
+      hubServer.listen(0, '127.0.0.1', () => {
+        const addr = hubServer.address() as { port: number }
+        hubUrl = `http://127.0.0.1:${addr.port}`
+        r()
+      })
+    })
+
+    try {
+      const searchRes = await ipc.invoke<SkillHubSearchResult>(IPC_CHANNELS.SKILL_SEARCH_HUB, {
+        query: 'swiss',
+        registry: 'skillhub.cn',
+        baseUrl: hubUrl,
+      })
+      expect(searchRes.ok).toBe(true)
+      expect(searchRes.items[0].slug).toBe('swiss-poster-kit')
+
+      const installRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_INSTALL, {
+        slug: 'swiss-poster-kit',
+        registry: 'skillhub.cn',
+        baseUrl: hubUrl,
+      })
+      expect(installRes.ok).toBe(true)
+      expect(installRes.skill?.version).toBe('1.0.0')
+
+      hubVersion = '1.5.0'
+      const updateRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_UPDATE, {
+        slug: 'swiss-poster-kit',
+        registry: 'skillhub.cn',
+        baseUrl: hubUrl,
+      })
+      expect(updateRes.ok).toBe(true)
+      expect(updateRes.skill?.version).toBe('1.5.0')
+
+      const offlineRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_INSTALL, {
+        slug: 'nonexistent-offline',
+        registry: 'skillhub.cn',
+        baseUrl: 'http://127.0.0.1:1',
+      })
+      expect(offlineRes.ok).toBe(false)
+      expect(offlineRes.messageEn.length).toBeGreaterThan(0)
+    } finally {
+      await new Promise<void>((r) => hubServer.close(() => r()))
+    }
+
+    // 3) Native skill import picker + local zip import + Zip Slip block + Uninstall protection
+    const pickedSkill = await ipc.invoke<{ canceled: boolean; path: string | null }>(
+      IPC_CHANNELS.SKILL_PICK_IMPORT_SOURCE,
+      { mode: 'auto' },
+    )
+    expect(pickedSkill).toEqual({ canceled: false, path: pickedSkillZip })
+
+    writeFileSync(
+      pickedSkillZip,
+      buildZip([
+        {
+          name: 'SKILL.md',
+          content: '---\nname: local-badge\ndescription: Local badge skill\n---\n',
+        },
+      ]),
+    )
+    const localRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_IMPORT_LOCAL, {
+      sourcePath: pickedSkill.path,
+    })
+    expect(localRes.ok).toBe(true)
+
+    const slipZipPath = join(tempDir, 'slip.zip')
+    writeFileSync(
+      slipZipPath,
+      buildZip([
+        { name: 'SKILL.md', content: '---\nname: bad-slip\ndescription: bad\n---\n' },
+        { name: '../outside.txt', content: 'x' },
+      ]),
+    )
+    const slipRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_IMPORT_LOCAL, {
+      sourcePath: slipZipPath,
+    })
+    expect(slipRes.ok).toBe(false)
+    expect(slipRes.code).toBe(ERROR_CODES.SECURITY_VIOLATION)
+    expect(existsSync(join(tempDir, 'outside.txt'))).toBe(false)
+
+    // Bundled skills cannot be uninstalled; user skills can
+    const protectedRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_UNINSTALL, {
+      slug: 'ui-ux-pro-max',
+    })
+    expect(protectedRes.ok).toBe(false)
+    expect(protectedRes.code).toBe(ERROR_CODES.PROTECTED_SKILL)
+
+    const uninstallRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_UNINSTALL, {
+      slug: 'local-badge',
+    })
+    expect(uninstallRes.ok).toBe(true)
+
+    // 4) Cross-skill switch: inheritTokens=false marks pendingTokenReset without mutating tokens.json or Artboard HTML
+    const customMeta = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, {
+      projectId: DEMO_PROJECT_ID,
+      tokens: { accent: '#0D9488' },
+    })
+    const tokensBefore = readFileSync(
+      join(customMeta.rootPath, '.fly-ui', 'tokens.json'),
+      'utf8',
+    )
+    const htmlBefore = readFileSync(
+      join(customMeta.rootPath, 'artboards', 'ab-v1', 'index.html'),
+      'utf8',
+    )
+
+    const switchedNoInherit = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+      projectId: DEMO_PROJECT_ID,
+      skillSlug: 'ui-ux-pro-max',
+      inheritTokens: false,
+    })
+    expect(switchedNoInherit.activeSkillSlug).toBe('ui-ux-pro-max')
+    expect(switchedNoInherit.pendingTokenReset).toBe(true)
+    expect(switchedNoInherit.tokens.accent).toBe('#0D9488')
+    expect(
+      readFileSync(join(customMeta.rootPath, '.fly-ui', 'tokens.json'), 'utf8'),
+    ).toBe(tokensBefore)
+    expect(
+      readFileSync(join(customMeta.rootPath, 'artboards', 'ab-v1', 'index.html'), 'utf8'),
+    ).toBe(htmlBefore)
+
+    // Switch back with inheritTokens=true clears pendingTokenReset while keeping tokens
+    const switchedInherit = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+      projectId: DEMO_PROJECT_ID,
+      skillSlug: 'frontend-design',
+      inheritTokens: true,
+    })
+    expect(switchedInherit.pendingTokenReset).toBe(false)
+    expect(switchedInherit.tokens.accent).toBe('#0D9488')
   })
 })

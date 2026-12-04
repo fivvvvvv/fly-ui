@@ -1,0 +1,47 @@
+{
+  "id": "ui-ux-pro-max-preset",
+  "skillSlug": "ui-ux-pro-max",
+  "displayName": {
+    "zh": "ui-ux-pro-max",
+    "en": "ui-ux-pro-max"
+  },
+  "summary": {
+    "zh": "内置色板/字体/样式知识库 + BM25 检索（断网 TS 自动兜底）。",
+    "en": "Curated palette/typography/style knowledge base + BM25 offline TS fallback."
+  },
+  "quickControls": [
+    {
+      "key": "styleDirection",
+      "label": { "zh": "视觉体系检索方向", "en": "Style Search Focus" },
+      "type": "chips",
+      "options": [
+        { "value": "editorial", "label": { "zh": "编辑排版", "en": "Editorial" } },
+        { "value": "hardware", "label": { "zh": "精密硬件", "en": "Precision Hardware" } },
+        { "value": "fintech", "label": { "zh": "金融克制", "en": "Fintech Restraint" } },
+        { "value": "minimal", "label": { "zh": "极简高对比", "en": "Minimal High-Contrast" } }
+      ],
+      "defaultValue": "editorial"
+    },
+    {
+      "key": "paletteMood",
+      "label": { "zh": "色板氛围", "en": "Palette Mood" },
+      "type": "select",
+      "options": [
+        { "value": "paper-ink", "label": { "zh": "暖纸墨韵", "en": "Paper & Ink" } },
+        { "value": "obsidian-studio", "label": { "zh": "黑曜石暗房", "en": "Obsidian Darkroom" } },
+        { "value": "cobalt-precision", "label": { "zh": "钴蓝精密", "en": "Cobalt Precision" } }
+      ],
+      "defaultValue": "paper-ink"
+    }
+  ],
+  "designSystemBridge": {
+    "sourceFileGlob": "design-system/**/MASTER.md",
+    "parser": "markdown-tokens"
+  },
+  "fallbackCapabilities": ["ts-bm25-csv-search"],
+  "attribution": {
+    "upstreamRepo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+    "license": "MIT",
+    "bundledVersion": "1.0.0"
+  }
+}

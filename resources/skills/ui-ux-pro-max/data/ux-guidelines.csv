@@ -1,0 +1,7 @@
+id,rule_title,category,severity,guidance,keywords
+ux-wcag-contrast,WCAG AA Text Contrast,Accessibility,critical,"Maintain >= 4.5:1 contrast for body text and >= 3:1 for large display text or UI icons across both light and dark surfaces.","contrast wcag accessibility a11y readable 对比度 无障碍 可读性 明暗"
+ux-touch-target,Minimum Interactive Target Size,Interaction,high,"Ensure clickable buttons, toggles, and mobile nav items meet at least 44x44px effective hit area with >= 8px spacing.","touch target mobile button hit area 44px 触控 热区 移动端 按钮"
+ux-tabular-nums,Tabular Numerals for Telemetry,Typography,medium,"Apply font-variant-numeric: tabular-nums on pricing tables, counters, timestamps, and dashboard KPIs to prevent layout jitter.","tabular-nums numbers pricing dashboard telemetry 等宽数字 价格 仪表盘 抖动"
+ux-focus-visible,Keyboard Focus Ring,Accessibility,critical,"Preserve clear :focus-visible outlines on all interactive controls; never remove outline without a high-contrast replacement.","focus keyboard navigation tab a11y 焦点 键盘 导航 无障碍"
+ux-anti-slop,Anti-AI-Slop Visual Restraint,Aesthetics,high,"Avoid generic purple-pink gradients, meaningless floating 3D blobs, and repetitive 3-card icon grids; commit to one cohesive visual posture.","anti-slop gradient restraint authentic craft 克制 渐变 质感 审美"
+ux-responsive-overflow,Zero Horizontal Overflow,Layout,critical,"Test layouts at 375px mobile, 768px tablet, and 1440px desktop; prevent horizontal scrollbars and text clipping.","responsive mobile overflow layout breakpoint 响应式 溢出 断行 移动端"

@@ -15,6 +15,8 @@ export const IPC_CHANNELS = {
   SKILL_INSTALL: 'skill:install',
   SKILL_IMPORT_LOCAL: 'skill:importLocal',
   SKILL_UPDATE: 'skill:update',
+  SKILL_UNINSTALL: 'skill:uninstall',
+  SKILL_PICK_IMPORT_SOURCE: 'skill:pickImportSource',
 
   // agent:*
   AGENT_START_BRIEF: 'agent:startBrief',
