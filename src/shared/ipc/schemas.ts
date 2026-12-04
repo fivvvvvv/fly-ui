@@ -6,10 +6,18 @@ import {
   LOCALES,
   MODEL_PROVIDERS,
   MODEL_ROLE_SLOTS,
+  SKILL_REGISTRIES,
   WORKBENCH_LAYOUTS,
 } from '../constants/workbench'
 
 const HexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/)
+
+export const HttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(isHttpOrHttpsUrl, { message: 'Base URL must use http: or https: protocol' })
 
 export const ProjectTokensSchema = z.object({
   schemaVersion: z.literal(1).optional(),
@@ -98,17 +106,34 @@ export const SwitchSkillInputSchema = z.object({
 })
 
 export const SearchSkillHubInputSchema = z.object({
-  query: z.string().trim().max(120),
-  registry: z.enum(['skillhub.cn', 'clawhub', 'github']).default('skillhub.cn'),
+  query: z.string().trim().max(300),
+  registry: z.enum(SKILL_REGISTRIES).default('skillhub.cn'),
+  baseUrl: HttpUrlSchema.optional(),
+})
+
+export const InstallSkillInputSchema = z.object({
+  slug: z.string().trim().min(1).max(300),
+  registry: z.enum(SKILL_REGISTRIES).optional(),
+  baseUrl: HttpUrlSchema.optional(),
+  downloadUrl: HttpUrlSchema.optional(),
 })
 
 export const SkillSlugInputSchema = z.object({
-  slug: z.string().trim().min(1),
+  slug: z.string().trim().min(1).max(160),
+  registry: z.enum(SKILL_REGISTRIES).optional(),
+  baseUrl: HttpUrlSchema.optional(),
 })
 
 export const ImportLocalSkillInputSchema = z.object({
   sourcePath: z.string().trim().min(1),
 })
+
+export const PickSkillImportSourceInputSchema = z
+  .object({
+    mode: z.enum(['auto', 'file', 'directory']).default('auto'),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .optional()
 
 export const StartBriefInputSchema = z.object({
   projectId: z.string().trim().min(1),
@@ -204,13 +229,6 @@ export const ExportTargetInputSchema = z.object({
   artboardId: z.string().trim().min(1),
   scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
 })
-
-export const HttpUrlSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(300)
-  .refine(isHttpOrHttpsUrl, { message: 'Base URL must use http: or https: protocol' })
 
 export const SaveModelRouteInputSchema = z.object({
   id: z.string().trim().min(1).optional(),

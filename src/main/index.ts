@@ -158,6 +158,31 @@ async function bootstrap(): Promise<void> {
         path: res.filePaths[0] ?? null,
       }
     },
+    pickSkillImportSource: async (opts) => {
+      const mode = opts?.mode ?? 'auto'
+      const properties: Array<'openFile' | 'openDirectory'> =
+        mode === 'directory'
+          ? ['openDirectory']
+          : mode === 'file'
+            ? ['openFile']
+            : process.platform === 'darwin'
+              ? ['openFile', 'openDirectory']
+              : ['openFile']
+      const dialogOpts = {
+        properties,
+        filters: [{ name: 'Design Skill Package (.zip)', extensions: ['zip'] }],
+        defaultPath: documentsPath ?? userDataPath,
+        title: opts?.title,
+      }
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, dialogOpts)
+          : await dialog.showOpenDialog(dialogOpts)
+      return {
+        canceled: res.canceled || res.filePaths.length === 0,
+        path: res.filePaths[0] ?? null,
+      }
+    },
     encryptionAvailable,
     systemDefaultTheme: defaultTheme,
     emitAgentEvent: (event: AgentStreamEvent) => {

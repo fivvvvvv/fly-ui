@@ -1,0 +1,7 @@
+id,name,industry,mood,accent,background,surface,text,muted,border,keywords
+pal-cobalt-paper,Cobalt Paper,SaaS / Developer Tools,clean crisp editorial, #2563EB,#FAF9F6,#FFFFFF,#141413,#64748B,#E2E8F0,"cobalt blue paper light editorial clean saas 钴蓝 纸感 清爽 浅色 开发工具"
+pal-obsidian-audio,Obsidian Darkroom,Audio / Studio / Media,darkroom precision hardware,#FF5A1F,#0B0B0E,#141519,#F4F4F6,#9CA3AF,#272930,"darkroom obsidian audio podcast hardware signal orange 暗黑 暗房 音频 播客 精密 信号橙"
+pal-mineral-teal,Mineral Teal,Fintech / Analytics,restrained calm trustworthy,#0D9488,#F8FAFC,#FFFFFF,#0F172A,#64748B,#CBD5E1,"fintech analytics teal mineral restrained calm 金融 数据分析 松石 克制 冷静 信任"
+pal-warm-alabaster,Warm Alabaster,Architecture / Luxury / Editorial,warm tactile gallery,#9A3412,#F5F1EA,#FFFDF9,#1C1917,#78716C,#E5DDD0,"alabaster warm luxury gallery editorial serif 暖白 建筑 画廊 编辑 温暖 质感"
+pal-emerald-clinical,Clinical Sage,Healthcare / Wellness,serene accessible crisp,#059669,#F4FBF8,#FFFFFF,#064E3B,#4B5563,#D1FAE5,"healthcare medical sage green serene accessible 医疗 健康 鼠尾草绿 清新 无障碍"
+pal-mono-ink,Pure Monochrome,Portfolio / Design Studio,brutalist high-contrast sharp,#111827,#FFFFFF,#F9FAFB,#09090B,#52525B,#E4E4E7,"monochrome black white minimalist high contrast brutalist 极简 黑白 高对比 作品集"

@@ -33,6 +33,7 @@ interface DiskProjectJson {
   name: string
   mode: 'standalone' | 'repo'
   activeSkillSlug: string
+  pendingTokenReset?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -299,6 +300,7 @@ export class ProjectWorkspaceStore {
     const now = new Date().toISOString()
     const updated: ProjectMeta = {
       ...meta,
+      pendingTokenReset: false,
       tokens: nextTokens,
       updatedAt: now,
     }
@@ -314,19 +316,26 @@ export class ProjectWorkspaceStore {
       throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
     }
     const currentTokens = this.readTokensFromDisk(meta.rootPath, meta.activeSkillSlug, meta.tokens)
+    const now = new Date().toISOString()
+
+    // When inheritTokens is true, carry forward .fly-ui/tokens.json and clear pending reset.
+    // When inheritTokens is false, keep existing .fly-ui/tokens.json & Artboards untouched
+    // and mark pendingTokenReset so the NEXT Design Brief applies the new skill's default tokens.
     const nextTokens = inheritTokens
       ? mergeProjectTokens(currentTokens, { sourceSkillSlug: skillSlug }, skillSlug)
-      : mergeProjectTokens(DEFAULT_PROJECT_TOKENS, { sourceSkillSlug: skillSlug }, skillSlug)
+      : currentTokens
 
-    const now = new Date().toISOString()
     const updated: ProjectMeta = {
       ...meta,
       activeSkillSlug: skillSlug,
+      pendingTokenReset: !inheritTokens,
       tokens: nextTokens,
       updatedAt: now,
     }
 
-    this.writeTokensJson(meta.rootPath, nextTokens)
+    if (inheritTokens) {
+      this.writeTokensJson(meta.rootPath, nextTokens)
+    }
     this.writeProjectJson(updated)
 
     const session = this.getSession(projectId)
@@ -581,6 +590,7 @@ export class ProjectWorkspaceStore {
       name: meta.name,
       mode: meta.mode,
       activeSkillSlug: meta.activeSkillSlug,
+      pendingTokenReset: Boolean(meta.pendingTokenReset),
       createdAt: meta.createdAt,
       updatedAt: meta.updatedAt,
     }
@@ -666,6 +676,7 @@ export class ProjectWorkspaceStore {
       mode: diskProj.mode,
       rootPath: projectRoot,
       activeSkillSlug: diskProj.activeSkillSlug,
+      pendingTokenReset: Boolean(diskProj.pendingTokenReset),
       tokens,
       createdAt: diskProj.createdAt,
       updatedAt: diskProj.updatedAt,

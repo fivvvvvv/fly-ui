@@ -11,11 +11,13 @@ import type {
   ForkVariantInputSchema,
   HasSecretInputSchema,
   ImportLocalSkillInputSchema,
+  InstallSkillInputSchema,
   ListArtboardsInputSchema,
   MountRepoInputSchema,
   OpenProjectInputSchema,
   PatchElementInputSchema,
   PickDirectoryInputSchema,
+  PickSkillImportSourceInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
   SearchSkillHubInputSchema,
@@ -44,6 +46,8 @@ import type {
   ModelConnectionTestResult,
   ModelRouteConfig,
   ProjectMeta,
+  SkillHubSearchResult,
+  SkillOperationResult,
 } from '../types/domain'
 
 export interface SecretStatusResult {
@@ -76,10 +80,14 @@ export interface FlyApi {
   skill: {
     listInstalled(): Promise<DesignSkillSummary[]>
     switchActive(input: z.infer<typeof SwitchSkillInputSchema>): Promise<ProjectMeta>
-    searchHub(input: z.infer<typeof SearchSkillHubInputSchema>): Promise<DesignSkillSummary[]>
-    install(input: z.infer<typeof SkillSlugInputSchema>): Promise<PhasePlaceholderResult>
-    importLocal(input: z.infer<typeof ImportLocalSkillInputSchema>): Promise<PhasePlaceholderResult>
-    update(input: z.infer<typeof SkillSlugInputSchema>): Promise<PhasePlaceholderResult>
+    searchHub(input: z.infer<typeof SearchSkillHubInputSchema>): Promise<SkillHubSearchResult>
+    install(input: z.infer<typeof InstallSkillInputSchema>): Promise<SkillOperationResult>
+    importLocal(input: z.infer<typeof ImportLocalSkillInputSchema>): Promise<SkillOperationResult>
+    update(input: z.infer<typeof SkillSlugInputSchema>): Promise<SkillOperationResult>
+    uninstall(input: z.infer<typeof SkillSlugInputSchema>): Promise<SkillOperationResult>
+    pickImportSource(
+      input?: z.infer<typeof PickSkillImportSourceInputSchema>,
+    ): Promise<{ canceled: boolean; path: string | null }>
   }
   agent: {
     startBrief(input: z.infer<typeof StartBriefInputSchema>): Promise<DesignBriefDraft>

@@ -182,7 +182,22 @@ export const ERROR_CODES = {
   SECRET_REQUIRED: 'FLY_SECRET_REQUIRED',
   NOT_FOUND: 'FLY_NOT_FOUND',
   PHASE_NOT_IMPLEMENTED: 'FLY_PHASE_NOT_IMPLEMENTED',
+  PROTECTED_SKILL: 'FLY_PROTECTED_SKILL',
+  SECURITY_VIOLATION: 'FLY_SECURITY_VIOLATION',
+  INVALID_SKILL: 'FLY_INVALID_SKILL',
+  REGISTRY_ERROR: 'FLY_REGISTRY_ERROR',
 } as const
+
+export const BUNDLED_SKILL_SLUGS = ['superdesign', 'ui-ux-pro-max', 'frontend-design'] as const
+
+export const SKILL_REGISTRY_DEFAULTS = {
+  'skillhub.cn': 'https://api.skillhub.cn',
+  clawhub: 'https://clawhub.ai',
+  github: 'https://github.com',
+} as const
+
+export const SKILL_REGISTRIES = ['skillhub.cn', 'clawhub', 'github'] as const
+export type SkillRegistryId = (typeof SKILL_REGISTRIES)[number]
 
 export const DEFAULT_PROJECT_TOKENS = {
   schemaVersion: 1 as const,

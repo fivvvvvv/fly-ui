@@ -28,6 +28,7 @@ interface ProjectRow {
   mode: 'standalone' | 'repo'
   root_path: string
   active_skill_slug: string
+  pending_token_reset?: number
   tokens_json: string
   created_at: string
   updated_at: string
@@ -108,6 +109,7 @@ export class AppDatabase {
         mode TEXT NOT NULL CHECK(mode IN ('standalone', 'repo')),
         root_path TEXT NOT NULL,
         active_skill_slug TEXT NOT NULL,
+        pending_token_reset INTEGER NOT NULL DEFAULT 0,
         tokens_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -192,6 +194,11 @@ export class AppDatabase {
         created_at TEXT NOT NULL
       );
     `)
+
+    const projCols = this.db.prepare("PRAGMA table_info('projects')").all() as Array<{ name: string }>
+    if (!projCols.some((c) => c.name === 'pending_token_reset')) {
+      this.db.exec('ALTER TABLE projects ADD COLUMN pending_token_reset INTEGER NOT NULL DEFAULT 0')
+    }
   }
 
   private seedDefaults(): void {
@@ -294,13 +301,14 @@ export class AppDatabase {
   upsertProjectIndex(meta: ProjectMeta): ProjectMeta {
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, tokens_json, created_at, updated_at)
-         VALUES (@id, @name, @mode, @rootPath, @activeSkillSlug, @tokensJson, @createdAt, @updatedAt)
+        `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, pending_token_reset, tokens_json, created_at, updated_at)
+         VALUES (@id, @name, @mode, @rootPath, @activeSkillSlug, @pendingTokenReset, @tokensJson, @createdAt, @updatedAt)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            mode = excluded.mode,
            root_path = excluded.root_path,
            active_skill_slug = excluded.active_skill_slug,
+           pending_token_reset = excluded.pending_token_reset,
            tokens_json = excluded.tokens_json,
            updated_at = excluded.updated_at`,
       )
@@ -310,6 +318,7 @@ export class AppDatabase {
         mode: meta.mode,
         rootPath: meta.rootPath,
         activeSkillSlug: meta.activeSkillSlug,
+        pendingTokenReset: meta.pendingTokenReset ? 1 : 0,
         tokensJson: JSON.stringify(meta.tokens),
         createdAt: meta.createdAt,
         updatedAt: meta.updatedAt,
@@ -615,6 +624,7 @@ export class AppDatabase {
       mode: row.mode,
       rootPath: row.root_path,
       activeSkillSlug: row.active_skill_slug,
+      pendingTokenReset: Boolean(row.pending_token_reset),
       tokens: mergeProjectTokens(parsedTokens, undefined, row.active_skill_slug),
       createdAt: row.created_at,
       updatedAt: row.updated_at,

@@ -20,6 +20,8 @@ const flyApi: FlyApi = {
     install: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_INSTALL, input),
     importLocal: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_IMPORT_LOCAL, input),
     update: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_UPDATE, input),
+    uninstall: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_UNINSTALL, input),
+    pickImportSource: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_PICK_IMPORT_SOURCE, input),
   },
   agent: {
     startBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_START_BRIEF, input),

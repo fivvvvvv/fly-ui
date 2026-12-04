@@ -33,8 +33,13 @@ export interface MainIpcDependencies {
   platform: string
   userDataPath: string
   documentsPath?: string
+  bundledSkillsDir?: string
   env?: NodeJS.ProcessEnv
   pickDirectory?: (opts?: { defaultPath?: string; title?: string }) => Promise<DirectoryPickerResult>
+  pickSkillImportSource?: (opts?: {
+    mode?: 'auto' | 'file' | 'directory'
+    title?: string
+  }) => Promise<DirectoryPickerResult>
   encryptionAvailable: boolean
   systemDefaultTheme?: AppTheme
   emitAgentEvent?: (event: AgentStreamEvent) => void
