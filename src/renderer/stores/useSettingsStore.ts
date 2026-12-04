@@ -38,6 +38,7 @@ interface SettingsState {
   cycleCompanionSpecies: () => Promise<CompanionSpecies>
   setCompanionSpecies: (species: CompanionSpecies) => Promise<void>
   toggleCdpAudit: () => Promise<void>
+  setTrustMode: (enabled: boolean) => Promise<void>
   saveModelConnection: (input: SaveModelConnectionInput) => Promise<ModelRouteConfig>
   toggleModelRouteEnabled: (routeId: string) => Promise<void>
   moveModelRoutePriority: (routeId: string, direction: 'up' | 'down') => Promise<void>
@@ -147,6 +148,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const next = !get().preferences.cdpAuditEnabled
     set((s) => ({ preferences: { ...s.preferences, cdpAuditEnabled: next } }))
     const updated = await window.flyApi.settings.setPreferences({ cdpAuditEnabled: next })
+    set({ preferences: updated })
+  },
+
+  setTrustMode: async (enabled) => {
+    set((s) => ({ preferences: { ...s.preferences, trustMode: enabled } }))
+    const updated = await window.flyApi.settings.setPreferences({ trustMode: enabled })
     set({ preferences: updated })
   },
 

@@ -243,14 +243,57 @@ export interface AgentStreamFailoverMeta {
   cooldownMs: number
 }
 
+export type SandboxTier = 'L0' | 'L1' | 'L2'
+
+export type PermissionDecision = 'allow-once' | 'allow-session' | 'deny'
+
+export type PermissionOperationKind =
+  | 'path_access'
+  | 'shell_command'
+  | 'package_install'
+  | 'network_request'
+  | 'script_exec'
+
+export interface PermissionPromptRequest {
+  requestId: string
+  runId: string
+  tier: 'L2'
+  operationKind: PermissionOperationKind
+  target: string
+  command?: string
+  reason: string
+  reasonEn: string
+  sessionScopeKey: string
+  createdAt: string
+}
+
+export interface PythonRuntimeProgress {
+  stage: 'checking' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'fallback' | 'error'
+  percent: number
+  downloadedBytes?: number
+  totalBytes?: number
+  message: string
+  messageEn: string
+}
+
 export interface AgentStreamEvent {
   runId: string
-  type: 'phase' | 'brief' | 'complete' | 'error' | 'cancelled' | 'failover'
+  type:
+    | 'phase'
+    | 'brief'
+    | 'complete'
+    | 'error'
+    | 'cancelled'
+    | 'failover'
+    | 'permission_request'
+    | 'runtime_progress'
   message: string
   messageEn?: string
   steps?: AgentPhaseStep[]
   brief?: DesignBriefDraft
   failover?: AgentStreamFailoverMeta
+  permissionRequest?: PermissionPromptRequest
+  runtimeProgress?: PythonRuntimeProgress
 }
 
 export interface ModelRouteConfig {

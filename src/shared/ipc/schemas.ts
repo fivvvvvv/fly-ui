@@ -161,6 +161,12 @@ export const CancelRunInputSchema = z.object({
   runId: z.string().trim().min(1),
 })
 
+export const ResolvePermissionInputSchema = z.object({
+  runId: z.string().trim().min(1),
+  requestId: z.string().trim().min(1),
+  decision: z.enum(['allow-once', 'allow-session', 'deny']),
+})
+
 export const ListArtboardsInputSchema = z.object({
   projectId: z.string().trim().min(1),
 })

@@ -8,6 +8,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   X,
@@ -43,6 +44,7 @@ export const SettingsSetupModal: React.FC = () => {
   const setLocale = useSettingsStore((s) => s.setLocale)
   const toggleCompanionVisible = useSettingsStore((s) => s.toggleCompanionVisible)
   const setCompanionSpecies = useSettingsStore((s) => s.setCompanionSpecies)
+  const setTrustMode = useSettingsStore((s) => s.setTrustMode)
   const saveModelConnection = useSettingsStore((s) => s.saveModelConnection)
   const toggleModelRouteEnabled = useSettingsStore((s) => s.toggleModelRouteEnabled)
   const moveModelRoutePriority = useSettingsStore((s) => s.moveModelRoutePriority)
@@ -583,6 +585,41 @@ export const SettingsSetupModal: React.FC = () => {
                 { value: 'cat', label: t('species_cat') },
               ]}
             />
+          </div>
+        </div>
+
+        <div className="opt-divider" />
+
+        {/* Sandbox Tier & Trust Mode */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="opt-section-label">{t('settings_sandbox_title')}</div>
+          <div className="opt-row">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 12 }}>
+              <span style={{ fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <ShieldAlert
+                  size={13}
+                  style={{
+                    color: preferences.trustMode ? 'var(--status-warn)' : 'var(--text-secondary)',
+                  }}
+                />
+                <span>{t('settings_trust_mode')}</span>
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                {t('settings_trust_mode_desc')}
+              </span>
+            </div>
+            <div data-testid="trust-mode-switch">
+              <StudioSwitch
+                checked={preferences.trustMode}
+                onCheckedChange={(checked) => {
+                  setTrustMode(checked).catch(() => {})
+                }}
+                ariaLabel={t('settings_trust_mode')}
+              />
+            </div>
+          </div>
+          <div className="trust-warn-box" data-testid="trust-mode-warning">
+            {t('settings_trust_mode_warn')}
           </div>
         </div>
       </div>

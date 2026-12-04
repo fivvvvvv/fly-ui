@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,6 +20,8 @@ import type {
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
+import { SandboxApprovalManager } from '@main/sandbox/sandboxApprovalManager'
+import { SandboxExecutor } from '@main/sandbox/sandboxExecutor'
 import { AppDatabase } from '@main/storage/database'
 import { SafeStorageSecretStore, type SecretCipher } from '@main/storage/secretStore'
 
@@ -854,5 +856,153 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     })
     expect(switchedInherit.pendingTokenReset).toBe(false)
     expect(switchedInherit.tokens.accent).toBe('#0D9488')
+  })
+
+  it('suspends L2 operations for Permission Prompt, resolves via agent:resolvePermission (allow-once/allow-session/deny), and resolves deny on agent:cancelRun', async () => {
+    const localIpc = new MockIpcRegistrar()
+    const localEvents: AgentStreamEvent[] = []
+    const approvalManager = new SandboxApprovalManager({
+      emitEvent: (ev) => localEvents.push(ev),
+    })
+
+    registerIpcHandlers({
+      ipcMain: localIpc,
+      database: db,
+      secretStore: new SafeStorageSecretStore(db.db, mockAsyncCipher),
+      previewServer: server,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+      approvalManager,
+      emitAgentEvent: (ev) => localEvents.push(ev),
+    })
+
+    // Zod validation rejects invalid decision
+    await expect(
+      localIpc.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, {
+        runId: 'run-1',
+        requestId: 'perm-1',
+        decision: 'always-god-mode',
+      }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    const projDir = join(tempDir, 'sbx-proj')
+    const skillDir = join(tempDir, 'sbx-skill')
+    mkdirSync(projDir, { recursive: true })
+    mkdirSync(skillDir, { recursive: true })
+    const executor = new SandboxExecutor({
+      projectDir: projDir,
+      skillDir,
+      userDataPath: tempDir,
+      trustMode: false,
+      requestPermission: (req, signal) => approvalManager.requestPermission(req, signal),
+    })
+
+    // 1) L2 command suspends and emits permission_request; allow-once resolves only that call
+    const run1 = 'run-l2-once'
+    const exec1Promise = executor.executeCommand({
+      command: process.execPath,
+      args: ['-e', 'console.log("ONCE_OK")'],
+      runId: run1,
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    const req1Event = localEvents.find(
+      (e) => e.runId === run1 && e.type === 'permission_request',
+    )
+    expect(req1Event?.permissionRequest).toBeDefined()
+    expect(req1Event?.permissionRequest?.tier).toBe('L2')
+
+    const res1Ack = await localIpc.invoke<{ resolved: boolean; decision: string }>(
+      IPC_CHANNELS.AGENT_RESOLVE_PERMISSION,
+      {
+        runId: run1,
+        requestId: req1Event!.permissionRequest!.requestId,
+        decision: 'allow-once',
+      },
+    )
+    expect(res1Ack).toEqual({ resolved: true, decision: 'allow-once' })
+    const exec1 = await exec1Promise
+    expect(exec1.ok).toBe(true)
+    expect(exec1.stdout.trim()).toBe('ONCE_OK')
+
+    // 2) Second matching L2 command still prompts after allow-once; allow-session caches scope
+    const run2 = 'run-l2-session'
+    const exec2Promise = executor.executeCommand({
+      command: process.execPath,
+      args: ['-e', 'console.log("SESSION_OK_1")'],
+      runId: run2,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const req2Event = localEvents.find(
+      (e) => e.runId === run2 && e.type === 'permission_request',
+    )
+    expect(req2Event?.permissionRequest).toBeDefined()
+
+    await localIpc.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, {
+      runId: run2,
+      requestId: req2Event!.permissionRequest!.requestId,
+      decision: 'allow-session',
+    })
+    const exec2 = await exec2Promise
+    expect(exec2.ok).toBe(true)
+    expect(exec2.stdout.trim()).toBe('SESSION_OK_1')
+
+    // Third matching command in same session auto-approves without emitting permission_request
+    const eventsBefore = localEvents.length
+    const exec3 = await executor.executeCommand({
+      command: process.execPath,
+      args: ['-e', 'console.log("SESSION_OK_2")'],
+      runId: 'run-l2-session-2',
+    })
+    expect(exec3.ok).toBe(true)
+    expect(exec3.stdout.trim()).toBe('SESSION_OK_2')
+    expect(localEvents.slice(eventsBefore).some((e) => e.type === 'permission_request')).toBe(false)
+
+    // 3) deny decision blocks execution cleanly
+    const run4 = 'run-l2-deny'
+    const exec4Promise = executor.executeCommand({
+      command: 'npm',
+      args: ['install', 'evil-pkg'],
+      runId: run4,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const req4Event = localEvents.find(
+      (e) => e.runId === run4 && e.type === 'permission_request',
+    )
+    expect(req4Event?.permissionRequest?.operationKind).toBe('package_install')
+    await localIpc.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, {
+      runId: run4,
+      requestId: req4Event!.permissionRequest!.requestId,
+      decision: 'deny',
+    })
+    const exec4 = await exec4Promise
+    expect(exec4.ok).toBe(false)
+    expect(exec4.denied).toBe(true)
+
+    // 4) Cancelling a run while a Permission Prompt is pending resolves it as deny immediately
+    const run5 = 'run-l2-cancel'
+    const exec5Promise = executor.executeCommand({
+      command: 'bash',
+      args: ['-c', 'echo should-not-run'],
+      runId: run5,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const req5Event = localEvents.find(
+      (e) => e.runId === run5 && e.type === 'permission_request',
+    )
+    expect(req5Event?.permissionRequest).toBeDefined()
+
+    const cancelRes = await localIpc.invoke<{ cancelled: boolean }>(
+      IPC_CHANNELS.AGENT_CANCEL_RUN,
+      { runId: run5 },
+    )
+    expect(cancelRes.cancelled).toBe(true)
+    const exec5 = await exec5Promise
+    expect(exec5.ok).toBe(false)
+    expect(exec5.denied).toBe(true)
+    expect(localEvents.some((e) => e.runId === run5 && e.type === 'cancelled')).toBe(true)
   })
 })
