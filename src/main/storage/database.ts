@@ -498,7 +498,7 @@ export class AppDatabase {
         `SELECT mr.*, s.masked_hint
          FROM model_routes mr
          LEFT JOIN secrets s ON mr.secret_ref = s.key_id
-         ORDER BY mr.role_slot ASC, mr.priority ASC`,
+         ORDER BY mr.role_slot ASC, mr.priority ASC, mr.updated_at ASC, mr.id ASC`,
       )
       .all() as ModelRouteRow[]
 

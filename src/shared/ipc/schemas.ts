@@ -221,7 +221,7 @@ export const SaveModelRouteInputSchema = z.object({
   modelName: z.string().trim().min(1).max(120),
   priority: z.number().int().min(1).max(20).default(1),
   enabled: z.boolean().default(true),
-  secretRef: z.string().trim().min(1),
+  secretRef: z.string().trim().min(1).optional(),
 })
 
 export const DeleteModelRouteInputSchema = z.object({

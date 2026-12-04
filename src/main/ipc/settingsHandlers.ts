@@ -1,4 +1,5 @@
-import { ERROR_CODES, isHttpOrHttpsUrl, PROVIDER_PRESETS } from '@shared/constants/workbench'
+import { randomUUID } from 'node:crypto'
+import { ERROR_CODES, PROVIDER_PRESETS } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   DeleteModelRouteInputSchema,
@@ -11,6 +12,7 @@ import {
   TestConnectionInputSchema,
 } from '@shared/ipc/schemas'
 import type { AppSettingsSnapshot, ModelConnectionTestResult } from '@shared/types/domain'
+import { probeModelConnection } from '../model/connectionProbe'
 import { type MainIpcDependencies, parseOrThrow } from './shared'
 
 export function registerSettingsHandlers(deps: MainIpcDependencies): void {
@@ -34,9 +36,11 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, async (_e, raw) => {
     const input = parseOrThrow(SaveModelRouteInputSchema, raw)
+    const id = input.id ?? `route-${randomUUID()}`
+    const secretRef = input.secretRef ?? `route:${id}`
     const preset = PROVIDER_PRESETS.find((p) => p.id === input.provider)
     if (preset?.requiresKey) {
-      const secretStatus = await secretStore.hasSecret(input.secretRef)
+      const secretStatus = await secretStore.hasSecret(secretRef)
       if (!secretStatus.exists) {
         throw new Error(
           `${ERROR_CODES.SECRET_REQUIRED}: API Key is required before saving route for ${preset.name}`,
@@ -44,7 +48,6 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
       }
     }
 
-    const id = input.id ?? `route-${input.roleSlot}-${input.provider}`
     const route = database.saveModelRoute({
       id,
       roleSlot: input.roleSlot,
@@ -54,7 +57,7 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
       modelName: input.modelName,
       priority: input.priority,
       enabled: input.enabled,
-      secretRef: input.secretRef,
+      secretRef,
     })
     database.logAudit('settings', `Saved model route ${route.id} (${route.provider})`)
     return route
@@ -86,18 +89,20 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
       const input = parseOrThrow(TestConnectionInputSchema, raw)
       const preset = PROVIDER_PRESETS.find((p) => p.id === input.provider)
       const candidate = input.candidateApiKey?.trim()
-      const hasStored = input.secretRef
-        ? (await secretStore.hasSecret(input.secretRef)).exists
-        : false
+      const storedKey =
+        !candidate && input.secretRef
+          ? await secretStore.getSecretPlaintext(input.secretRef)
+          : null
+      const resolvedKey = candidate || storedKey || null
 
-      if (preset?.requiresKey && !candidate && !hasStored) {
+      if (preset?.requiresKey && !resolvedKey) {
         return {
           ok: false,
           provider: input.provider,
           latencyMs: 0,
           message: '请先输入 API Key 后再测试连通性',
           messageEn: 'Enter an API Key before testing connection',
-          mode: 'phase1-contract',
+          mode: 'live',
         }
       }
 
@@ -108,31 +113,21 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
           latencyMs: 0,
           message: 'API Key 长度过短，请检查格式',
           messageEn: 'API Key looks too short; please verify format',
-          mode: 'phase1-contract',
+          mode: 'live',
         }
       }
 
-      if (!isHttpOrHttpsUrl(input.baseUrl)) {
-        return {
-          ok: false,
-          provider: input.provider,
-          latencyMs: 0,
-          message: 'Base URL 必须使用 http:// 或 https:// 协议',
-          messageEn: 'Base URL must use http:// or https:// protocol',
-          mode: 'phase1-contract',
-        }
-      }
-
-      const nameZh = preset?.displayName.zh ?? input.provider
-      const nameEn = preset?.displayName.en ?? input.provider
-      return {
-        ok: true,
+      const result = await probeModelConnection({
         provider: input.provider,
-        latencyMs: 18,
-        message: `${nameZh} 配置校验通过 · safeStorage 加密通道就绪（Phase 1 契约模拟）`,
-        messageEn: `${nameEn} configuration verified · safeStorage encryption ready (Phase 1 contract)`,
-        mode: 'phase1-contract',
-      }
+        baseUrl: input.baseUrl,
+        modelName: input.modelName,
+        apiKey: resolvedKey,
+      })
+      database.logAudit(
+        'settings',
+        `Live probe ${input.provider}/${input.modelName}: ok=${result.ok} (${result.latencyMs}ms)`,
+      )
+      return result
     },
   )
 

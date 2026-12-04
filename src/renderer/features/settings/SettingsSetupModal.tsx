@@ -1,12 +1,26 @@
 import React, { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronDown, Lock, ShieldCheck, X, Zap } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Lock,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react'
 import {
   APP_THEME_METADATA,
   APP_THEMES,
   PROVIDER_PRESETS,
   type ModelProviderId,
+  type ModelRoleSlot,
 } from '@shared/constants/workbench'
+import type { ModelRouteConfig } from '@shared/types/domain'
 import { SegmentedControl, StudioDialog, StudioSwitch } from '../../components/ui/StudioPrimitives'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -16,6 +30,7 @@ export const SettingsSetupModal: React.FC = () => {
   const keyInputId = useId()
   const baseUrlId = useId()
   const modelIdInputId = useId()
+  const routeLabelInputId = useId()
 
   const open = useWorkbenchStore((s) => s.setupModalOpen)
   const setOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
@@ -29,48 +44,114 @@ export const SettingsSetupModal: React.FC = () => {
   const toggleCompanionVisible = useSettingsStore((s) => s.toggleCompanionVisible)
   const setCompanionSpecies = useSettingsStore((s) => s.setCompanionSpecies)
   const saveModelConnection = useSettingsStore((s) => s.saveModelConnection)
+  const toggleModelRouteEnabled = useSettingsStore((s) => s.toggleModelRouteEnabled)
+  const moveModelRoutePriority = useSettingsStore((s) => s.moveModelRoutePriority)
+  const deleteModelRoute = useSettingsStore((s) => s.deleteModelRoute)
   const testModelConnection = useSettingsStore((s) => s.testModelConnection)
 
+  const [activeSlot, setActiveSlot] = useState<ModelRoleSlot>('architect')
   const [selectedProvider, setSelectedProvider] = useState<ModelProviderId>('anthropic')
+  const [editingRouteId, setEditingRouteId] = useState<string | 'new' | null>(null)
+  const [routeLabel, setRouteLabel] = useState('')
   const [baseUrl, setBaseUrl] = useState('https://api.anthropic.com')
   const [modelName, setModelName] = useState('claude-sonnet-4-5')
   const [apiKey, setApiKey] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [testStatus, setTestStatus] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  const currentRoute = modelRoutes.find(
-    (r) => r.roleSlot === 'architect' && r.provider === selectedProvider,
-  )
+  const slotRoutes = modelRoutes
+    .filter((r) => r.roleSlot === activeSlot)
+    .sort((a, b) => a.priority - b.priority)
+
+  const activeEditingRoute: ModelRouteConfig | undefined =
+    editingRouteId === 'new'
+      ? undefined
+      : editingRouteId
+        ? modelRoutes.find((r) => r.id === editingRouteId)
+        : slotRoutes.find((r) => r.provider === selectedProvider)
+
+  const activeEditingLabel = activeEditingRoute?.label
+  const activeEditingBaseUrl = activeEditingRoute?.baseUrl
+  const activeEditingModelName = activeEditingRoute?.modelName
+  const slotRouteCount = slotRoutes.length
 
   useEffect(() => {
+    if (!open) return
     const preset = PROVIDER_PRESETS.find((p) => p.id === selectedProvider)!
-    setBaseUrl(currentRoute?.baseUrl ?? preset.defaultBaseUrl)
-    setModelName(currentRoute?.modelName ?? preset.defaultModel)
+    if (editingRouteId === 'new') {
+      setRouteLabel(`${preset.name} #${slotRouteCount + 1}`)
+      setBaseUrl(preset.defaultBaseUrl)
+      setModelName(preset.defaultModel)
+      setApiKey('')
+      setTestStatus(null)
+      return
+    }
+    setRouteLabel(activeEditingLabel ?? preset.name)
+    setBaseUrl(activeEditingBaseUrl ?? preset.defaultBaseUrl)
+    setModelName(activeEditingModelName ?? preset.defaultModel)
     setApiKey('')
     setTestStatus(null)
-  }, [selectedProvider, currentRoute?.baseUrl, currentRoute?.modelName, open])
+  }, [
+    open,
+    selectedProvider,
+    editingRouteId,
+    activeEditingLabel,
+    activeEditingBaseUrl,
+    activeEditingModelName,
+    slotRouteCount,
+  ])
 
   const lang = i18n.language === 'en' ? 'en' : 'zh'
   const selectedPreset = PROVIDER_PRESETS.find((p) => p.id === selectedProvider)!
+  const hasEnabledInSlot = slotRoutes.some((r) => r.enabled)
 
-  const handleTest = async () => {
-    const res = await testModelConnection({
-      provider: selectedProvider,
-      baseUrl,
-      modelName,
-      secretRef: currentRoute?.secretRef,
-      candidateApiKey: apiKey || undefined,
-    })
-    setTestStatus({
-      ok: res.ok,
-      msg: lang === 'en' ? (res.messageEn ?? res.message) : res.message,
-    })
+  const handleSelectProvider = (provider: ModelProviderId) => {
+    if (editingRouteId && editingRouteId !== 'new') {
+      setEditingRouteId(null)
+    }
+    setSelectedProvider(provider)
   }
 
-  const handleSave = async () => {
+  const handleStartAddBackup = () => {
+    setEditingRouteId('new')
+    setShowAdvanced(true)
+    setApiKey('')
+    setTestStatus(null)
+  }
+
+  const handleEditRoute = (route: ModelRouteConfig) => {
+    setActiveSlot(route.roleSlot)
+    setSelectedProvider(route.provider)
+    setEditingRouteId(route.id)
+    setShowAdvanced(true)
+    setApiKey('')
+    setTestStatus(null)
+  }
+
+  const handleTest = async () => {
+    setTesting(true)
+    try {
+      const res = await testModelConnection({
+        provider: selectedProvider,
+        baseUrl,
+        modelName,
+        secretRef: activeEditingRoute?.secretRef,
+        candidateApiKey: apiKey || undefined,
+      })
+      setTestStatus({
+        ok: res.ok,
+        msg: lang === 'en' ? (res.messageEn ?? res.message) : res.message,
+      })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const persistRoute = async (closeAfterSave: boolean) => {
     const trimmedKey = apiKey.trim()
-    const hasExistingSecret = Boolean(currentRoute?.hasSecret)
+    const hasExistingSecret = Boolean(activeEditingRoute?.hasSecret)
     if (selectedPreset.requiresKey && !trimmedKey && !hasExistingSecret) {
       setTestStatus({
         ok: false,
@@ -82,15 +163,25 @@ export const SettingsSetupModal: React.FC = () => {
     setSaving(true)
     try {
       await saveModelConnection({
+        id: activeEditingRoute?.id,
+        secretRef: activeEditingRoute?.secretRef,
         provider: selectedProvider,
-        roleSlot: 'architect',
-        label: selectedPreset.name,
+        roleSlot: activeSlot,
+        label: routeLabel.trim() || selectedPreset.name,
         baseUrl,
         modelName,
+        priority: activeEditingRoute?.priority,
+        enabled: activeEditingRoute?.enabled ?? true,
         apiKey: trimmedKey || undefined,
       })
-      showToast(t('toast_saved_encrypted'))
-      setOpen(false)
+      setApiKey('')
+      setEditingRouteId(null)
+      if (closeAfterSave) {
+        showToast(t('toast_saved_encrypted'))
+        setOpen(false)
+      } else {
+        showToast(t('toast_route_saved_slot'))
+      }
     } catch (err) {
       setTestStatus({
         ok: false,
@@ -124,6 +215,50 @@ export const SettingsSetupModal: React.FC = () => {
       </div>
 
       <div className="modal-body">
+        {/* Model Slot Switcher */}
+        <div className="opt-row">
+          <span className="brief-label">{t('setup_slot_label')}</span>
+          <div data-testid="model-slot-control">
+            <SegmentedControl
+              value={activeSlot}
+              onChange={(slot) => {
+                setActiveSlot(slot)
+                setEditingRouteId(null)
+              }}
+              options={[
+                { value: 'architect', label: t('setup_slot_architect') },
+                { value: 'vision', label: t('setup_slot_vision') },
+                { value: 'fast', label: t('setup_slot_fast') },
+              ]}
+            />
+          </div>
+        </div>
+
+        {activeSlot !== 'architect' && !hasEnabledInSlot && (
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+            {t('setup_slot_fallback_hint')}
+          </div>
+        )}
+
+        {/* Editing Banner when adding/editing a specific backup route */}
+        {editingRouteId && (
+          <div className="opt-row">
+            <span className="tag accent">
+              {editingRouteId === 'new'
+                ? t('setup_editing_new')
+                : t('setup_editing_route', { label: routeLabel || selectedPreset.name })}
+            </span>
+            <button
+              type="button"
+              className="ghost-btn"
+              style={{ height: 22, fontSize: 11 }}
+              onClick={() => setEditingRouteId(null)}
+            >
+              {t('setup_cancel_edit')}
+            </button>
+          </div>
+        )}
+
         {/* Step 1: Choose Provider */}
         <div>
           <div className="brief-label" style={{ marginBottom: 6 }}>
@@ -131,15 +266,13 @@ export const SettingsSetupModal: React.FC = () => {
           </div>
           <div className="card-grid-2">
             {PROVIDER_PRESETS.map((preset) => {
-              const saved = modelRoutes.find(
-                (r) => r.roleSlot === 'architect' && r.provider === preset.id,
-              )
+              const saved = slotRoutes.find((r) => r.provider === preset.id)
               return (
                 <button
                   key={preset.id}
                   type="button"
                   className={`select-tile ${selectedProvider === preset.id ? 'active' : ''}`}
-                  onClick={() => setSelectedProvider(preset.id)}
+                  onClick={() => handleSelectProvider(preset.id)}
                   data-testid={`provider-tile-${preset.id}`}
                 >
                   <div className="tile-head">
@@ -161,10 +294,10 @@ export const SettingsSetupModal: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <label htmlFor={keyInputId} className="brief-label">
             <span>{t('setup_step2')}</span>
-            {currentRoute?.hasSecret && (
+            {activeEditingRoute?.hasSecret && (
               <span className="tag live">
                 <ShieldCheck size={10} style={{ marginRight: 3 }} />
-                {currentRoute.maskedSecret}
+                {activeEditingRoute.maskedSecret}
               </span>
             )}
           </label>
@@ -176,14 +309,14 @@ export const SettingsSetupModal: React.FC = () => {
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder={
-              currentRoute?.hasSecret
-                ? t('setup_key_stored_ph', { masked: currentRoute.maskedSecret ?? '' })
+              activeEditingRoute?.hasSecret
+                ? t('setup_key_stored_ph', { masked: activeEditingRoute.maskedSecret ?? '' })
                 : selectedPreset.placeholderKey
             }
             data-testid="api-key-input"
           />
 
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <button
               type="button"
               className="ghost-btn"
@@ -200,8 +333,37 @@ export const SettingsSetupModal: React.FC = () => {
               <span>{t('setup_advanced')}</span>
             </button>
 
-            {showAdvanced && (
-              <div className="card-grid-2" style={{ marginTop: 6 }}>
+            {editingRouteId && (
+              <button
+                type="button"
+                className="outline-btn"
+                style={{ height: 24, fontSize: 11 }}
+                disabled={saving}
+                onClick={() => persistRoute(false).catch(() => {})}
+                data-testid="save-route-inline-btn"
+              >
+                {t('setup_route_save_inline')}
+              </button>
+            )}
+          </div>
+
+          {showAdvanced && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label
+                  htmlFor={routeLabelInputId}
+                  style={{ fontSize: 11, color: 'var(--text-secondary)' }}
+                >
+                  {t('setup_route_label')}
+                </label>
+                <input
+                  id={routeLabelInputId}
+                  className="prop-input"
+                  value={routeLabel}
+                  onChange={(e) => setRouteLabel(e.target.value)}
+                />
+              </div>
+              <div className="card-grid-2">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <label
                     htmlFor={baseUrlId}
@@ -231,8 +393,8 @@ export const SettingsSetupModal: React.FC = () => {
                   />
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {testStatus && (
             <div
@@ -248,6 +410,111 @@ export const SettingsSetupModal: React.FC = () => {
             >
               {testStatus.ok && <Check size={13} />}
               <span>{testStatus.msg}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Multi-Model Route Failover Chain Management */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="opt-row">
+            <span className="opt-section-label">{t('setup_routes_title')}</span>
+            <button
+              type="button"
+              className="outline-btn"
+              style={{ height: 24, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              onClick={handleStartAddBackup}
+              data-testid="add-backup-route-btn"
+            >
+              <Plus size={12} />
+              <span>{t('setup_add_backup')}</span>
+            </button>
+          </div>
+
+          {slotRoutes.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {t('setup_routes_empty')}
+            </div>
+          ) : (
+            <div className="route-chain-list">
+              {slotRoutes.map((route, idx) => (
+                <div
+                  key={route.id}
+                  data-testid={`route-row-${route.id}`}
+                  className={`route-chain-row ${editingRouteId === route.id ? 'active' : ''} ${
+                    !route.enabled ? 'disabled' : ''
+                  }`}
+                >
+                  <div className="route-chain-meta">
+                    <div className="route-chain-title">
+                      <span className="tag tabular">#{idx + 1}</span>
+                      <span>{route.label}</span>
+                      <span className={`tag ${route.hasSecret ? 'live' : ''}`}>
+                        {route.hasSecret ? route.maskedSecret : t('setup_route_no_key')}
+                      </span>
+                      {!route.enabled && <span className="tag warn">{t('setup_route_disabled')}</span>}
+                    </div>
+                    <div className="route-chain-sub mono">
+                      {route.provider} · {route.modelName} · {route.baseUrl}
+                    </div>
+                  </div>
+                  <div className="route-chain-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={idx === 0}
+                      aria-label={t('setup_route_move_up')}
+                      title={t('setup_route_move_up')}
+                      onClick={() => moveModelRoutePriority(route.id, 'up').catch(() => {})}
+                      data-testid={`route-up-${route.id}`}
+                    >
+                      <ArrowUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      disabled={idx === slotRoutes.length - 1}
+                      aria-label={t('setup_route_move_down')}
+                      title={t('setup_route_move_down')}
+                      onClick={() => moveModelRoutePriority(route.id, 'down').catch(() => {})}
+                      data-testid={`route-down-${route.id}`}
+                    >
+                      <ArrowDown size={12} />
+                    </button>
+                    <StudioSwitch
+                      checked={route.enabled}
+                      onCheckedChange={() => toggleModelRouteEnabled(route.id).catch(() => {})}
+                      ariaLabel={`${t('setup_route_toggle')} ${route.label}`}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={t('setup_route_edit')}
+                      title={t('setup_route_edit')}
+                      onClick={() => handleEditRoute(route)}
+                      data-testid={`route-edit-${route.id}`}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={t('setup_route_delete')}
+                      title={t('setup_route_delete')}
+                      onClick={() => {
+                        deleteModelRoute(route.id)
+                          .then(() => {
+                            if (editingRouteId === route.id) setEditingRouteId(null)
+                            showToast(t('toast_route_deleted'))
+                          })
+                          .catch(() => {})
+                      }}
+                      data-testid={`route-delete-${route.id}`}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -338,14 +605,20 @@ export const SettingsSetupModal: React.FC = () => {
           })}
         </span>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="outline-btn" onClick={() => handleTest().catch(() => {})}>
+          <button
+            type="button"
+            className="outline-btn"
+            disabled={testing}
+            onClick={() => handleTest().catch(() => {})}
+            data-testid="test-connection-btn"
+          >
             {t('btn_test')}
           </button>
           <button
             type="button"
             className="primary-btn"
             disabled={saving}
-            onClick={() => handleSave().catch(() => {})}
+            onClick={() => persistRoute(true).catch(() => {})}
             data-testid="save-model-btn"
           >
             {t('btn_start_design')}
