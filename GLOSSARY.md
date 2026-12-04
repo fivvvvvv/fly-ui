@@ -1,0 +1,81 @@
+# Fly-UI
+
+Fly-UI 是一个将 AI 设计技能封装为“零指令、可切换基底、所见即所得”体验的本地桌面可视化设计工作台。
+
+## Language
+
+### 工作台与画布
+
+**Workbench Chrome**:
+Fly-UI 桌面应用自身的界面外壳，包含顶栏、侧栏、属性检查器、弹窗与设置界面，不包含用户正在创作的设计作品内容。
+_Avoid_: 软件界面, 框架, 外壳, 导航栏
+
+**Canvas Stage**:
+工作台中央可无限平移与缩放的创作空间，用于承载并排对比的多个 **Artboard**。
+_Avoid_: 画布页面, 工作区, 舞台背景
+
+**Artboard**:
+位于 **Canvas Stage** 之上的单个独立设计画框，用于呈现与编辑用户的一份具体界面作品或分支方案。
+_Avoid_: 画布, 卡片, 窗口, 页面
+
+**Variant**:
+在 **Canvas Stage** 上与源 **Artboard** 并排存在、可独立继续演进的分支 **Artboard**，用于并行探索不同的视觉风格或布局方向。
+_Avoid_: 版本, 副本, 备选稿
+
+**Snapshot**:
+单个 **Artboard** 在编辑时间线上的不可变历史状态存档，用于随时回滚或派生出新的 **Variant**。
+_Avoid_: 历史版本, 备份, 变体
+
+**Design Mode**:
+**Canvas Stage** 的默认编辑态，滚轮与拖拽控制舞台导航，点击 **Artboard** 内元素用于高亮选中、属性微调或局部指派 AI，不触发页面自身的交互跳转。
+_Avoid_: 编辑模式, 选中模式
+
+**Interact Mode**:
+针对单个 **Artboard** 开启的真实预览态，解锁页面自身的点击、悬停、切换与滚动交互，退出后立即回到 **Design Mode**。
+_Avoid_: 预览模式, 运行模式
+
+### 布局模式与创作伴侣
+
+**Canvas Dock**:
+默认的工作台布局模式，由 **Canvas Stage** 占据全屏视野，底部悬浮宽幅 **Prismatic Composer**，历史对话与 **Design Brief** 按需滑出。
+_Avoid_: 沉浸模式, 底部栏模式
+
+**Studio Split**:
+可自由拖拽宽度的经典左中右分栏工作台布局，适合在长对话流、多个 **Artboard** 与属性微调之间同步对照。
+_Avoid_: 三栏模式, 分屏界面
+
+**Dialogue Focus**:
+面向长篇需求构思与 **Design Brief** 打磨的宽幅对话居中布局，以大视野写作和阅读为主、右侧辅以 **Artboard** 缩略预览。
+_Avoid_: 聊天模式, 写作模式
+
+**Prismatic Composer**:
+承载自然语言指令、长篇需求文档与参考图附件的三态弹性输入坞，支持自动增高、一键展开宽幅写作浮层及超长文本芯片化折叠。
+_Avoid_: 聊天框, 输入栏, Prompt 框
+
+**Studio Companion**:
+栖息于 **Prismatic Composer** 边缘的轻量像素伴侣，随输入、AI 生成与自检状态实时反馈且支持一键隐藏。
+_Avoid_: 桌宠, 挂件, 装饰动画
+
+### 主题与设计令牌
+
+**App Theme**:
+控制 **Workbench Chrome** 自身浅色、深色视觉外观的界面主题体系，独立于用户正在创作的任何设计作品。
+_Avoid_: 主题, 皮肤, Token
+
+**Project Tokens**:
+属于用户当前设计项目的业务视觉规范（如品牌配色、字体排印、圆角与间距体系），可在切换不同 **Design Skill** 时跨画板延续。
+_Avoid_: 主题, 样式表, App Theme
+
+### 设计技能与预设
+
+**Design Skill**:
+决定 AI 设计方法论、知识检索方式与产物形态的底层设计技能基底，可在项目创作过程中自由切换。
+_Avoid_: 插件, 模板, 提示词包
+
+**Skill Preset**:
+叠加在 **Design Skill** 之上的可视化编排层，将底层技能的复杂步骤与参数映射为面向普通用户的图形化交互控件。
+_Avoid_: 技能配置, 适配器, 主题包
+
+**Design Brief**:
+在 AI 正式生成 **Artboard** 前向用户呈现的结构化风格确认摘要，用于快速拍板或微调本轮创作的 **Project Tokens**、美学方向与 **Variant** 数量。
+_Avoid_: 需求单, 确认卡, 提示词草稿

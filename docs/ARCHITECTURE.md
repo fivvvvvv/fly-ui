@@ -1,0 +1,472 @@
+# Fly-UI 架构与产品设计文档（Architecture & Product Design）
+
+> **文档状态**：V1.0 定稿（需求与架构访谈共识版）  
+> **定位**：面向普通用户、设计师与开发者的 Local-first 桌面级 **Design Skill Studio**  
+> **目标平台**：macOS & Windows（Electron 跨平台桌面端）
+
+---
+
+## 1. 产品愿景与核心原则
+
+### 1.1 问题背景与核心价值
+当前社区涌现了大量高质量的 AI 设计 Skill（如 `ui-ux-pro-max`、`SuperDesign`、`Frontend Design` 等），它们以 `SKILL.md` + 知识库 + 脚本的形式沉淀了专业的设计系统方法论与防 AI-slop 约束。但普通用户直接使用存在三大门槛：
+1. **指令黑盒**：需要终端/IDE 环境，且不同 Skill 的触发词、中间文档（如 `MASTER.md`、`design-system.md`、`replica_html_template`）与步骤完全不同；
+2. **缺乏可视化闭环**：命令行看不到多版本设计稿对比，无法直接点选微调最后 10% 的文案/配色/间距细节；
+3. **交付链路割裂**：从 AI 生成的代码到高清设计图（PNG/SVG）、可编辑 Figma 图层以及干净可运行的代码工程之间缺乏一站式出口。
+
+**Fly-UI** 的核心定位不是再造一个重度矢量画图工具，而是打造一个 **把任意设计 Skill 自动/可视化编排成“零指令、可切换基底、所见即所得”设计流水线的本地桌面工作台**。
+
+### 1.2 四大核心架构原则
+1. **开箱即用（Zero-Setup Out of the Box）**：安装包预置主流设计流与高频前端预览底座，复用内置 Node.js 与按需静默托管的便携 Python，终端用户无需配置命令行、Node 或 Python 环境。
+2. **基底可切换（Skill-Agnostic & Switchable）**：不绑死单一 Skill 思路；通用支持标准 `SKILL.md` 与 `skillhub.cn` / `ClawHub` / `GitHub` 自由导入，通过统一项目元数据与 `tokens.json` 支持项目中途无缝切换设计流基底。
+3. **可配置与高可用（Configurable & High Availability）**：Local-first 本地数据主权；分层模型路由与多 Key 主备容灾；无感自动快照与变体 Fork 树；CDP 视觉自检自愈；防裂图资产管线；原生 MCP 宿主扩展能力。
+4. **源码单一事实来源（Code-as-Truth）**：画布渲染即真实产物代码；通过预览期零污染插桩与 AST 精准 Patch 实现可视化直改双向同步，导出工程零垃圾代码。
+
+### 1.3 版本边界（V1 vs V2）
+
+| 能力维度 | V1（MVP 完整闭环） | V2（进阶扩展） |
+| :--- | :--- | :--- |
+| **桌面壳与画布** | Electron + 隔离 `iframe` 无限多画板画布 + 离屏 `WebContentsView` 直连 CDP 引擎；多端视口、变体 Fork、历史快照回滚 | 类 `ego lite` 的独立“参考网页协作浏览器 Space”（保留登录态逛参考站、一键采集视觉风格与截图） |
+| **Skill 生态** | 通用 `SKILL.md` 加载器；开箱预置 `ui-ux-pro-max` / `Frontend Design` / `SuperDesign` 及可视化预设；`skillhub.cn`（默认）/ `ClawHub` / `GitHub` / 本地导入 | 团队/社区自定义可视化预设（Preset Manifest）导入导出与一键分享 |
+| **AI 执行引擎** | 内置 BYOK Agent Runtime、分层模型路由与主备容灾、设计简报确认卡、可开关的 1 轮 CDP 视觉自检自愈 | 桥接本机外部 CLI Coding Agent（Claude Code / OpenClaw / Codex）作为可选执行后端 |
+| **预览与编辑** | 静态 HTML/Tailwind/SVG 毫秒直出；React/Vite 多文件工程内置秒开预览；新建导出 & 挂载本地代码仓双模式；高频属性 AST 双向直改 + 局部框选指派 AI | Vue / Svelte / Next.js 等更多框架专属深度模板与预览增强 |
+| **导出与 MCP** | CDP 多倍率 PNG / 离线 SVG / 干净代码工程；内置 MCP Client，开箱集成 Figma 官方远程 MCP（OAuth + Code-to-Canvas / Write-to-Canvas），支持挂载任意本地/自定义 MCP | 官方配套免限流本地 Figma Bridge 插件打包一键分发 |
+
+---
+
+## 2. 系统总体架构
+
+### 2.1 Electron 进程模型与模块全景
+
+```mermaid
+flowchart TB
+  subgraph Renderer["Renderer Process (React 19 + TS + Tailwind + Zustand)"]
+    Workbench["三栏工作台 UI & i18n / 双主题"]
+    CanvasUI["无限多画板画布 (CSS Transform + 视口控制)"]
+    IframePool["隔离预览 iframe 池 (带 DOM 点选与高亮层)"]
+    Inspector["属性检查器 / Design Tokens 面板 / 源码查看器"]
+    ChatFlow["零指令设计流面板 (简报确认卡 / 自检步骤折叠流)"]
+    SkillStoreUI["Skill 中心 & MCP / 模型配置中心"]
+  end
+
+  subgraph Preload["Preload Bridge (contextIsolation: true)"]
+    TypedIPC["强类型 IPC API (window.flyApi)"]
+  end
+
+  subgraph Main["Main Process (Node.js 内核调度层)"]
+    AgentRuntime["内置 Agent Runtime (ReAct 工具循环)"]
+    ModelRouter["分层模型路由器 & 主备熔断容灾"]
+    SkillEngine["Skill 注册表 / SKILL.md 解析 / Preset 编排器"]
+    SandboxExec["分级安全沙箱 & 便携运行时托管 (Node / 便携 Python / TS BM25 兜底)"]
+    PreviewMgr["分层预览服务管理器 (Static HTTP / esbuild-Vite Dev Server / 插桩插件)"]
+    AstSync["AST 源码双向同步引擎 (Code-Canvas Sync)"]
+    CDPEngine["离屏 WebContentsView + 原生直连 CDP 引擎 (截屏/诊断/自检)"]
+    MCPHost["MCP-Native 宿主 (Streamable HTTP + stdio + OAuth PKCE)"]
+    SnapshotStore["本地快照仓 (.fly-ui/ 内容寻址) & 资产本地化管线"]
+    SecurityStore["SQLite/JSON 配置 + safeStorage 系统级密钥库"]
+  end
+
+  subgraph External["外部生态与本机文件系统"]
+    LLM["LLM APIs (Anthropic / OpenAI / Gemini / 中转 / Ollama)"]
+    Registries["skillhub.cn / ClawHub / GitHub"]
+    FigmaMCP["Figma 官方远程 MCP / 本地桥接 MCP / 其他 MCP"]
+    WorkspaceFS["用户项目目录 / 挂载的本地代码仓库"]
+  end
+
+  Renderer <--> Preload
+  Preload <--> Main
+
+  IframePool -.->|"本地受控 HTTP (127.0.0.1)"| PreviewMgr
+  AgentRuntime --> ModelRouter --> LLM
+  AgentRuntime --> SkillEngine --> SandboxExec
+  AgentRuntime --> CDPEngine
+  AgentRuntime --> MCPHost --> FigmaMCP
+  SkillEngine <--> Registries
+  PreviewMgr <--> WorkspaceFS
+  AstSync <--> WorkspaceFS
+  SnapshotStore <--> WorkspaceFS
+```
+
+### 2.2 混合双引擎渲染架构（避开 Electron 原生视图层级坑）
+Electron 原生 `WebContentsView` 属于操作系统级原生视图，永远叠加在 HTML DOM 之上。若直接用多个 `WebContentsView` 渲染无限画布上的多张缩放画板，会导致缩放卡顿、浮层弹窗被遮挡、框选高亮错位。因此 Fly-UI 采用 **混合双引擎设计**：
+
+1. **交互画布引擎（Renderer 隔离 `iframe` 池）**：
+   - 无限画布负责平滑双指缩放/拖拽平移、变体树连线、多端视口框和顶部快捷工具栏；
+   - 每张画板通过本地受控 Preview Server（`http://127.0.0.1:<port>/artboard/<id>/`）加载在沙箱 `iframe` 中，并注入极轻量的 `fly-inspector-bridge.js`（仅用于悬停高亮、点击回传 `data-fly-loc` 坐标与样式快照，导出时绝不包含）；
+   - 优势：与主 UI 同属 Chromium 内核，支持 60fps CSS Transform 缩放、任意弹窗/右键菜单无穿模覆盖、多画板同屏实时对比。
+2. **主进程直连 CDP 观测与出图引擎（吸收 `ego lite` 理念）**：
+   - 在主进程维护一个可复用的 **离屏隔离 `WebContentsView` 池（独立 `Session Partition`）**，通过 Electron 原生 `webContents.debugger.attach('1.3')` 直接收发 **CDP（Chrome DevTools Protocol）** 指令，彻底抛弃笨重的 Playwright / Puppeteer；
+   - 职责包括：
+     - **像素级高清导出**：通过 `Emulation.setDeviceMetricsOverride` + `Page.captureScreenshot` 精确输出 1x/2x/3x 全页长图或指定节点 PNG；
+     - **AI 视觉自检闭环**：通过 `Runtime.consoleAPICalled`、`Log.entryAdded` 与批量 JS 注入（检查文本截断、横向溢出、零宽高元素、裂图）+ 全页截图，将真实视觉反馈送回多模态模型；
+     - **V2 演进预留**：隔离 Partition 与直连 CDP 底座可直接复用于 V2 的“参考网页协作浏览器 Space”。
+
+### 2.3 IPC 通信契约规划
+所有 Renderer ↔ Main 通信均经由 `preload` 暴露强类型契约，禁用 `nodeIntegration`，按领域划分为 8 组信道：
+
+| 信道命名空间 | 核心职责 | 典型事件 / 方法 |
+| :--- | :--- | :--- |
+| `project:*` | 项目与挂载仓生命周期 | `create`、`open`、`mountRepo`、`listRecent`、`getMeta`、`updateTokens` |
+| `skill:*` | Skill 管理与市场拉取 | `listInstalled`、`switchActive`、`searchHub`、`install`、`importLocal`、`update` |
+| `agent:*` | 设计流编排与流式对话 | `startBrief`、`confirmBrief`、`sendPrompt`、`cancelRun`、`onStreamEvent`（推送阶段状态/Tool 日志） |
+| `canvas:*` | 画板、预览与双向同步 | `listArtboards`、`forkVariant`、`rollbackSnapshot`、`patchElement`、`selectAreaForAI` |
+| `cdp:*` | 离屏 CDP 观测与自检 | `capturePng`、`runVisualAudit`、`inspectComputedStyles` |
+| `mcp:*` | MCP 宿主与 OAuth 授权 | `listServers`、`addServer`、`connectFigmaOAuth`、`callTool`、`getFigmaQuotaHint` |
+| `export:*` | 多格式统一导出 | `toPng`、`toSvg`、`toFigmaMcp`、`toProjectZip`、`writeBackToRepo` |
+| `settings:*` | 模型路由、密钥与偏好 | `getConfig`、`saveModelRoute`、`setSecret`（走 `safeStorage`）、`setLocale`、`setTheme` |
+
+---
+
+## 3. 多 Skill 生态与去指令化设计流引擎
+
+### 3.1 通用标准 Skill 包规范
+Fly-UI 原生兼容 `Agent Skills` / `ClawHub` / `SkillHub` 开放目录规范：
+
+```text
+<skill-slug>/
+├── SKILL.md            # 必需：YAML Frontmatter (name, description, triggers) + Markdown 指令正文
+├── preset.flyui.json   # 可选：Fly-UI 可视化预设清单（内置或用户自定义，用于映射图形控件）
+├── data/               # 可选：CSV/JSON 知识库（如 ui-ux-pro-max 的色板/字体/样式表）
+├── references/         # 可选：Markdown 技术规范与参考文档
+└── scripts/            # 可选：本地辅助检索或生成脚本（Python / Node）
+```
+
+### 3.2 去指令化编排：通用外壳 + Preset Adapter（可视化预设）
+普通用户面对原生 Skill 时，根本不知道该输入什么命令或什么时候确认 Design System。Fly-UI 在 Agent Runtime 与 UI 之间引入 **Design Flow Orchestrator（设计流编排器）**：
+
+1. **任意第三方新 Skill（无 `preset.flyui.json`）**：
+   - 系统自动解析 `SKILL.md`，通过统一系统编排 Prompt 隐藏所有终端指令与触发词；
+   - 自动驱动统一的 **三段式零指令流程**：需求理解与风格简报确认 → 产物生成与沙箱渲染 → 可选 CDP 视觉自检。
+2. **三大开箱预置设计流（附带原生 `preset.flyui.json`）**：
+   - **`ui-ux-pro-max` Preset**：自动在阶段一调用其 BM25 检索能力（托管便携 Python 或内置 TS BM25 兜底），将生成的 `MASTER.md` 解析渲染为**可点击微调的色板/字体/风格确认卡**，确认后再写入页面级覆写与代码。
+   - **`Frontend Design` Preset**：将 `SKILL.md` 中的美学方向承诺（防 AI-slop：粗野主义、编辑杂志风、复古未来等）与紧凑 Token 计划外化为**可视化美学方向胶囊选择器 + Token 卡片**，并在生成阶段强制挂载无障碍对比度与响应式自检规则。
+   - **`SuperDesign` Preset**：当处于“挂载已有代码仓”模式时，自动先分析项目上下文生成 `.superdesign/design-system.md` 与结构模板，并将多变体探索能力映射为画布上的 **1~3 联画板并行生成与 Fork 对比按钮**。
+
+```typescript
+/** Fly-UI 可视化预设清单接口（可选附加于任意标准 Skill） */
+export interface SkillPresetManifest {
+  id: string;
+  skillSlug: string;
+  displayName: { zh: string; en: string };
+  summary: { zh: string; en: string };
+  /** 阶段一简报卡片中暴露给普通用户的可视化快捷选项 */
+  quickControls?: Array<{
+    key: string;
+    label: { zh: string; en: string };
+    type: 'select' | 'chips' | 'color-palette' | 'variant-count';
+    options?: Array<{ value: string; label: { zh: string; en: string } }>;
+    defaultValue: unknown;
+  }>;
+  /** 将 Skill 自身产出的设计系统文件映射到标准 tokens.json 的解析器标识 */
+  designSystemBridge?: {
+    sourceFileGlob: string; // 如 "design-system/**/MASTER.md" 或 ".superdesign/design-system.md"
+    parser: 'markdown-tokens' | 'css-vars' | 'json';
+  };
+  /** 当自带脚本依赖缺失时的内置降级器 */
+  fallbackCapabilities?: Array<'ts-bm25-csv-search'>;
+  /** 开源协议与署名元数据 */
+  attribution: {
+    upstreamRepo: string;
+    license: string;
+    bundledVersion: string;
+  };
+}
+```
+
+### 3.3 离线预置与高速在线市场
+- **开箱离线可用**：安装包 `resources/skills/` 下合规预置 `ui-ux-pro-max`、`Frontend Design`、`SuperDesign` 的初始快照与 `LICENSE` 声明，无网首启即可直接体验切换。
+- **在线 Skill 中心**：内置数据源抽象 `SkillRegistryProvider`，默认优先配置国内高速镜像 **`skillhub.cn`**（`https://api.skillhub.cn`），设置中可一键切换或并存 `ClawHub`、`GitHub Raw/Archive URL` 与本地 `.zip`/文件夹导入，支持版本检查与一键热更新。
+
+### 3.4 跨 Skill 切换与设计令牌继承（`tokens.json` 桥接）
+当用户在同一项目中途从 Skill A 切换为 Skill B 时：
+1. 项目根目录下的 `.fly-ui/tokens.json` 保存标准化的 W3C Design Tokens 精简子集（品牌色、语义色、字体族、字阶、圆角、阴影、间距基准）；
+2. 切换新 Skill 后，Orchestrator 自动将当前的 `tokens.json` + 选中画板的精简 DOM 结构/视觉截图作为上下文注入新 Skill 的初始 Prompt；
+3. 顶部或简报卡提供一键 **“沿用当前品牌规范 / 重置为新设计流默认风格”** 开关，确保换基底不丢失项目视觉一致性。
+
+---
+
+## 4. 内置 Agent Runtime 与高可用模型路由
+
+### 4.1 零指令三段式执行时序
+
+```mermaid
+sequenceDiagram
+  actor User as 用户 (UI 工作台)
+  participant Orch as Design Flow Orchestrator
+  participant Router as 分层模型路由 (主/备容灾)
+  participant Skill as Skill 沙箱 & 知识检索
+  participant Preview as 分层预览沙箱
+  participant CDP as 离屏 CDP 引擎
+
+  User->>Orch: 输入自然语言描述 (+ 可选参考图 / 极速模式开关)
+  Orch->>Skill: 加载当前 SKILL.md + 读取项目 tokens.json
+  alt 需要执行本地检索脚本 (如 ui-ux-pro-max)
+    Skill-->>Orch: 返回检索出的配色/字体/布局建议 (脚本异常则自动 TS 兜底)
+  end
+
+  alt 未开启“极速直出”
+    Orch->>Router: 请求生成结构化 Design Brief & Tokens 草案 (architect 模型)
+    Router-->>Orch: 返回 JSON 简报 (色板/字体/风格/变体数)
+    Orch-->>User: 渲染可视化 Design System 确认卡
+    User->>Orch: 微调色板或点击“确认并生成”
+  end
+
+  Orch->>Snapshot: 自动保存当前画板前置快照
+  Orch->>Router: 并行/顺序生成 1~3 个画板源码 (architect 模型)
+  Router-->>Orch: 流式写入文件 & 更新 tokens.json
+  Orch->>Preview: 触发零构建加载 / Vite 热更新并展示画板
+
+  opt 开启 CDP 视觉自检 (默认 1 轮)
+    Orch->>CDP: 在离屏 WebContentsView 加载画板
+    CDP-->>Orch: 返回全页 PNG 截图 + Console 错误 + 布局溢出诊断 JSON
+    Orch->>Router: 多模态视觉自检与问题定位 (vision 模型)
+    alt 发现白屏/报错/明显截断或对比度故障
+      Router-->>Orch: 生成精准修复 Patch
+      Orch->>Preview: 应用修复并刷新画板 (向用户折叠展示“已自动修复 2 项视觉问题”)
+    end
+  end
+  Orch-->>User: 画板就绪，可点选直改 / 框选指派 AI / 导出
+```
+
+### 4.2 分层模型路由与高可用容灾
+为了平衡生成质量、响应速度与 Token 成本，Model Router 将模型按**角色槽位（Role Slots）**配置，而非全局死绑单一模型：
+
+- **`architect`（主力构思与代码生成）**：默认绑定最强编码与美学模型（如 Claude / Gemini Pro / GPT 等）；
+- **`vision`（CDP 视觉自检与参考图理解）**：支持独立指定高性价比多模态模型；
+- **`fast`（简报摘要、动态节点小幅改写、Token 提取）**：可选快速低延迟模型。
+
+**高可用容灾策略**：
+1. 每个槽位支持配置 **主通道 + 1~N 条备用通道（不同 API Key 或不同 Provider / 中转 / 本地 Ollama）**；
+2. 内置断路器与指数退避重试：遇到 `429 Rate Limit`、`502/503/504`、SSE 流中途异常断开时，自动重试 1 次并在失败后透明切换至下一条健康备用通道，UI 顶部给出非阻塞状态提示；
+3. 支持随时中断生成（`AbortController`）并自动回滚到本次运行前的干净快照，防止半截代码污染画布。
+
+### 4.3 V2 外部 CLI Agent 抽象预留
+核心执行入口抽象为统一接口 `IAgentExecutionProvider`：
+- V1 实现：`BuiltInAgentProvider`（基于内置 BYOK Runtime + 标准 Function Calling）；
+- V2 预留：`ExternalCliAgentProvider`（通过 PTY/JSON-RPC 桥接本机已安装的 Claude Code / OpenClaw / Codex，复用其订阅与上下文，依然接入 Fly-UI 的统一画布与 CDP/MCP 能力）。
+
+---
+
+## 5. 分层渲染沙箱与源码双向同步（Code-Canvas Sync）
+
+### 5.1 按 Skill 产物分层自动渲染
+Fly-UI 不限制 Skill 输出某种单一格式，而是由 `ArtifactDetector` 根据目录特征自动路由到对应沙箱：
+
+| 产物层级 | 自动识别特征 | 预览引擎策略 | 支持交互能力 |
+| :--- | :--- | :--- | :--- |
+| **L1 静态直出层** | 单文件 `index.html`、`*.svg`、HTML + Tailwind CDN | 本地轻量静态服务直接注入预览，**`< 50ms` 毫秒级渲染** | 完整点选直改、框选 AI、CDP 出图、Figma MCP |
+| **L2 前端工程层** | 存在 `package.json` + React / Vue / Vite / Next.js 源码 | 自动拉起内置 `esbuild` / Vite 本地 Dev Server，支持 HMR 热更新 | 完整点选直改（插桩+AST）、框选 AI、CDP 出图、Figma MCP、源码工程导出/回写 |
+| **L3 非 Web 原生层** | `.dart` (Flutter) / `.swift` (SwiftUI) / 纯规范 `.md` | 结构化源码与文档树高亮展示（V1 不内置移动端原生模拟器） | 源码查看、AI 对话迭代、完整工程导出 |
+
+### 5.2 零配置前端秒开预览池 vs 挂载已有代码仓
+- **独立新建设计项目（秒开体验）**：
+  - 安装包内 `resources/preview-runtime/` 预置一套高频轻量前端底座（内置 Vite/esbuild 运行时 + 预打包好的 React、Tailwind CSS v4、Lucide 图标库与常用基础样式）；
+  - 新建 React/Tailwind 画板时，预览服务直接挂载预热依赖池启动，**零 `npm install` 等待、断网也能秒开**；导出工程时自动生成标准干净的 `package.json` 与独立工程文件。
+- **挂载已有本地代码仓库（类 `SuperDesign` 落地工作流）**：
+  - 优先识别并使用用户仓库自身的 `node_modules`、包管理器配置与现有 Tailwind/CSS 变量；
+  - 所有 Fly-UI 元数据隔离在 `<repo>/.fly-ui/`（并引导追加到 `.gitignore`），支持在画布预览确认后，点击“写入项目源码”进行可视化 Diff 审阅并落盘到目标业务目录。
+
+### 5.3 源码双向同步机制（零污染插桩 + AST 精准写回）
+
+```mermaid
+flowchart LR
+  Source["磁盘真实源码 (HTML / TSX / JSX / Vue)"] -->|"仅预览期注入"| Instrument["源码插桩插件 (HTML Parser / Vite SWC-Babel)"]
+  Instrument -->|"附加 data-fly-loc=file:line:col"| PreviewDOM["iframe 实时渲染 DOM"]
+  PreviewDOM -->|"用户点击元素并修改属性"| Inspector["右侧可视化属性检查器"]
+  Inspector -->|"判断节点类型"| Branch{"是否静态可确定 AST 节点?"}
+  Branch -->|"是 (静态文案 / Tailwind 类 / 内联样式 / img src)"| AstPatch["AST 精准 Patch (保留原有代码缩进与格式)"]
+  Branch -->|"否 (动态表达式如 {item.title} / 条件样式)"| AiPatch["提示并一键委派 fast 模型定点修改"]
+  AstPatch --> Source
+  AiPatch --> Source
+  Source -->|"导出工程 / 写回仓库 (跳过插桩)"| CleanExport["100% 零残留干净源码"]
+```
+
+**关键实现约定**：
+1. **属性直改覆盖的高频集合（V1）**：文本内容、文字颜色、背景色、字体与字号字重、内边距/外边距（Padding/Margin）、圆角（Radius）、阴影/边框、替换本地图片（自动拷入项目 `assets/`）；
+2. **Tailwind 冲突消解**：内置 Tailwind CSS 语义类合并器（如 `tailwind-merge` 思想）——将原 `bg-blue-500` 改为自定义色值时自动精准替换为 `bg-[#1E293B]` 而非无脑叠加冲突类；
+3. **动态节点保护**：若 AST 解析发现该元素文本是 `{props.title}` 或类名由三元表达式拼接，绝不破坏代码逻辑，而是在属性面板标出“动态绑定节点”，用户点击即可无缝转交轻量 AI 做定点源码更新。
+
+---
+
+## 6. CDP 视觉自检、防裂图管线与 MCP-Native 全链路输出
+
+### 6.1 原生直连 CDP 引擎能力
+主进程 `CdpEngine` 直接操作离屏 `WebContentsView` 的 `webContents.debugger`，核心封装三大原子能力：
+1. **高清多倍率截图**：支持 `deviceScaleFactor: 1 | 2 | 3`、透明背景开关、整页长图（自动测量 `LayoutMetrics.contentSize`）与按选择器精准裁切单组件 PNG；
+2. **结构化视觉健康体检（Visual Audit）**：单次批量 JS 注入（借鉴 `ego lite` 批量执行思路，减少往返延迟）采集：
+   - 未捕获 JS 运行时异常与 Console Error；
+   - 失败的网络资源请求（特别是裂图 `img.naturalWidth === 0`）；
+   - 横向滚动条异常溢出元素（`scrollWidth > viewportWidth`）；
+   - 疑似截断或重叠的文本节点；
+   结合截屏一并提交给 `vision` 模型，默认最多自愈 **1 轮**（可在设置调整为 0~3 轮，严控 Token 预算）。
+3. **计算样式采集**：为辅助属性面板回显真实渲染值（如计算后的真实 `rgb()`、实际生效字体和盒模型像素）及离线 SVG/样式导出提供精准数据源。
+
+### 6.2 防裂图与离线图标资产管线
+为彻底根治 AI 生成页面常见的裂图（失效 Unsplash / 假图床 URL）与图标缺失：
+1. **离线图标库**：内置本地化 Lucide / Iconify 常用图标集与渲染支持，在 Skill 系统提示词中优先引导使用内置图标，断网与导出 PNG 零白框；
+2. **安全配图策略**：默认禁止 AI 编造虚构外链 URL；无外部图库配置时自动采用高质量内联 SVG 抽象图形/渐变卡片占位，同时支持用户在设置中选配 Unsplash / Pexels Key 或 AI 生图模型 API；
+3. **导出前资源本地化**：在导出源码工程、离线 SVG 或高清 PNG 前，管线自动扫描仍存在的远程图片资源，拉取并内化至 `assets/`（或 Data URI），确保交付物永久不裂图。
+
+### 6.3 MCP-Native 宿主与 Figma 三通道打通
+Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable HTTP / SSE` 远程服务端与 `stdio` 本地子进程服务端），不仅解决 Figma 导出，更使整个软件具备极高可扩展性：
+
+| 通道 | 实现方式 | 核心能力 | 适用场景与限制处理 |
+| :--- | :--- | :--- | :--- |
+| **通道 1：官方 Figma 远程 MCP（V1 开箱内置）** | 预配置 `https://mcp.figma.com/mcp`，主进程通过系统浏览器拉起 OAuth PKCE 登录，Token 存入 `safeStorage` | 原生调用 **`generate_figma_design`（Code to Canvas）** 将本地预览 UI 转为可编辑 Figma 图层，以及 **`use_figma`（Write to Canvas）** 读取设计系统直接写画布；支持反向读取 Figma URL 迭代设计 | 免装插件、官方保真度最高；UI 侧内置**调用配额提示与超限引导**（提醒 Starter 免费账号每月 20 次限流，并引导切换通道 2/3） |
+| **通道 2：本地桥接型 Figma MCP（V1 开放接入 / V2 打包插件）** | 通过 MCP 管理面板一键添加 `stdio` 本地桥接 Server（如 `cursor-talk-to-figma-mcp` 等），经本地 WebSocket 连接 Figma 客户端插件 | 无官方月度次数限制，适合高频批量出图与本地自由写入 | 需用户打开 Figma 客户端并启用桥接插件；V2 提供官方维护的一键安装配套插件 |
+| **通道 3：离线免认证兜底（V1 开箱内置）** | 纯本地 DOM→矢量提取与 CDP 渲染 | 一键复制/导出高精度 **SVG** 与多倍率 **PNG** | 断网、无 Figma 账号或触达配额上限时的零阻力兜底 |
+
+> 用户还可在 **MCP 管理中心** 自由挂载任意第三方 MCP Server（如组件库文档 MCP、图库 MCP、公司内部 Design System MCP），并按项目勾选启用给 Agent Runtime 调用。
+
+---
+
+## 7. 项目磁盘规范、快照系统与安全沙箱
+
+### 7.1 统一项目目录结构（`.fly-ui/`）
+独立设计项目与挂载已有代码仓共用同一套元数据规范，保证资产可迁移、可备份、可 Git 管理：
+
+```text
+<project-root>/
+├── .fly-ui/                        # Fly-UI 专属隔离元数据（挂载代码仓时自动建议加入 .gitignore）
+│   ├── project.json                # 项目配置（名称、模式 standalone|repo、当前激活 Skill Slug）
+│   ├── tokens.json                 # 跨 Skill 共享的标准化 Design Tokens（色板/字体/间距/圆角）
+│   ├── artboards.json              # 无限画布状态（各画板坐标、视口尺寸、父子 Fork 关系、预览路径）
+│   ├── sessions/                   # 结构化对话记录与 Design Brief 确认卡历史
+│   └── snapshots/                  # 内容寻址本地快照仓（类似轻量 Git Object Store）
+│       ├── index.json              # 快照时间线索引（时间戳、触发原因、摘要、关联画板）
+│       └── blobs/                  # 去重后的文件快照块，支持秒级回滚与 Fork 新画板
+├── design-system/                  # （可选）由特定 Skill 生成的规范文档（如 MASTER.md）
+├── artboards/                      # （standalone 模式）各画板/变体的真实源码目录
+│   ├── home-v1/                    # 例：单 HTML 或独立 Vite+React 源码
+│   └── home-v2-dark/               # 例：从 v1 Fork 出的暗黑变体
+└── src/                            # （repo 挂载模式）用户原有业务代码仓库目录
+```
+
+### 7.2 本地持久化与敏感凭证加密
+- **应用全局数据目录**（macOS `~/Library/Application Support/Fly-UI/`，Windows `%APPDATA%/Fly-UI/`）：
+  - `app.db`（SQLite，推荐 `better-sqlite3`）：保存项目索引、Skill 注册表缓存、MCP 服务配置、模型路由策略（不含明文密钥）、运行审计日志；
+  - `runtimes/`：按需静默托管的便携 Python 运行环境与依赖缓存；
+  - `skills/`：用户在线安装与更新后的第三方 Skill 包目录。
+- **敏感凭证零明文落盘**：所有大模型 API Key、自定义中转 Token、Figma MCP OAuth Access/Refresh Token 及第三方 MCP Auth Header，统一通过 Electron 原生 **`safeStorage.encryptString()`**（底层调用 macOS Keychain / Windows DPAPI）加密后存储，内存外绝不出现明文。
+
+### 7.3 Skill 分级安全沙箱与便携运行时自愈
+
+| 风险等级 | 场景示例 | 沙箱与授权策略 |
+| :--- | :--- | :--- |
+| **L0 零风险** | 读取 `SKILL.md`、`data/*.csv`、`references/*.md`、写入当前项目画板目录 | 静默自动执行，零弹窗打扰 |
+| **L1 受控脚本** | 执行 Skill 自带的本地检索脚本（如 `ui-ux-pro-max` 的 `scripts/search.py`） | 在受限子进程中运行：使用应用托管的内置 Node / 便携 Python，注入清洗后的最小环境变量（**剥离用户 API Key 与宿主敏感 ENV**），强制限定 CWD 与读写范围在 `[当前项目目录, 当前 Skill 目录]` 内 |
+| **L2 高危越界** | 未知第三方 Skill 请求执行 `npm install`、任意 Shell 命令、访问项目外路径、或向陌生外网域名发请求 | 挂起执行并弹出**清晰的可视化授权确认卡片**（展示具体命令/路径/目标域，支持“仅允许本次 / 本会话允许 / 拒绝”）；高级设置提供可选的“信任模式”开关 |
+
+**便携 Python 托管与离线兜底**：
+- 首次运行需要 Python 的 Skill 时，检查 `runtimes/python/` 是否就绪；若缺失则从国内高速镜像静默下载约 ~15MB 的独立便携运行环境（如 `uv` / `python-build-standalone`）至应用私有目录，全程在 UI 步骤条内可视化展示进度，绝不修改用户系统 `PATH`；
+- 针对纯标准库 CSV 检索引擎（如 `ui-ux-pro-max`），内置 **同构 TypeScript BM25 检索模块** 作为零延迟/断网兜底：当便携 Python 未下载、无网络或脚本执行异常时自动无缝切换兜底，保障设计流永不中断。
+
+---
+
+## 8. 主工作台界面与状态架构
+
+### 8.1 可折叠三栏工作台布局
+
+```text
++-----------------------------------------------------------------------------------+
+| [项目名 ▾]  [设计流基底: SuperDesign ▾]   [桌面 | 平板 | 手机]   [快照] [导出 ▾] [⚙] |
++----------------------+-------------------------------------+----------------------+
+|  左侧栏 (可折叠)      |          中央无限画布主区            |   右侧栏 (按需呼出)   |
+|                      |                                     |                      |
+| • 画板与变体树列表    |   +-------------+  +-------------+  | [属性] [Tokens] [源码] |
+| • 设计流对话区        |   | 画板 v1     |  | 画板 v2 (Fork)|  |                      |
+|   - 风格/简报确认卡   |   | [直改][AI]  |  | [回滚][导出]  |  | • 文本内容           |
+|   - Skill步骤折叠流   |   |  (iframe)   |  |  (iframe)     |  | • 填充 / 文字色      |
+|   - CDP视觉自检结果   |   +-------------+  +-------------+  | • 字体 / 字号 / 字重  |
+| • 自然语言输入框      |                                     | • 间距 / 圆角 / 阴影  |
+|   [+参考图] [极速开关]|          (缩放 100%  自适应居中)      | • 替换图片           |
++----------------------+-------------------------------------+----------------------+
+```
+
+### 8.2 Renderer 状态切片（Zustand）与国际化
+- **Store 切片划分**：
+  - `useProjectStore`：当前项目元信息、画板列表、视口状态、快照时间线；
+  - `useCanvasStore`：画布缩放/平移矩阵、选中画板 ID、选中元素 `data-fly-loc` 及计算样式、局部框选区域坐标；
+  - `useAgentStore`：当前激活 Skill、流式消息、Design Brief 确认卡草案、工具执行与 CDP 自检步骤日志；
+  - `useSettingsStore`：模型路由表、已装 Skill 列表、MCP 连接状态、中英双语（`i18next`）与深浅主题（CSS Variables 驱动）。
+
+---
+
+## 9. 源码仓库目录规划
+
+项目采用清晰分层的 `electron-vite` + TypeScript 架构，严格隔离主进程、预加载桥、渲染进程与共享契约：
+
+```text
+fly-ui/
+├── docs/
+│   └── ARCHITECTURE.md             # 本文档
+├── resources/                      # 打包随应用分发的静态资源
+│   ├── skills/                     # 合规预置开源 Skill 初始包及 Preset 清单
+│   │   ├── ui-ux-pro-max/
+│   │   ├── frontend-design/
+│   │   └── superdesign/
+│   └── preview-runtime/            # 预热轻量前端预览底座 (React/Tailwind/Lucide 离线模板)
+├── src/
+│   ├── shared/                     # Main & Renderer 共享契约（纯 TS，零 Node/DOM 依赖）
+│   │   ├── types/                  # Project, Artboard, Tokens, Skill, MCP, ModelRoute 类型
+│   │   ├── ipc/                    # 强类型 IPC 通道定义与校验 Schema (Zod)
+│   │   └── constants/              # 默认预设、视口规格、错误码
+│   ├── main/                       # Electron 主进程（核心引擎）
+│   │   ├── index.ts                # 应用生命周期、窗口与安全策略初始化
+│   │   ├── ipc/                    # 按领域拆分的 IPC Handlers
+│   │   ├── agent/                  # 内置 Agent Runtime、Orchestrator、Tool Registry、ModelRouter
+│   │   ├── skill/                  # SKILL.md 解析、SkillHub/ClawHub/GitHub 客户端、Preset 适配器、TS BM25 兜底
+│   │   ├── sandbox/                # 分级权限拦截器、便携 Python 托管、受限子进程执行器
+│   │   ├── preview/                # 分层 Artifact 识别、静态服务、Vite/esbuild 管理、源码插桩插件
+│   │   ├── ast/                    # HTML/JSX/Tailwind AST 双向精准 Patch 引擎
+│   │   ├── cdp/                    # 离屏 WebContentsView 池、直连 CDP 截屏与视觉体检诊断
+│   │   ├── mcp/                    # MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP 生命周期
+│   │   ├── export/                 # PNG/SVG/Figma MCP/工程压缩包/仓内 Diff 回写与资产本地化管线
+│   │   └── storage/                # SQLite 配置存储、safeStorage 密钥库、.fly-ui/ 内容寻址快照仓
+│   ├── preload/
+│   │   └── index.ts                # contextBridge 安全暴露 window.flyApi
+│   └── renderer/                   # React 19 + Tailwind CSS + Zustand 前端工作台
+│       ├── app/                    # 顶层布局、主题、i18n 初始化
+│       ├── features/
+│       │   ├── workbench/          # 可折叠三栏框架与顶栏控制条
+│       │   ├── canvas/             # 无限画布引擎、画板卡片、iframe 桥接高亮与局部框选
+│       │   ├── inspector/          # 元素属性面板、Design Tokens 调色板、源码只读/编辑视图
+│       │   ├── design-flow/        # 对话流、Design Brief 确认卡、步骤折叠条、授权确认弹窗
+│       │   ├── skill-hub/          # Skill 市场检索、一键安装/切换/导入界面
+│       │   ├── export-modal/       # PNG/SVG/Figma MCP/代码工程统一导出面板
+│       │   └── settings/           # 首次启动模型配置向导、分层路由容灾、MCP 宿主管理
+│       └── stores/                 # Zustand 状态切片
+├── electron.vite.config.ts
+├── electron-builder.yml            # macOS (dmg/arm64+x64) & Windows (nsis) 打包配置
+└── package.json
+```
+
+---
+
+## 10. V1（MVP）分阶段实施路线图与验收标准
+
+按“先打通主链路、再叠加高可用与可视化编辑、最后打通全链路导出与打包”的原则划分为 6 个可独立验收的阶段：
+
+### Phase 1：桌面底座、配置安全与无限画布骨架
+- **目标**：初始化 `electron-vite` + React 19 + TS + Tailwind + Zustand 工程；完成可折叠三栏工作台、中英双语、深浅双主题；实现 SQLite 全局存储与 `safeStorage` 密钥加密；落地自研无限画布与隔离 `iframe` 多画板预览骨架。
+- **验收标准（DoD）**：在 macOS 稳定启动桌面窗口，API Key 加密落盘，画布可同时承载 3 张静态 HTML 画板并 60fps 平滑缩放、切换桌面/手机视口。
+
+### Phase 2：Skill 引擎、安全沙箱与内置 Agent Runtime
+- **目标**：实现通用 `SKILL.md` 解析、预置三大 Skill（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 Preset 清单、对接 `skillhub.cn` / 本地导入；实现内置 Agent Runtime、分层模型路由与主备自动故障切换；落地分级安全沙箱、按需便携 Python 托管与内置 TS BM25 离线兜底；完成 `.fly-ui/` 与 `tokens.json` 项目规范。
+- **验收标准（DoD）**：普通用户输入自然语言，零命令行弹出 Design System 确认卡并生成完整页面；中途切换另一设计流基底可继承 `tokens.json`；模拟主模型 API 429 报错时自动无感切换备用 Key。
+
+### Phase 3：分层预览沙箱、快照变体树与防裂图管线
+- **目标**：实现静态直出 + 内置预热 React/Tailwind/Lucide 秒开预览池；支持独立新建项目与挂载已有本地代码仓双模式；落地内容寻址自动快照、一键回滚与画板变体 Fork 树；集成离线图标库与安全占位图策略。
+- **验收标准（DoD）**：新建 React+Tailwind 画板无需联网 `npm install` 在 3 秒内热渲染出图；每次 AI 修改前自动打快照，可一键时光倒流或 Fork 并排对比；断网生成页面无裂图。
+
+### Phase 4：源码双向同步（可视化直改 + 局部框选指派 AI）
+- **目标**：实现 HTML / Vite 预览期 `data-fly-loc` 源码插桩与 `fly-inspector-bridge.js`；完成右侧属性面板（文案/色值/字体/间距/圆角/阴影/换图）+ 全局 Design Token 面板 + AST 精准写回；实现动态表达式探测降级与画布局部框选指派 AI。
+- **验收标准（DoD）**：画布点选元素修改文案和颜色后毫秒级写回源码并保持原格式；动态节点准确提示转 AI 修改；导出产物中零 `data-fly-loc` 与 bridge 脚本残留。
+
+### Phase 5：直连 CDP 观测自检与全链路导出（含 MCP-Native Figma 打通）
+- **目标**：实现离屏 `WebContentsView` + 原生直连 CDP 引擎，打通 1x/2x/3x 高清 PNG 导出与可开关的 1 轮 AI 视觉自检自愈；内置 MCP Client Host，完成官方 Figma 远程 MCP（OAuth PKCE + `generate_figma_design` / `use_figma` + 配额提示）与自定义本地 MCP 挂载；打通离线 SVG、干净工程 ZIP 与挂载仓 Diff 回写导出及外链图片自动本地化。
+- **验收标准（DoD）**：刻意制造排版溢出或 JS 报错页面可被 CDP 视觉自检自动定位并修复；一键导出 2x 高清 PNG、离线 SVG、可独立运行的源码工程包，并成功经 Figma 官方 MCP 将当前画板输出为可编辑 Figma 图层。
+
+### Phase 6：打包分发、稳定性压测与 V1 发布准备
+- **目标**：完善首次启动零门槛配置向导、崩溃自动恢复、Electron Builder 跨平台（macOS & Windows）签名打包配置与端到端冒烟测试。
+- **验收标准（DoD）**：全新环境安装打包产物后，不依赖宿主 Node/Python，在 3 分钟内完成“配 Key → 选设计流 → 出图微调 → 导出 PNG/Figma/代码工程”完整闭环。

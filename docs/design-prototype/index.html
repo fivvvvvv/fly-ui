@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fly-UI V2 — Prismatic Studio Prototype</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Prototype Control Harness -->
+  <header class="proto-harness" id="protoHarness">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <span class="proto-badge">◆ PROTOTYPE V2</span>
+      <nav class="proto-scenarios" aria-label="Scenarios">
+        <button class="proto-pill active" data-scenario="workbench" data-i18n="sc_workbench">1. 悬浮宽坞画布</button>
+        <button class="proto-pill" data-scenario="designflow" data-i18n="sc_flow">2. 设计流与 Brief</button>
+        <button class="proto-pill" data-scenario="prd" data-i18n="sc_prd">3. 760px 长文 PRD 编辑器</button>
+        <button class="proto-pill" data-scenario="skillhub" data-i18n="sc_skills">4. Skill 中心</button>
+        <button class="proto-pill" data-scenario="export" data-i18n="sc_export">5. 统一导出与 Figma MCP</button>
+      </nav>
+    </div>
+    <div class="proto-right">
+      <div class="theme-swatches" role="group" aria-label="App Themes">
+        <button class="theme-btn active" data-set-theme="obsidian"><span class="theme-dot" style="background:#0E0E11"></span><span data-i18n="th_obsidian">黑曜石</span></button>
+        <button class="theme-btn" data-set-theme="warm"><span class="theme-dot" style="background:#1B1B19"></span><span data-i18n="th_warm">暖炭灰</span></button>
+        <button class="theme-btn" data-set-theme="crystal"><span class="theme-dot" style="background:#E8EEF6"></span><span data-i18n="th_crystal">清透冰晶</span></button>
+        <button class="theme-btn" data-set-theme="alabaster"><span class="theme-dot" style="background:#EBE6DC"></span><span data-i18n="th_alabaster">暖纸石膏</span></button>
+      </div>
+      <button class="outline-btn" id="companionToggleBtn" style="height:24px;font-size:11px;padding:0 8px;">🐾 <span data-i18n="pet_on">伴侣: 开</span></button>
+      <button class="outline-btn" id="langToggle" style="height:24px;font-size:11px;padding:0 8px;">EN / 中文</button>
+      <button class="icon-btn" id="hideHarnessBtn" title="Hide Prototype Bar" style="width:24px;height:24px;">✕</button>
+    </div>
+  </header>
+  <button class="proto-restore-btn" id="restoreHarnessBtn">◆ 显示原型切换栏</button>
+
+  <!-- Desktop App Shell -->
+  <div class="app-shell" id="appShell">
+    <!-- 40px Integrated Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="tl red"></span>
+          <span class="tl yellow"></span>
+          <span class="tl green"></span>
+        </div>
+        <button class="icon-btn" id="toggleLeftBtn" title="Toggle Dialogue Drawer / Sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
+        <div class="project-chip" id="projectChip">
+          <span>Kino Audio Studio</span>
+          <span class="project-badge" data-i18n="badge_standalone">独立项目</span>
+          <span style="opacity:.5;font-size:10px;">▾</span>
+        </div>
+      </div>
+
+      <!-- Center: 3-Layout Switcher + Device Viewport -->
+      <div class="topbar-center">
+        <div class="segmented" role="group" aria-label="Layout Modes" id="layoutSwitcher">
+          <button class="seg-btn active" data-layout-mode="dock" title="Canvas Dock (Cmd+1)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="15" width="10" height="3" rx="1"/></svg>
+            <span data-i18n="lay_dock">悬浮宽坞</span>
+          </button>
+          <button class="seg-btn" data-layout-mode="split" title="Studio Split (Cmd+2)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="16" y1="3" x2="16" y2="21"/></svg>
+            <span data-i18n="lay_split">三栏分屏</span>
+          </button>
+          <button class="seg-btn" data-layout-mode="focus" title="Dialogue Focus (Cmd+3)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="7" y1="16" x2="13" y2="16"/></svg>
+            <span data-i18n="lay_focus">构思对话</span>
+          </button>
+        </div>
+        <div class="divider-v"></div>
+        <div class="segmented" role="group" aria-label="Viewport">
+          <button class="seg-btn active" data-vp="desktop" data-i18n="vp_desktop">桌面</button>
+          <button class="seg-btn" data-vp="tablet" data-i18n="vp_tablet">平板</button>
+          <button class="seg-btn" data-vp="mobile" data-i18n="vp_mobile">手机</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button class="ghost-btn tabular" id="zoomResetBtn" title="Fit Stage (Cmd+0)">88%</button>
+        <button class="outline-btn" id="cmdkTrigger" title="Command Palette (Cmd+K)">
+          <span style="color:var(--text-secondary)" data-i18n="cmd_search">命令</span>
+          <span class="kbd">⌘K</span>
+        </button>
+        <button class="primary-btn" id="openExportBtn">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span data-i18n="btn_export">导出</span>
+        </button>
+        <button class="icon-btn" id="toggleRightBtn" title="Toggle Inspector">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+        </button>
+        <button class="icon-btn" id="openSetupBtn" title="Model & MCP Settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Multi-Layout Workbench -->
+    <div class="workbench" id="workbench" data-layout="dock">
+      <!-- Left Panel (Slide-over Drawer in Dock | Resizable Column in Split | Wide Stage in Focus) -->
+      <aside class="left-panel drawer-closed" id="leftPanel">
+        <div class="drawer-header">
+          <strong style="font-size:12.5px;" data-i18n="drawer_title">设计流对话与 Brief</strong>
+          <button class="icon-btn" id="closeDrawerBtn" style="width:24px;height:24px;">✕</button>
+        </div>
+
+        <!-- Artboard Outline -->
+        <div class="artboard-tree">
+          <div class="tree-header">
+            <span data-i18n="tree_artboards">画板与变体</span>
+            <span class="tabular" id="artboardCount">2</span>
+          </div>
+          <div id="artboardTreeList">
+            <div class="tree-item active" data-focus-ab="ab-v1">
+              <span class="tree-item-left"><span>◻</span><span data-i18n="ab_v1_name">首页 · 编辑白纸风 v1</span></span>
+              <span class="tree-meta tabular">4 快照</span>
+            </div>
+            <div class="tree-item tree-indent" data-focus-ab="ab-v2">
+              <span class="tree-item-left"><span style="opacity:.55">↳</span><span data-i18n="ab_v2_name">暗房极简变体 v2</span></span>
+              <span class="tree-meta">Variant</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Flow Feed -->
+        <div class="flow-feed" id="flowFeed">
+          <div class="msg-user" data-i18n="chat_user_1">帮我设计一款面向播客创作者的音频工作站首页，要克制高级、避免廉价渐变，同时给一个深色变体对比。</div>
+
+          <!-- Interactive Design Brief Card -->
+          <div class="brief-card" id="briefCard">
+            <div class="brief-head">
+              <span class="brief-title"><span style="color:var(--accent)">✦</span><span data-i18n="brief_title">Design Brief · 风格确认</span></span>
+              <span class="tag accent">SuperDesign</span>
+            </div>
+            <div class="brief-row">
+              <div class="brief-label">
+                <span data-i18n="brief_palette">Project Tokens · 主色与基调</span>
+                <span class="tabular" id="briefAccentHex">#2563EB</span>
+              </div>
+              <div class="palette-strip" id="briefPalettes">
+                <button class="palette-opt active" data-brief-color="#2563EB">
+                  <div class="palette-dots"><span style="background:#FAF9F6"></span><span style="background:#141413"></span><span style="background:#2563EB"></span></div>
+                  <span class="palette-name" data-i18n="pal_cobalt">钴蓝纸感</span>
+                </button>
+                <button class="palette-opt" data-brief-color="#0D9488">
+                  <div class="palette-dots"><span style="background:#FAF9F6"></span><span style="background:#134E4A"></span><span style="background:#0D9488"></span></div>
+                  <span class="palette-name" data-i18n="pal_teal">松石冷灰</span>
+                </button>
+                <button class="palette-opt" data-brief-color="#EA580C">
+                  <div class="palette-dots"><span style="background:#FBF9F5"></span><span style="background:#1C1917"></span><span style="background:#EA580C"></span></div>
+                  <span class="palette-name" data-i18n="pal_signal">工业信号橙</span>
+                </button>
+                <button class="palette-opt" data-brief-color="#18181B">
+                  <div class="palette-dots"><span style="background:#FFFFFF"></span><span style="background:#71717A"></span><span style="background:#18181B"></span></div>
+                  <span class="palette-name" data-i18n="pal_mono">极致黑白</span>
+                </button>
+              </div>
+            </div>
+            <div class="brief-row">
+              <div class="brief-label"><span data-i18n="brief_direction">美学方向（防 AI-slop 约束）</span></div>
+              <div class="chip-row" id="briefDirections">
+                <button class="style-chip active" data-i18n="dir_editorial">瑞士编辑排版</button>
+                <button class="style-chip" data-i18n="dir_hardware">精密音频硬件</button>
+                <button class="style-chip" data-i18n="dir_minimal">极简高对比</button>
+              </div>
+            </div>
+            <div class="brief-row" style="flex-direction:row;align-items:center;justify-content:space-between;">
+              <span class="brief-label" data-i18n="brief_variants">并行生成 Variant 数</span>
+              <div class="segmented">
+                <button class="seg-btn" data-vc="1">1</button>
+                <button class="seg-btn active" data-vc="2">2</button>
+                <button class="seg-btn" data-vc="3">3</button>
+              </div>
+            </div>
+            <div class="brief-footer">
+              <label class="toggle-inline"><input type="checkbox" id="fastSkipCheck" /><span data-i18n="brief_skip">今后极速直出</span></label>
+              <button class="primary-btn" id="applyBriefBtn" data-i18n="brief_confirm">按推荐生成 2 个画板</button>
+            </div>
+          </div>
+
+          <!-- Low-Noise Phase Timeline Capsule -->
+          <div class="phase-capsule" id="cdpCapsule">
+            <div class="phase-head" id="cdpCapsuleHead">
+              <div class="phase-head-left">
+                <span class="status-dot"></span>
+                <span class="phase-title" data-i18n="phase_summary">已生成 2 个变体 · CDP 自检修复 1 处溢出</span>
+              </div>
+              <span class="phase-badge">VERIFIED</span>
+            </div>
+            <div class="phase-body">
+              <div class="phase-step"><span data-i18n="step_1">① 检索 SuperDesign 排版规则并写入 tokens.json</span><span class="tabular" style="color:var(--text-muted)">0.4s</span></div>
+              <div class="phase-step"><span data-i18n="step_2">② 并行产出首页 v1 与暗房变体 v2（React + Tailwind）</span><span class="tabular" style="color:var(--text-muted)">4.8s</span></div>
+              <div class="phase-step"><span data-i18n="step_3">③ 离屏 CDP 截屏自检：修复移动端按钮换行溢出、0 Console 报错</span><span class="tabular" style="color:var(--status-live)">PASS</span></div>
+            </div>
+          </div>
+
+          <!-- L2 Sandbox Security Authorization Card -->
+          <div class="security-card" id="securityCard" style="display:none;">
+            <div class="security-head">
+              <span data-i18n="sec_title">⚠ L2 安全沙箱拦截 · 需授权执行</span>
+              <span class="tag warn">ui-ux-pro-max</span>
+            </div>
+            <div style="font-size:11.5px;" data-i18n="sec_desc">该第三方 Skill 请求在托管便携 Python 中安装额外依赖包，已拦截等待你确认：</div>
+            <div class="security-cmd">uv pip install --target .fly-ui/env pillow-avif</div>
+            <div class="security-actions">
+              <button class="outline-btn" id="secDenyBtn" style="height:24px;font-size:11px;" data-i18n="sec_deny">拒绝并降级</button>
+              <button class="primary-btn" id="secAllowBtn" style="height:24px;font-size:11px;" data-i18n="sec_allow">仅允许本次</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mount slot for Prismatic Composer in Split & Focus modes -->
+        <div id="sidebarComposerSlot"></div>
+      </aside>
+
+      <!-- Drag Resizer Handle (Studio Split only) -->
+      <div class="split-resizer" id="splitResizer" title="Drag to resize sidebar"></div>
+
+      <!-- Focus Mode Right Artboard Thumbnail Rail -->
+      <aside class="focus-rail" id="focusRail">
+        <div class="opt-row">
+          <span class="opt-section-label" data-i18n="rail_title">关联画板预览</span>
+          <span class="tag accent">2 Artboards</span>
+        </div>
+        <div class="rail-thumb-card" data-jump-ab="ab-v1">
+          <div class="rail-mini-preview light">
+            <div style="font-size:10px;font-weight:700;display:flex;align-items:center;gap:5px;">
+              <span style="width:10px;height:10px;border-radius:3px;background:var(--proj-accent);display:inline-block;"></span>Kino Studio
+            </div>
+            <div style="font-size:13px;font-weight:700;line-height:1.25;">让每一次声音剪辑，像排布文字一样精准。</div>
+            <div style="display:flex;gap:5px;">
+              <span style="padding:3px 7px;border-radius:4px;background:var(--proj-accent);color:#fff;font-size:9px;font-weight:600;">免费下载桌面端</span>
+              <span style="padding:3px 7px;border-radius:4px;border:1px solid rgba(0,0,0,0.2);font-size:9px;">母带对比</span>
+            </div>
+          </div>
+          <div class="opt-row"><strong>首页 · 编辑白纸风 v1</strong><span style="color:var(--accent);font-size:11px;">进入画布 →</span></div>
+        </div>
+        <div class="rail-thumb-card" data-jump-ab="ab-v2">
+          <div class="rail-mini-preview dark">
+            <div style="font-size:10px;font-weight:700;display:flex;align-items:center;gap:5px;">
+              <span style="width:10px;height:10px;border-radius:3px;background:var(--proj-accent);display:inline-block;"></span>Kino Studio
+            </div>
+            <div style="font-size:13px;font-weight:700;line-height:1.25;">Darkroom Edition · 深夜低眩光工作台</div>
+            <div style="display:flex;gap:5px;">
+              <span style="padding:3px 7px;border-radius:4px;background:var(--proj-accent);color:#fff;font-size:9px;font-weight:600;">立即体验暗房版</span>
+              <span style="padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.2);font-size:9px;">音频架构</span>
+            </div>
+          </div>
+          <div class="opt-row"><strong>暗房极简变体 v2</strong><span style="color:var(--accent);font-size:11px;">进入画布 →</span></div>
+        </div>
+      </aside>
+
+      <!-- Center Infinite Canvas Stage (100% Pure Neutral — Zero Color Cast) -->
+      <main class="stage-viewport" id="stageViewport">
+        <div class="onboarding-strip" id="onboardingStrip">
+          <span style="color:var(--accent)">✦</span>
+          <span data-i18n="onboard_tip">正在体验内置离线示例画布 · 点击画板元素可直接修改，连接模型后即可自由对话生成</span>
+          <button class="primary-btn" id="stripConnectBtn" style="height:24px;font-size:11px;padding:0 10px;" data-i18n="onboard_btn">2 步连接 AI 模型</button>
+        </div>
+
+        <div class="stage-world" id="stageWorld">
+          <svg class="lineage-svg" id="lineageSvg">
+            <path class="lineage-path" id="lineagePathMain" d="M 624 140 C 665 140, 665 140, 706 140" />
+          </svg>
+
+          <!-- Artboard 1 -->
+          <section class="artboard-node" id="ab-v1" style="left:64px;top:40px;">
+            <div class="artboard-chrome">
+              <div class="artboard-meta">
+                <span data-i18n="ab_v1_name">首页 · 编辑白纸风 v1</span>
+                <span class="artboard-dim tabular" data-dim-label>560 × 500</span>
+              </div>
+              <div class="artboard-toolbar">
+                <button class="ab-btn" data-toggle-interact="ab-v1">▶ <span data-i18n="btn_interact">交互</span></button>
+                <button class="ab-btn" data-open-history="ab-v1">🕒 <span data-i18n="btn_history">历史</span>(4)</button>
+                <button class="ab-btn" data-fork-ab="ab-v1">⑂ Fork</button>
+              </div>
+            </div>
+            <div class="artboard-frame" style="width:560px;">
+              <div class="interact-banner">● <span data-i18n="interact_hint">交互模式 · 按 Esc 返回设计</span></div>
+              <div class="demo-site light-ed">
+                <div class="demo-nav">
+                  <div class="demo-brand" data-fly-loc="Hero.tsx:12:4" data-el-kind="text">
+                    <span class="demo-brand-mark"></span>
+                    <span class="editable-text">Kino Studio</span>
+                  </div>
+                  <div class="demo-nav-links"><span>工作流</span><span>音频引擎</span><span>定价</span></div>
+                </div>
+                <div class="demo-hero">
+                  <div class="demo-kicker" data-fly-loc="Hero.tsx:21:6" data-el-kind="text">
+                    <span class="editable-text">Studio Release 2.4 · 无损多轨实时剪辑</span>
+                  </div>
+                  <h1 class="demo-h1" data-fly-loc="Hero.tsx:26:6" data-el-kind="text">
+                    <span class="editable-text">让每一次声音剪辑，像排布文字一样精准。</span>
+                  </h1>
+                  <p class="demo-lead" data-fly-loc="Hero.tsx:31:6" data-el-kind="text">
+                    <span class="editable-text">专为独立播客与声音设计师打造的极简桌面音频工作站。自动降噪、母带响度校准与声纹时间轴一步到位。</span>
+                  </p>
+                  <div class="demo-cta-row">
+                    <button class="demo-btn-main" data-fly-loc="Hero.tsx:38:8" data-el-kind="button">
+                      <span class="editable-text">免费下载桌面端</span>
+                    </button>
+                    <button class="demo-btn-sec" data-fly-loc="Hero.tsx:43:8" data-el-kind="button">
+                      <span class="editable-text">听一段母带对比</span>
+                    </button>
+                  </div>
+                  <div class="demo-tabs" data-interactive-tabs>
+                    <button class="demo-tab active" data-tab-target="0">声学指标</button>
+                    <button class="demo-tab" data-tab-target="1">多轨延迟</button>
+                    <button class="demo-tab" data-tab-target="2">导出规格</button>
+                  </div>
+                  <div class="demo-grid">
+                    <div class="demo-card" data-fly-loc="Metrics.tsx:18:6" data-el-kind="dynamic" data-expr="{stats.lufsTarget}">
+                      <div class="demo-card-label">动态表达式节点 · {stats.lufsTarget}</div>
+                      <div class="demo-card-val" data-tab-val-a>-16.0 LUFS</div>
+                      <div class="demo-card-sub">Apple Podcasts 标准广播响度</div>
+                    </div>
+                    <div class="demo-card" data-fly-loc="Metrics.tsx:27:6" data-el-kind="text">
+                      <div class="demo-card-label">实时声学引擎</div>
+                      <div class="demo-card-val" data-tab-val-b><span class="editable-text">0.8 ms</span></div>
+                      <div class="demo-card-sub">本地 CoreAudio 零云端延迟</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Artboard 2 -->
+          <section class="artboard-node" id="ab-v2" style="left:706px;top:40px;">
+            <div class="artboard-chrome">
+              <div class="artboard-meta">
+                <span data-i18n="ab_v2_name">暗房极简变体 v2</span>
+                <span class="artboard-origin">↳ 来自 首页 v1</span>
+                <span class="artboard-dim tabular" data-dim-label>560 × 500</span>
+              </div>
+              <div class="artboard-toolbar">
+                <button class="ab-btn" data-toggle-interact="ab-v2">▶ <span data-i18n="btn_interact">交互</span></button>
+                <button class="ab-btn" data-open-history="ab-v2">🕒 <span data-i18n="btn_history">历史</span>(2)</button>
+                <button class="ab-btn" data-fork-ab="ab-v2">⑂ Fork</button>
+              </div>
+            </div>
+            <div class="artboard-frame" style="width:560px;">
+              <div class="interact-banner">● <span data-i18n="interact_hint">交互模式 · 按 Esc 返回设计</span></div>
+              <div class="demo-site dark-ed">
+                <div class="demo-nav">
+                  <div class="demo-brand" data-fly-loc="HeroDark.tsx:12:4" data-el-kind="text">
+                    <span class="demo-brand-mark"></span>
+                    <span class="editable-text">Kino Studio</span>
+                  </div>
+                  <div class="demo-nav-links"><span>工作流</span><span>音频引擎</span><span>定价</span></div>
+                </div>
+                <div class="demo-hero">
+                  <div class="demo-kicker" data-fly-loc="HeroDark.tsx:21:6" data-el-kind="text">
+                    <span class="editable-text">Darkroom Edition · 深夜低眩光工作台</span>
+                  </div>
+                  <h1 class="demo-h1" data-fly-loc="HeroDark.tsx:26:6" data-el-kind="text">
+                    <span class="editable-text">让每一次声音剪辑，像排布文字一样精准。</span>
+                  </h1>
+                  <p class="demo-lead" data-fly-loc="HeroDark.tsx:31:6" data-el-kind="text">
+                    <span class="editable-text">为深夜混音室校准的暗房对比度。智能剔除气口停顿，一键直出播客平台广播级母带文件。</span>
+                  </p>
+                  <div class="demo-cta-row">
+                    <button class="demo-btn-main" data-fly-loc="HeroDark.tsx:38:8" data-el-kind="button">
+                      <span class="editable-text">立即体验暗房版</span>
+                    </button>
+                    <button class="demo-btn-sec" data-fly-loc="HeroDark.tsx:43:8" data-el-kind="button">
+                      <span class="editable-text">查看音频架构</span>
+                    </button>
+                  </div>
+                  <div class="demo-tabs" data-interactive-tabs>
+                    <button class="demo-tab active" data-tab-target="0">声学指标</button>
+                    <button class="demo-tab" data-tab-target="1">多轨延迟</button>
+                    <button class="demo-tab" data-tab-target="2">导出规格</button>
+                  </div>
+                  <div class="demo-grid">
+                    <div class="demo-card" data-fly-loc="MetricsDark.tsx:18:6" data-el-kind="dynamic" data-expr="{stats.noiseFloor}">
+                      <div class="demo-card-label">动态表达式节点 · {stats.noiseFloor}</div>
+                      <div class="demo-card-val" data-tab-val-a>-92 dBFS</div>
+                      <div class="demo-card-sub">神经声学底噪压制</div>
+                    </div>
+                    <div class="demo-card" data-fly-loc="MetricsDark.tsx:27:6" data-el-kind="text">
+                      <div class="demo-card-label">多轨母带导出</div>
+                      <div class="demo-card-val" data-tab-val-b><span class="editable-text">96 kHz</span></div>
+                      <div class="demo-card-sub">32-bit 浮点无损音频</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Floating In-Place Action Bar -->
+          <div class="floating-bar" id="floatingBar">
+            <div class="floating-pills">
+              <span class="f-loc-tag" id="floatLocTag">Hero.tsx:38</span>
+              <button class="f-btn ai-cta" id="floatAiBtn">✨ <span data-i18n="fl_ai">AI 局部改写</span></button>
+              <button class="f-btn" id="floatEditTextBtn" data-i18n="fl_text">改字</button>
+              <button class="f-btn" id="floatCodeBtn" data-i18n="fl_code">源码</button>
+            </div>
+            <div class="inline-ai-box" id="inlineAiBox">
+              <input class="inline-ai-input" id="inlineAiInput" placeholder="输入对该元素的修改指令，回车执行..." data-i18n-placeholder="inline_ai_ph" />
+              <button class="accent-btn" id="inlineAiRun" style="height:24px;padding:0 9px;font-size:11px;" data-i18n="btn_run">执行</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom On-Demand Snapshot Filmstrip -->
+        <div class="filmstrip" id="snapshotFilmstrip">
+          <div class="filmstrip-head">
+            <span style="display:flex;align-items:center;gap:8px;">
+              <span>🕒</span>
+              <span data-i18n="snap_title">Snapshot 时光机 · 首页 v1（内容寻址无感快照）</span>
+            </span>
+            <button class="icon-btn" id="closeFilmstripBtn" style="width:24px;height:24px;">✕</button>
+          </div>
+          <div class="filmstrip-list">
+            <div class="snap-card active" data-snap-id="s4">
+              <div class="snap-thumb"><div class="snap-bar accent"></div><div class="snap-bar"></div></div>
+              <div class="snap-meta"><strong>#4 当前 · CDP 自检修复</strong><span class="tabular" style="color:var(--text-muted)">16:18</span></div>
+              <div class="snap-actions">
+                <button class="ab-btn" data-snap-restore="s4" data-i18n="snap_restore">恢复</button>
+                <button class="ab-btn" data-snap-fork="s4">⑂ Fork 上画布</button>
+              </div>
+            </div>
+            <div class="snap-card" data-snap-id="s3">
+              <div class="snap-thumb"><div class="snap-bar" style="width:45%"></div><div class="snap-bar"></div></div>
+              <div class="snap-meta"><strong>#3 调整双栏声学指标卡</strong><span class="tabular" style="color:var(--text-muted)">16:15</span></div>
+              <div class="snap-actions">
+                <button class="ab-btn" data-snap-restore="s3" data-i18n="snap_restore">恢复</button>
+                <button class="ab-btn" data-snap-fork="s3">⑂ Fork 上画布</button>
+              </div>
+            </div>
+            <div class="snap-card" data-snap-id="s2">
+              <div class="snap-thumb"><div class="snap-bar accent" style="width:28%"></div><div class="snap-bar" style="width:76%"></div></div>
+              <div class="snap-meta"><strong>#2 切换瑞士编辑字体</strong><span class="tabular" style="color:var(--text-muted)">16:11</span></div>
+              <div class="snap-actions">
+                <button class="ab-btn" data-snap-restore="s2" data-i18n="snap_restore">恢复</button>
+                <button class="ab-btn" data-snap-fork="s2">⑂ Fork 上画布</button>
+              </div>
+            </div>
+            <div class="snap-card" data-snap-id="s1">
+              <div class="snap-thumb"><div class="snap-bar" style="width:55%"></div><div class="snap-bar" style="width:40%"></div></div>
+              <div class="snap-meta"><strong>#1 初始生成草稿</strong><span class="tabular" style="color:var(--text-muted)">16:07</span></div>
+              <div class="snap-actions">
+                <button class="ab-btn" data-snap-restore="s1" data-i18n="snap_restore">恢复</button>
+                <button class="ab-btn" data-snap-fork="s1">⑂ Fork 上画布</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- PRISMATIC COMPOSER (Dynamically hosted at Bottom Floating Dock or inside Left Panel) -->
+      <div class="composer-host" id="composerHost">
+        <!-- Studio Companion Pixel Mascot perched on top-left edge -->
+        <div class="companion-perch" id="companionPerch" title="点击切换像素伴侣角色（雨燕 / 工作室小猫）">
+          <div id="companionSvgSlot"></div>
+          <div class="companion-bubble" id="companionBubble">打盹中 · 点击切换角色或点 ⤢ 展开长文写作</div>
+        </div>
+
+        <!-- Precision Optical Telemetry Popover -->
+        <div class="optical-popover" id="opticalPopover">
+          <div class="opt-row">
+            <span class="opt-section-label" data-i18n="opt_router">分层模型路由与高可用监控</span>
+            <span class="tag live">VERIFIED · 2ms</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div class="opt-row">
+              <span>Architect <span style="color:var(--text-muted)">· Claude Sonnet</span></span>
+              <span class="tabular" style="color:var(--status-live)">TTFT 0.34s</span>
+            </div>
+            <div class="opt-row">
+              <span>Vision CDP <span style="color:var(--text-muted)">· Gemini Flash</span></span>
+              <span class="tabular" style="color:var(--text-secondary)">1 轮自愈</span>
+            </div>
+            <div class="opt-row">
+              <span data-i18n="opt_fallback">备用容灾通道</span>
+              <span class="tabular" style="color:var(--text-secondary)">2 Keys STANDBY</span>
+            </div>
+          </div>
+          <div class="opt-divider"></div>
+          <div>
+            <div class="opt-row">
+              <span>Figma Official MCP <span style="color:var(--text-muted)">(Starter)</span></span>
+              <span class="tabular">14 / 20 <span style="color:var(--text-muted)" data-i18n="opt_left">本月剩余</span></span>
+            </div>
+            <div class="opt-meter-track"><div class="opt-meter-fill" style="width:70%"></div></div>
+          </div>
+          <div>
+            <div class="opt-row">
+              <span data-i18n="opt_ctx">当前会话上下文</span>
+              <span class="tabular">42.6k / 200k · 21%</span>
+            </div>
+            <div class="opt-meter-track"><div class="opt-meter-fill live" style="width:21%"></div></div>
+          </div>
+        </div>
+
+        <!-- 1.5px Prismatic Spectral Border Input Box -->
+        <div class="prism-shell" id="prismShell">
+          <div class="prism-inner">
+            <!-- Long-Prompt / Reference Attachment Chips -->
+            <div class="attachment-chips" id="attachmentChips"></div>
+
+            <div class="composer-input-row">
+              <textarea
+                class="composer-textarea"
+                id="composerInput"
+                rows="2"
+                placeholder="描述你想设计的页面、粘贴整段 PRD 需求，或点右上 ⤢ 进入 760px 大写作模式..."
+                data-i18n-placeholder="composer_ph"
+              ></textarea>
+              <button class="icon-btn" id="expandComposerBtn" title="展开 760px 宽幅 PRD 写作大框 (Cmd+Shift+E)" style="width:26px;height:26px;flex-shrink:0;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+            </div>
+
+            <div class="composer-footer">
+              <div class="composer-left-pills">
+                <button class="round-add-btn" id="simLongPrdBtn" title="一键模拟粘贴 1,580 字长 PRD 自动折叠为芯片">+</button>
+
+                <!-- Compound Micro-Badge Pill (Skill + Element Badge + Model Tier) -->
+                <button class="compound-pill" id="skillCapsuleBtn" title="点击切换 Design Skill 基底">
+                  <span style="color:var(--accent)">✦</span>
+                  <strong id="activeSkillName">SuperDesign</strong>
+                </button>
+
+                <button class="compound-pill" id="statusMicrobar" title="点击展开精密光学路由与 Figma MCP 配额浮层">
+                  <span class="elem-badge">10Ne</span>
+                  <span>Claude Sonnet</span>
+                  <span class="tier-tag">High</span>
+                  <span style="opacity:.55;font-size:10px;">▾</span>
+                </button>
+
+                <button class="drawer-pill-btn" id="openDrawerPill">
+                  <span>☰</span>
+                  <span data-i18n="pill_drawer">对话流</span>
+                </button>
+              </div>
+
+              <div class="composer-right-pills">
+                <button class="ghost-btn" id="toggleFastBtn" style="height:26px;font-size:11px;color:var(--text-secondary);padding:0 7px;">⚡ <span data-i18n="cdp_auto">CDP 自检</span></button>
+                <button class="send-circle-btn" id="sendChatBtn" title="Send">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Progressive-Disclosure Inspector Panel -->
+      <aside class="right-panel collapsed" id="rightPanel">
+        <div class="insp-tabs">
+          <button class="insp-tab active" data-insp-tab="style" data-i18n="tab_style">样式</button>
+          <button class="insp-tab" data-insp-tab="tokens" data-i18n="tab_tokens">令牌</button>
+          <button class="insp-tab" data-insp-tab="code" data-i18n="tab_code">源码</button>
+        </div>
+
+        <div class="insp-body" id="inspTabStyle">
+          <div class="insp-section">
+            <div class="insp-section-title">
+              <span data-i18n="insp_target">选中元素</span>
+              <span class="mono" id="inspLocBadge" style="color:var(--accent)">Hero.tsx:38:8</span>
+            </div>
+            <div class="dynamic-guard" id="dynamicGuard" style="display:none;">
+              <div style="font-weight:600;color:var(--status-warn);" data-i18n="dyn_title">⚡ 动态代码表达式节点</div>
+              <div style="color:var(--text-secondary);" id="dynamicExprText"></div>
+              <button class="accent-btn" id="dynamicDelegateAiBtn" style="height:25px;font-size:11px;">✨ <span data-i18n="dyn_btn">交由 AI 定点修改</span></button>
+            </div>
+            <div class="prop-row">
+              <label class="prop-label" data-i18n="prop_text">文本内容</label>
+              <input class="prop-input" id="propText" value="" />
+            </div>
+            <div class="prop-row">
+              <label class="prop-label" data-i18n="prop_color">文字颜色</label>
+              <div class="color-field">
+                <input type="color" class="color-swatch-input" id="propColorPicker" value="#FFFFFF" />
+                <input class="prop-input tabular" id="propColorHex" value="#FFFFFF" />
+              </div>
+            </div>
+            <div class="prop-row">
+              <label class="prop-label" data-i18n="prop_bg">背景填充</label>
+              <div class="color-field">
+                <input type="color" class="color-swatch-input" id="propBgPicker" value="#2563EB" />
+                <input class="prop-input tabular" id="propBgHex" value="#2563EB" />
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-section">
+            <div class="insp-section-title" data-i18n="insp_typo">排印与几何</div>
+            <div class="prop-row"><label class="prop-label" data-i18n="prop_size">字号 (px)</label><input type="number" class="prop-input tabular" id="propFontSize" value="13" /></div>
+            <div class="prop-row"><label class="prop-label" data-i18n="prop_radius">圆角 (px)</label><input type="number" class="prop-input tabular" id="propRadius" value="10" /></div>
+            <div class="prop-row"><label class="prop-label" data-i18n="prop_pad">内边距 (px)</label><input type="number" class="prop-input tabular" id="propPadding" value="10" /></div>
+          </div>
+
+          <div class="insp-section">
+            <div class="insp-section-title" data-i18n="insp_sync">源码同步状态</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--text-secondary);">
+              <span data-i18n="sync_ast">AST 零损耗精准回写</span>
+              <span class="tag live">READY</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="insp-body" id="inspTabTokens" style="display:none;">
+          <div class="insp-section">
+            <div class="insp-section-title"><span>Project Tokens</span><span class="mono" style="font-size:10px;">tokens.json</span></div>
+            <div style="font-size:11.5px;color:var(--text-secondary);" data-i18n="tokens_desc">修改以下业务设计令牌将实时联动所有 Artboard，并在切换 Design Skill 时自动继承。</div>
+            <div class="prop-row">
+              <label class="prop-label" data-i18n="tok_accent">品牌主色</label>
+              <div class="color-field">
+                <input type="color" class="color-swatch-input" id="tokAccentPicker" value="#2563EB" />
+                <input class="prop-input tabular" id="tokAccentHex" value="#2563EB" />
+              </div>
+            </div>
+            <div class="prop-row">
+              <label class="prop-label" data-i18n="tok_radius">全局圆角</label>
+              <input type="range" id="tokRadiusRange" min="0" max="20" value="10" style="width:100%;accent-color:var(--accent);" />
+            </div>
+            <div class="chip-row" style="margin-top:4px;">
+              <button class="style-chip" data-quick-token="#2563EB">钴蓝 #2563EB</button>
+              <button class="style-chip" data-quick-token="#0D9488">松石 #0D9488</button>
+              <button class="style-chip" data-quick-token="#EA580C">信号橙 #EA580C</button>
+              <button class="style-chip" data-quick-token="#18181B">纯炭 #18181B</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="insp-body" id="inspTabCode" style="display:none;">
+          <div class="insp-section">
+            <div class="insp-section-title"><span id="codeFileName">src/components/Hero.tsx</span><span class="tag accent">AST Sync</span></div>
+            <div class="code-viewer" id="codeViewer"></div>
+            <div style="font-size:11px;color:var(--text-muted);" data-i18n="code_clean_note">* 预览期自动注入的坐标属性将在导出代码工程时 100% 剔除。</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       Modal 0: 760px Expanded Long-Prompt / PRD Writing Editor (Cmd+Shift+E)
+       ====================================================================== -->
+  <div class="modal-backdrop" id="expandedComposerModal">
+    <div class="prism-modal-wrap">
+      <div class="modal-card wide-editor">
+        <div class="modal-head">
+          <div class="modal-title">
+            <span style="color:var(--accent)">⤢</span>
+            <span data-i18n="exp_ed_title">沉浸式长篇 PRD / 提示词编辑器</span>
+            <span class="tag tabular" id="expandedCharCount">0 字</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button class="outline-btn" id="insertPrdTemplateBtn" style="height:24px;font-size:11px;" data-i18n="exp_ed_tpl">填入长 PRD 示例</button>
+            <button class="icon-btn" data-close-modal="expandedComposerModal">✕</button>
+          </div>
+        </div>
+        <div class="modal-body" style="padding:14px 18px;gap:10px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="attach-chip">🖼 reference-editorial.png <button class="chip-del">✕</button></span>
+            <span class="attach-chip">📄 brand-guidelines.md · 2.4KB <button class="chip-del">✕</button></span>
+            <span style="font-size:11px;color:var(--text-muted);" data-i18n="exp_ed_hint">支持直接拖入多张参考图或 .md / .txt 需求文档</span>
+          </div>
+          <textarea class="expanded-textarea" id="expandedTextarea" placeholder="在这里从容撰写或粘贴几千字的完整产品需求、页面模块清单、交互规则与设计约束..."></textarea>
+        </div>
+        <div class="modal-foot">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button class="outline-btn" id="foldToChipBtn" style="height:26px;font-size:11.5px;" data-i18n="exp_ed_fold">折叠为附件芯片并返回画布</button>
+            <span class="kbd">⌘⇧E</span>
+          </div>
+          <button class="primary-btn" id="expandedSendBtn" data-i18n="exp_ed_send">发送给 SuperDesign 生成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 1: 2-Step Model Setup -->
+  <div class="modal-backdrop" id="setupModal">
+    <div class="modal-card narrow">
+      <div class="modal-head">
+        <div class="modal-title">⚡ <span data-i18n="setup_title">2 步连接你的 AI 模型（本地加密存储）</span></div>
+        <button class="icon-btn" data-close-modal="setupModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="brief-label" style="margin-bottom:6px;" data-i18n="setup_step1">第一步 · 选择服务商或兼容中转</div>
+          <div class="card-grid-2" id="providerTiles">
+            <div class="select-tile active"><div class="tile-head"><span>Anthropic Claude</span><span class="tag accent">推荐</span></div><div class="tile-desc">审美与前端结构最稳</div></div>
+            <div class="select-tile"><div class="tile-head"><span>Google Gemini</span><span class="tag">多模态强</span></div><div class="tile-desc">CDP 视觉自检性价比高</div></div>
+            <div class="select-tile"><div class="tile-head"><span>OpenAI / 国内中转</span><span class="tag">兼容协议</span></div><div class="tile-desc">支持自定义 Base URL</div></div>
+            <div class="select-tile"><div class="tile-head"><span>本地 Ollama</span><span class="tag">离线</span></div><div class="tile-desc">纯本机推理零网络依赖</div></div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div class="brief-label" data-i18n="setup_step2">第二步 · 粘入 API Key（经系统 Keychain / DPAPI 加密，绝不明文落盘）</div>
+          <input class="prop-input mono" id="apiKeyInput" type="password" value="sk-ant-api03-••••••••••••••••••••9xQ" />
+          <div id="setupTestStatus" style="font-size:11.5px;color:var(--text-secondary);"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:11px;color:var(--text-muted);">🔒 Electron safeStorage</span>
+        <div style="display:flex;gap:8px;">
+          <button class="outline-btn" id="testConnBtn" data-i18n="btn_test">测试连通性</button>
+          <button class="primary-btn" id="saveConnBtn" data-i18n="btn_start_design">保存并开始创作</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Skill Hub -->
+  <div class="modal-backdrop" id="skillModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title">✦ <span data-i18n="skill_modal_title">Skill 中心 · 切换设计流基底与市场扩展</span></div>
+        <button class="icon-btn" data-close-modal="skillModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="opt-row">
+          <span class="opt-section-label" data-i18n="skill_bundled">已预置开箱设计流（离线可用）</span>
+          <label class="toggle-inline"><input type="checkbox" checked /><span data-i18n="skill_inherit">切换时继承当前 Project Tokens</span></label>
+        </div>
+        <div class="card-grid-3" id="bundledSkillTiles">
+          <div class="select-tile active" data-pick-skill="SuperDesign">
+            <div class="tile-head"><span>SuperDesign</span><span class="tag live">已激活</span></div>
+            <div class="tile-desc">代码库上下文感知、无限画布多变体探索与组件落地。</div>
+            <div class="chip-row"><span class="tag">Preset</span><span class="tag">MIT</span></div>
+          </div>
+          <div class="select-tile" data-pick-skill="ui-ux-pro-max">
+            <div class="tile-head"><span>ui-ux-pro-max</span><span class="tag">已预置</span></div>
+            <div class="tile-desc">内置色板/字体/样式知识库 + BM25 检索（断网 TS 自动兜底）。</div>
+            <div class="chip-row"><span class="tag">Preset</span><span class="tag">BM25</span></div>
+          </div>
+          <div class="select-tile" data-pick-skill="Frontend Design">
+            <div class="tile-head"><span>Frontend Design</span><span class="tag">已预置</span></div>
+            <div class="tile-desc">强美学方向承诺、防 AI-slop 约束与严格无障碍底线检查。</div>
+            <div class="chip-row"><span class="tag">Preset</span><span class="tag">A11y</span></div>
+          </div>
+        </div>
+        <div class="opt-divider"></div>
+        <div class="opt-row">
+          <span class="opt-section-label" data-i18n="skill_market">在线技能市场（高速镜像：skillhub.cn）</span>
+          <div style="display:flex;gap:6px;"><span class="tag accent">skillhub.cn</span><button class="outline-btn" id="importZipBtn" style="height:24px;font-size:11px;" data-i18n="skill_import">导入本地 ZIP / GitHub</button></div>
+        </div>
+        <input class="prop-input" id="skillSearchInput" placeholder="搜索 ClawHub / skillhub.cn 设计技能，例如：bento, slides, mobile-ui..." />
+        <div class="card-grid-2">
+          <div class="select-tile"><div class="tile-head"><span>editorial-landing-kit</span><button class="outline-btn market-install-btn" style="height:22px;font-size:11px;padding:0 8px;">安装</button></div><div class="tile-desc">面向品牌落地页的瑞士网格与编辑级字阶系统（标准 SKILL.md）。</div></div>
+          <div class="select-tile"><div class="tile-head"><span>mobile-ios-craft</span><button class="outline-btn market-install-btn" style="height:22px;font-size:11px;padding:0 8px;">安装</button></div><div class="tile-desc">高保真移动端导航与触控热区设计规范，原生兼容视口切换。</div></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:11px;color:var(--text-muted);">所有外部脚本均运行于 L1/L2 分级安全沙箱</span>
+        <button class="primary-btn" data-close-modal="skillModal" data-i18n="btn_done">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Unified Export Center -->
+  <div class="modal-backdrop" id="exportModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title">↗ <span data-i18n="exp_title">统一导出中心 · 首页 v1</span></div>
+        <button class="icon-btn" data-close-modal="exportModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="export-tabs" id="exportTabs">
+          <button class="export-tab active" data-exp-pane="figma">Figma MCP</button>
+          <button class="export-tab" data-exp-pane="png">PNG 高清图</button>
+          <button class="export-tab" data-exp-pane="svg">离线 SVG</button>
+          <button class="export-tab" data-exp-pane="code">代码工程</button>
+        </div>
+        <div class="export-pane" id="expPaneFigma" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="select-tile active" style="cursor:default;">
+            <div class="tile-head"><span>通道 1 · Figma 官方远程 MCP (mcp.figma.com)</span><span class="tag live">OAuth 已授权</span></div>
+            <div class="tile-desc">直接调用官方 <code>generate_figma_design</code>（Code to Canvas）输出带 Auto Layout 的可编辑 Figma 图层，免装插件。</div>
+            <div style="margin-top:4px;">
+              <div class="opt-row"><span style="color:var(--text-secondary)">本月席位配额（Starter 免费账号）</span><span class="tabular" id="figmaQuotaText">14 / 20 剩余</span></div>
+              <div class="opt-meter-track"><div class="opt-meter-fill" id="figmaQuotaBar" style="width:70%"></div></div>
+            </div>
+          </div>
+          <div class="select-tile">
+            <div class="tile-head"><span>通道 2 · 本地无限制桥接 MCP（WebSocket 插件）</span><span class="tag">未挂载 · 可选</span></div>
+            <div class="tile-desc">突破官方免费账号 20 次/月上限，适合高频批量出图；可在 MCP 设置中挂载 <code>cursor-talk-to-figma-mcp</code>。</div>
+          </div>
+        </div>
+        <div class="export-pane" id="expPanePng" style="display:none;flex-direction:column;gap:12px;">
+          <div class="card-grid-3">
+            <div class="select-tile"><div class="tile-head"><span>1x 标准</span><span class="tabular">1280px</span></div><div class="tile-desc">轻量分享与文档插图</div></div>
+            <div class="select-tile active"><div class="tile-head"><span>2x Retina</span><span class="tabular">2560px</span></div><div class="tile-desc">评审与演示推荐倍率</div></div>
+            <div class="select-tile"><div class="tile-head"><span>3x 超清</span><span class="tabular">3840px</span></div><div class="tile-desc">印刷级细节导出</div></div>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);">通过主进程离屏 CDP 引擎像素级渲染，导出前自动本地化所有远程图片与离线图标，杜绝白块与裂图。</div>
+        </div>
+        <div class="export-pane" id="expPaneSvg" style="display:none;flex-direction:column;gap:12px;">
+          <div class="select-tile active"><div class="tile-head"><span>免认证离线矢量兜底</span><span class="tag live">零网络依赖</span></div><div class="tile-desc">直接提取当前 Artboard 排版结构与内联矢量图标，一键复制剪贴板粘贴进 Figma 或保存为 `.svg` 文件。</div></div>
+        </div>
+        <div class="export-pane" id="expPaneCode" style="display:none;flex-direction:column;gap:12px;">
+          <div class="card-grid-2">
+            <div class="select-tile active"><div class="tile-head"><span>导出独立 Vite + React 工程</span><span class="tag live">零插桩残留</span></div><div class="tile-desc">自动剥离预览期定位属性，内化图片资产并生成干净 `package.json`。</div></div>
+            <div class="select-tile"><div class="tile-head"><span>写入挂载本地代码仓（Diff）</span><span class="tag">增量安全</span></div><div class="tile-desc">审阅变更 Diff 后直接落盘至业务仓库目标组件目录。</div></div>
+          </div>
+          <div class="diff-box">
+            <div style="color:var(--text-muted);margin-bottom:4px;">src/components/Hero.tsx (导出预览 · 已剔除 data-fly-loc)</div>
+            <div class="diff-del">- &lt;button data-fly-loc="Hero.tsx:38:8" className="btn"&gt;</div>
+            <div class="diff-add">+ &lt;button className="btn bg-blue-600 text-white"&gt;</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:11px;color:var(--text-muted);">✓ 资产防裂图管线已就绪</span>
+        <button class="primary-btn" id="runExportBtn">发送到 Figma 画布 (Code to Canvas)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Cmd+K Command Palette -->
+  <div class="modal-backdrop" id="cmdkModal">
+    <div class="modal-card narrow">
+      <input class="cmdk-input" id="cmdkInput" placeholder="输入命令：切换布局、展开 PRD 写作、切主题、切换伴侣..." />
+      <div class="cmdk-list">
+        <div class="cmdk-item" data-cmd="expand-prd"><span>展开 760px 长篇 PRD 提示词大编辑器</span><span class="kbd">⌘⇧E</span></div>
+        <div class="cmdk-item" data-cmd="lay-dock"><span>布局：Canvas Dock（满屏画布 + 底部宽坞）</span><span class="kbd">⌘1</span></div>
+        <div class="cmdk-item" data-cmd="lay-split"><span>布局：Studio Split（可拖拽宽度三栏）</span><span class="kbd">⌘2</span></div>
+        <div class="cmdk-item" data-cmd="lay-focus"><span>布局：Dialogue Focus（宽幅长文构思模式）</span><span class="kbd">⌘3</span></div>
+        <div class="cmdk-item" data-cmd="toggle-pet"><span>显示 / 隐藏像素伴侣（Studio Companion）</span><span class="kbd">Pet</span></div>
+        <div class="cmdk-item" data-cmd="skill"><span>切换 Design Skill 基底...</span><span class="kbd">S</span></div>
+        <div class="cmdk-item" data-cmd="export"><span>打开统一导出中心（PNG / Figma MCP / 工程）</span><span class="kbd">⌘E</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
