@@ -79,3 +79,29 @@ _Avoid_: 技能配置, 适配器, 主题包
 **Design Brief**:
 在 AI 正式生成 **Artboard** 前向用户呈现的结构化风格确认摘要，用于快速拍板或微调本轮创作的 **Project Tokens**、美学方向与 **Variant** 数量。
 _Avoid_: 需求单, 确认卡, 提示词草稿
+
+### 执行引擎、模型路由与安全沙箱
+
+**Design Flow**:
+由编排器驱动的零指令三段式设计流水线，串联 **Design Skill** 检索、**Design Brief** 确认与 **Artboard** 生成。
+_Avoid_: 生成流, 对话流程, 工作流管道
+
+**Model Slot**:
+按创作职责划分的模型角色槽位（`architect`、`vision`、`fast`），用于把不同能力与成本的推理任务解耦配置。
+_Avoid_: 模型类型, 角色槽, 模型档位
+
+**Model Route**:
+挂载在某个 **Model Slot** 下的单条可独立鉴权与容灾切换的模型通道。
+_Avoid_: 模型配置, API 通道, 线路
+
+**Sandbox Tier**:
+面向 **Design Skill** 工具与脚本调用的三级权限边界（`L0` 零风险读写、`L1` 受控本地脚本、`L2` 需审批的高危越界操作）。
+_Avoid_: 安全级别, 权限模式
+
+**Permission Prompt**:
+当 **Design Skill** 或执行引擎触发 `L2` 级越界操作时，挂起流程并向用户征求审批决定的交互卡片。
+_Avoid_: 授权弹窗, 风险提示框, 确认框
+
+**Skill Registry**:
+供 Fly-UI 在线检索、拉取与更新第三方 **Design Skill** 的远程技能源（默认 `skillhub.cn`，可选 `ClawHub` 或 GitHub）。
+_Avoid_: 插件市场, 商店源, 仓库源

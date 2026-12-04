@@ -3,7 +3,7 @@
 > **文档状态**：V1.1 定稿（系统架构 + UI 设计系统 + 原型 V2 完全同步版）  
 > **定位**：面向普通用户、设计师与开发者的 Local-first 桌面级 **Design Skill Studio**  
 > **目标平台**：macOS & Windows（Electron 跨平台桌面端）  
-> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
+> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
 
 ---
 
@@ -346,7 +346,7 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 
 ### 7.2 本地持久化与敏感凭证加密
 - **应用全局数据目录**（macOS `~/Library/Application Support/Fly-UI/`，Windows `%APPDATA%/Fly-UI/`）：
-  - `app.db`（SQLite，采用 `better-sqlite3` WAL 模式）：保存项目索引、**`artboards` 表（复合主键 `(project_id, id)`，持久化画板坐标、Snapshot 与静态 HTML 文本补丁）**、偏好配置、Skill 注册表缓存、MCP 服务配置与模型路由策略（不含明文密钥）；
+  - `app.db`（SQLite，采用 `better-sqlite3` WAL 模式）：按 [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) 收敛为应用全局索引与配置库，保存最近项目索引与根路径、偏好配置、**Design Skill** 注册表缓存、MCP 服务配置、多通道 **Model Route** 策略与审计日志（不含明文密钥；项目自身元数据、**Project Tokens**、会话与 **Artboard** 源码以磁盘 `.fly-ui/` 与 `artboards/` 为单一事实源）；
   - `runtimes/`：按需静默托管的便携 Python 运行环境与依赖缓存；
   - `skills/`：用户在线安装与更新后的第三方 Skill 包目录。
 - **敏感凭证零明文落盘**：所有大模型 API Key、自定义中转 Token、Figma MCP OAuth Access/Refresh Token 及第三方 MCP Auth Header，统一通过主进程 **`createSafeStorageCipher`** 适配层加密存储（优先调用 Electron 45+ 异步 `safeStorage.encryptStringAsync()` / `decryptStringAsync()` 零弃用警告，低版本运行时平滑回退至同步接口）；对需密钥的服务商前置拦截 `SECRET_REQUIRED`，当加密能力不可用时拒绝静默明文落盘。
@@ -483,8 +483,8 @@ fly-ui/
 - **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + `check-guardrails.mjs`、18 条单元测试（存储/异步兼容加密/HTML 补丁边界/IPC Zod 契约/快捷键隔离）、启用生产压缩与严格 CSP 的 `electron-vite build`，以及隔离 `FLY_UI_USER_DATA_DIR` 下实机启动 Electron 的原生 CDP 黑盒端到端验证（`tests/e2e/verify-electron.mjs`：0 Console Error、0 弃用警告、棱镜折射与空闲 `0fps`、三布局 `iframe` 零重载、叠层避让与双语零残留），并配齐 macOS + Windows 双平台 CI。
 
 ### Phase 2：Skill 引擎、安全沙箱与内置 Agent Runtime
-- **目标**：实现通用 `SKILL.md` 解析、预置三大 Skill（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 Preset 清单、对接 `skillhub.cn` / 本地导入；实现内置 Agent Runtime、分层模型路由与主备自动故障切换；落地分级安全沙箱、按需便携 Python 托管与内置 TS BM25 离线兜底；完成 `.fly-ui/` 与 `tokens.json` 项目规范。
-- **验收标准（DoD）**：普通用户输入自然语言，零命令行弹出 Design System 确认卡并生成完整页面；中途切换另一设计流基底可继承 `tokens.json`；模拟主模型 API 429 报错时自动无感切换备用 Key。
+- **目标**：实现通用 `SKILL.md` 解析、预置三大 **Design Skill**（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 **Skill Preset** 清单、对接 **Skill Registry**（`skillhub.cn` 优先）与本地导入/卸载；实现基于原生 `fetch` 四协议薄适配层的内置 Agent Runtime（[ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md)）、**Model Slot** 分层路由与多 **Model Route** 主备自动故障切换；落地 `L0`/`L1`/`L2` **Sandbox Tier** 安全沙箱与 **Permission Prompt** 审批流、按需便携 Python 托管与内置 TS BM25 离线兜底；完成以磁盘 `.fly-ui/`（含扩展 `tokens.json`、`artboards.json`、`sessions/`）为单一事实源的项目规范（[ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md)）。
+- **验收标准（DoD）**：普通用户输入自然语言，零命令行弹出动态 **Design Brief** 并在确认后生成完整自包含页面落盘渲染；中途切换另一 **Design Skill** 基底可继承或按需重置 `tokens.json`；模拟主 **Model Route** 返回 429 报错时自动冷却熔断并无感切换备用 **Model Route**；触及 `L2` 越界操作挂起弹出 **Permission Prompt** 审批且永不泄露宿主密钥环境变量。
 
 ### Phase 3：分层预览沙箱、快照变体树与防裂图管线
 - **目标**：实现静态直出 + 内置预热 React/Tailwind/Lucide 秒开预览池；支持独立新建项目与挂载已有本地代码仓双模式；落地内容寻址自动快照、一键回滚与画板变体 Fork 树；集成离线图标库与安全占位图策略。
