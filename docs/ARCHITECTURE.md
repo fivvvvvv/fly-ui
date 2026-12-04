@@ -1,8 +1,9 @@
 # Fly-UI 架构与产品设计文档（Architecture & Product Design）
 
-> **文档状态**：V1.0 定稿（需求与架构访谈共识版）  
+> **文档状态**：V1.1 定稿（系统架构 + UI 设计系统 + 原型 V2 完全同步版）  
 > **定位**：面向普通用户、设计师与开发者的 Local-first 桌面级 **Design Skill Studio**  
-> **目标平台**：macOS & Windows（Electron 跨平台桌面端）
+> **目标平台**：macOS & Windows（Electron 跨平台桌面端）  
+> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
 
 ---
 
@@ -40,13 +41,14 @@
 
 ```mermaid
 flowchart TB
-  subgraph Renderer["Renderer Process (React 19 + TS + Tailwind + Zustand)"]
-    Workbench["三栏工作台 UI & i18n / 双主题"]
-    CanvasUI["无限多画板画布 (CSS Transform + 视口控制)"]
-    IframePool["隔离预览 iframe 池 (带 DOM 点选与高亮层)"]
-    Inspector["属性检查器 / Design Tokens 面板 / 源码查看器"]
-    ChatFlow["零指令设计流面板 (简报确认卡 / 自检步骤折叠流)"]
-    SkillStoreUI["Skill 中心 & MCP / 模型配置中心"]
+  subgraph Renderer["Renderer Process (React 19 + TS + Tailwind + Radix UI + Zustand)"]
+    Workbench["三布局工作台 UI (Canvas Dock / Studio Split / Dialogue Focus) & 四套冷暖 App Theme / i18n"]
+    CanvasUI["无限多画板 Canvas Stage (CSS Transform + Design/Interact 模式 + Snapshot 胶片条)"]
+    IframePool["隔离预览 iframe 池 (带 DOM 点选、就地浮条与高亮层)"]
+    ComposerUI["三态弹性 Prismatic Composer (指针跟随 1.5px 棱镜流光 / 760px PRD 编辑器 / Studio Companion)"]
+    Inspector["右侧三标签检查器 (样式 / Project Tokens / 源码定位)"]
+    ChatFlow["零指令设计流 (Design Brief 确认卡 / CDP 自检折叠胶囊 / L2 授权卡)"]
+    SkillStoreUI["Skill 中心 & 统一导出 / MCP / 模型配置中心"]
   end
 
   subgraph Preload["Preload Bridge (contextIsolation: true)"]
@@ -365,30 +367,42 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 
 ## 8. 主工作台界面与状态架构
 
-### 8.1 可折叠三栏工作台布局
+> 完整的视觉色盘、Z 轴双环光学切边、三布局尺寸与动效规范详见 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md)，交互手感参考 [design-prototype/index.html](./design-prototype/index.html)，前端组件基座与布局视觉策略依据见 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) 与 [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md)。
+
+### 8.1 三布局无重载切换工作台（默认 `Canvas Dock`）
+工作台顶层将 **Canvas Stage** 挂载在稳定的布局锚点中，支持三种布局一键热切换（`Cmd+1 / 2 / 3`），切换时预览 `iframe` 与编辑态零重载：
+1. **`Canvas Dock`（默认满屏画布优先）**：中央舞台铺满窗口视野；底部居中悬浮 `680px` 宽幅三态弹性 **Prismatic Composer**（指针跟随 `1.5px` 棱镜流光边 + 顶缘状态联动 **Studio Companion** 像素伴侣 + 复合微徽章）；左侧对话与 **Design Brief** 以高 Z 轴分离度的毛玻璃抽屉按需滑出（抽屉打开时底部宽坞自动右移避让）；点击元素后右侧检查器渐进滑出。
+2. **`Studio Split`（可拖拽宽度的经典三栏）**：左侧栏默认 `388px`（鼠标可拖拽 `300px–560px`），内嵌紧凑单行底栏 **Prismatic Composer**；中间 **Canvas Stage**；右侧按需检查器。
+3. **`Dialogue Focus`（长篇构思与 PRD 写作模式）**：中央 `760px` 宽幅对话与 **Design Brief** 主舞台，右侧 `316px` 实时 **Artboard** 缩略预览轨（点击即跳回画布模式）。
 
 ```text
-+-----------------------------------------------------------------------------------+
-| [项目名 ▾]  [设计流基底: SuperDesign ▾]   [桌面 | 平板 | 手机]   [快照] [导出 ▾] [⚙] |
-+----------------------+-------------------------------------+----------------------+
-|  左侧栏 (可折叠)      |          中央无限画布主区            |   右侧栏 (按需呼出)   |
-|                      |                                     |                      |
-| • 画板与变体树列表    |   +-------------+  +-------------+  | [属性] [Tokens] [源码] |
-| • 设计流对话区        |   | 画板 v1     |  | 画板 v2 (Fork)|  |                      |
-|   - 风格/简报确认卡   |   | [直改][AI]  |  | [回滚][导出]  |  | • 文本内容           |
-|   - Skill步骤折叠流   |   |  (iframe)   |  |  (iframe)     |  | • 填充 / 文字色      |
-|   - CDP视觉自检结果   |   +-------------+  +-------------+  | • 字体 / 字号 / 字重  |
-| • 自然语言输入框      |                                     | • 间距 / 圆角 / 阴影  |
-|   [+参考图] [极速开关]|          (缩放 100%  自适应居中)      | • 替换图片           |
-+----------------------+-------------------------------------+----------------------+
++---------------------------------------------------------------------------------------+
+| ● ● ● [项目名 ▾]   [悬浮宽坞 | 三栏分屏 | 构思对话] [桌面|平板|手机]   [92%] [⌘K] [导出] |
++---------------------------------------------------------------------------------------+
+| [按需滑出: 悬浮对话/Brief 抽屉]                                  [按需滑出: 右侧检查器] |
+|                                                                  [样式 | 令牌 | 源码]  |
+|             +--------------------+      +--------------------+                        |
+|             | Artboard v1        | ---> | Variant v2 (Fork)  |                        |
+|             | [▶交互][🕒历史][Fork]|      | [▶交互][🕒历史][Fork]|                        |
+|             +--------------------+      +--------------------+                        |
+|                                                                                       |
+|                    🐾 (Studio Companion 栖息顶缘)                                      |
+|                ╔═════════════════════════════════════════════════╗                    |
+|                ║  680px Prismatic Composer (1.5px 指针跟随棱镜边)  ║  [⤢ 760px PRD大框]  |
+|                ║  [+] [✦ SuperDesign] [10Ne Claude ▾] [☰对话流] ↑ ║                    |
+|                ╚═════════════════════════════════════════════════╝                    |
++---------------------------------------------------------------------------------------+
 ```
+
+- **交互状态基线**：默认 `Design Mode`（选中元素显 `1.5px` 精密设计蓝选框 + 上方就地悬浮快捷条与单行内联 AI 指令框）；单画板顶栏一键切入 `Interact Mode`（翠绿边框、`Esc` 退出）；历史 **Snapshot** 不平铺画布，按需从底部呼出胶片条回滚或 `Fork`。
 
 ### 8.2 Renderer 状态切片（Zustand）与国际化
 - **Store 切片划分**：
-  - `useProjectStore`：当前项目元信息、画板列表、视口状态、快照时间线；
-  - `useCanvasStore`：画布缩放/平移矩阵、选中画板 ID、选中元素 `data-fly-loc` 及计算样式、局部框选区域坐标；
-  - `useAgentStore`：当前激活 Skill、流式消息、Design Brief 确认卡草案、工具执行与 CDP 自检步骤日志；
-  - `useSettingsStore`：模型路由表、已装 Skill 列表、MCP 连接状态、中英双语（`i18next`）与深浅主题（CSS Variables 驱动）。
+  - `useProjectStore`：当前项目元信息、**Artboard** / **Variant** 列表、视口规格、**Project Tokens** 与 **Snapshot** 时间线；
+  - `useCanvasStore`：舞台缩放/平移矩阵、`Design Mode` / `Interact Mode` 状态、选中画板与元素 `data-fly-loc` 及计算样式、就地悬浮操作条状态；
+  - `useAgentStore`：当前激活 **Design Skill**、流式消息、**Design Brief** 确认卡草案、长提示词附件芯片列表、工具执行与 CDP 自检步骤日志、L2 安全授权队列；
+  - `useWorkbenchStore`：当前布局模式（`dock | split | focus`）、抽屉/检查器开关、Split 左栏宽度、`760px` 大写作浮层状态、**Studio Companion** 角色与情绪态；
+  - `useSettingsStore`：模型路由表、已装 Skill 列表、MCP 连接与配额状态、中英双语（`i18next`）、四套冷暖 **App Theme**（`obsidian | warm | crystal | alabaster`）与像素伴侣显隐开关。
 
 ---
 
@@ -398,8 +412,14 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 
 ```text
 fly-ui/
+├── AGENTS.md                       # Agent 工作流与仓库约定入口
+├── GLOSSARY.md                     # 单上下文项目领域词汇表
 ├── docs/
-│   └── ARCHITECTURE.md             # 本文档
+│   ├── ARCHITECTURE.md             # 本文档（系统总体架构与实施路线图）
+│   ├── DESIGN_SYSTEM.md            # UI 设计系统规范（四套色盘、三布局、棱镜与伴侣标尺）
+│   ├── adr/                        # 架构决策记录（0001, 0002, ...）
+│   ├── agents/                     # Agent 技能与 Issue Tracker 操作约定
+│   └── design-prototype/           # 已验收的 V2 五场景高保真可交互视觉原型
 ├── resources/                      # 打包随应用分发的静态资源
 │   ├── skills/                     # 合规预置开源 Skill 初始包及 Preset 清单
 │   │   ├── ui-ux-pro-max/
@@ -410,9 +430,9 @@ fly-ui/
 │   ├── shared/                     # Main & Renderer 共享契约（纯 TS，零 Node/DOM 依赖）
 │   │   ├── types/                  # Project, Artboard, Tokens, Skill, MCP, ModelRoute 类型
 │   │   ├── ipc/                    # 强类型 IPC 通道定义与校验 Schema (Zod)
-│   │   └── constants/              # 默认预设、视口规格、错误码
+│   │   └── constants/              # 默认预设、视口规格、四套 App Theme 与错误码
 │   ├── main/                       # Electron 主进程（核心引擎）
-│   │   ├── index.ts                # 应用生命周期、窗口与安全策略初始化
+│   │   ├── index.ts                # 应用生命周期、无边框融合窗口与安全策略初始化
 │   │   ├── ipc/                    # 按领域拆分的 IPC Handlers
 │   │   ├── agent/                  # 内置 Agent Runtime、Orchestrator、Tool Registry、ModelRouter
 │   │   ├── skill/                  # SKILL.md 解析、SkillHub/ClawHub/GitHub 客户端、Preset 适配器、TS BM25 兜底
@@ -425,16 +445,19 @@ fly-ui/
 │   │   └── storage/                # SQLite 配置存储、safeStorage 密钥库、.fly-ui/ 内容寻址快照仓
 │   ├── preload/
 │   │   └── index.ts                # contextBridge 安全暴露 window.flyApi
-│   └── renderer/                   # React 19 + Tailwind CSS + Zustand 前端工作台
-│       ├── app/                    # 顶层布局、主题、i18n 初始化
+│   └── renderer/                   # React 19 + Tailwind CSS + Radix UI + Zustand 前端工作台
+│       ├── app/                    # 顶层布局、四套 App Theme、i18n 初始化与全局快捷键
+│       ├── components/
+│       │   └── ui/                 # Radix 无头原语 + studio-controls 精密设计工具控件集
 │       ├── features/
-│       │   ├── workbench/          # 可折叠三栏框架与顶栏控制条
-│       │   ├── canvas/             # 无限画布引擎、画板卡片、iframe 桥接高亮与局部框选
-│       │   ├── inspector/          # 元素属性面板、Design Tokens 调色板、源码只读/编辑视图
-│       │   ├── design-flow/        # 对话流、Design Brief 确认卡、步骤折叠条、授权确认弹窗
-│       │   ├── skill-hub/          # Skill 市场检索、一键安装/切换/导入界面
+│       │   ├── workbench/          # 融合顶栏、三布局无重载容器 (Dock / Split / Focus) 与命令面板
+│       │   ├── composer/           # 三态弹性 Prismatic Composer、760px PRD 编辑器与 Studio Companion
+│       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片、Design/Interact 模式与 Snapshot 胶片条
+│       │   ├── inspector/          # 右侧三标签检查器 (样式 / Project Tokens / 源码定位)
+│       │   ├── design-flow/        # 对话抽屉、Design Brief 确认卡、CDP 自检胶囊、L2 安全授权卡
+│       │   ├── skill-hub/          # Skill 市场检索、一键安装/切换/导入弹窗
 │       │   ├── export-modal/       # PNG/SVG/Figma MCP/代码工程统一导出面板
-│       │   └── settings/           # 首次启动模型配置向导、分层路由容灾、MCP 宿主管理
+│       │   └── settings/           # 按需 2 步模型连接卡、分层路由容灾、精密光学仪表与 MCP 宿主管理
 │       └── stores/                 # Zustand 状态切片
 ├── electron.vite.config.ts
 ├── electron-builder.yml            # macOS (dmg/arm64+x64) & Windows (nsis) 打包配置
@@ -447,9 +470,9 @@ fly-ui/
 
 按“先打通主链路、再叠加高可用与可视化编辑、最后打通全链路导出与打包”的原则划分为 6 个可独立验收的阶段：
 
-### Phase 1：桌面底座、配置安全与无限画布骨架
-- **目标**：初始化 `electron-vite` + React 19 + TS + Tailwind + Zustand 工程；完成可折叠三栏工作台、中英双语、深浅双主题；实现 SQLite 全局存储与 `safeStorage` 密钥加密；落地自研无限画布与隔离 `iframe` 多画板预览骨架。
-- **验收标准（DoD）**：在 macOS 稳定启动桌面窗口，API Key 加密落盘，画布可同时承载 3 张静态 HTML 画板并 60fps 平滑缩放、切换桌面/手机视口。
+### Phase 1：桌面底座、配置安全、多布局 UI 与无限画布骨架
+- **目标**：初始化 `electron-vite` + React 19 + TS + Tailwind + Radix UI + Zustand 工程；严格按 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) 与 V2 原型落地融合式无边框顶栏、**三布局无重载切换（`Canvas Dock` / `Studio Split` / `Dialogue Focus`）**、四套冷暖中性 **App Theme** 与中英双语；实现三态弹性 **Prismatic Composer**（指针跟随 `1.5px` 棱镜边、`760px` PRD 大写作浮层、超长粘贴芯片化）与状态联动 **Studio Companion**；落地 SQLite 全局存储、`safeStorage` 系统级密钥加密与 2 步模型连接卡；完成自研无限 **Canvas Stage**（支持 `Design Mode` / `Interact Mode` 切换）与隔离 `iframe` 多画板本地静态预览骨架（附离线内置示例项目）。
+- **验收标准（DoD）**：在 macOS 稳定启动无边框融合窗口，API Key 经 `safeStorage` 加密落盘；三布局切换时画板 `iframe` 零重载、四套主题与中英双语实时热切换；画布可同时承载 2~3 张隔离 `iframe` 静态 HTML 画板并 60fps 平滑缩放、切换桌面/平板/手机视口。
 
 ### Phase 2：Skill 引擎、安全沙箱与内置 Agent Runtime
 - **目标**：实现通用 `SKILL.md` 解析、预置三大 Skill（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 Preset 清单、对接 `skillhub.cn` / 本地导入；实现内置 Agent Runtime、分层模型路由与主备自动故障切换；落地分级安全沙箱、按需便携 Python 托管与内置 TS BM25 离线兜底；完成 `.fly-ui/` 与 `tokens.json` 项目规范。

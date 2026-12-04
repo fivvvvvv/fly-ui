@@ -387,16 +387,19 @@
       // Mount Prismatic Composer directly inside workbench so it floats centered at bottom
       wb.appendChild(composer);
       leftPanel.classList.add('drawer-closed');
+      wb.classList.remove('drawer-open');
       $('#toggleLeftBtn').classList.remove('active');
     } else if (mode === 'split') {
       // Mount Prismatic Composer cleanly inside Left Sidebar footer
       $('#sidebarComposerSlot').appendChild(composer);
       leftPanel.classList.remove('drawer-closed');
+      wb.classList.remove('drawer-open');
       $('#toggleLeftBtn').classList.add('active');
     } else if (mode === 'focus') {
       // Mount Prismatic Composer inside Wide Centered Dialogue Stage
       $('#sidebarComposerSlot').appendChild(composer);
       leftPanel.classList.remove('drawer-closed');
+      wb.classList.remove('drawer-open');
       $('#toggleLeftBtn').classList.add('active');
       clearSelection(true);
     }
@@ -468,8 +471,8 @@
     const minX = 64;
     const maxX = 1266;
     const contentW = maxX - minX;
-    // Reserve breathing room for bottom floating Prismatic Composer in Dock mode
-    const bottomReserve = state.layout === 'dock' ? 148 : 32;
+    // Reserve breathing room for bottom floating Prismatic Composer + attachment chip + pixel companion in Dock mode
+    const bottomReserve = state.layout === 'dock' ? 204 : 32;
     const availH = Math.max(300, vp.height - bottomReserve);
     const scaleW = (vp.width - 56) / contentW;
     const scaleH = (availH - 40) / 560;
@@ -752,6 +755,7 @@
     // Left Drawer Toggle
     function toggleLeftDrawer() {
       const closed = $('#leftPanel').classList.toggle('drawer-closed');
+      $('#workbench').classList.toggle('drawer-open', state.layout === 'dock' && !closed);
       $('#toggleLeftBtn').classList.toggle('active', !closed);
       if (state.layout === 'split') setTimeout(fitStage, 180);
     }
@@ -759,6 +763,7 @@
     $('#openDrawerPill').addEventListener('click', toggleLeftDrawer);
     $('#closeDrawerBtn').addEventListener('click', () => {
       $('#leftPanel').classList.add('drawer-closed');
+      $('#workbench').classList.remove('drawer-open');
       $('#toggleLeftBtn').classList.remove('active');
     });
 
@@ -1109,8 +1114,64 @@
     });
   }
 
+  // =========================================================================
+  // Pointer-Tracked Prismatic Rim Light (Zero idle rAF, 100% reactive to cursor)
+  // =========================================================================
+  function bindPointerTrackedPrism() {
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    function updateSurface(el, clientX, clientY) {
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+
+      // Distance from pointer to nearest point on box border (0 when inside)
+      const dx = Math.max(rect.left - clientX, 0, clientX - rect.right);
+      const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
+      const dist = Math.hypot(dx, dy);
+      const reach = 220;
+      const prox = Math.max(0, 1 - dist / reach);
+
+      el.style.setProperty('--prism-prox', prox.toFixed(3));
+      if (prox > 0) {
+        el.style.setProperty('--mx', `${x.toFixed(1)}px`);
+        el.style.setProperty('--my', `${y.toFixed(1)}px`);
+        const angle = Math.atan2(y - cy, x - cx) * (180 / Math.PI) + 90;
+        el.style.setProperty('--prism-angle', `${angle.toFixed(1)}deg`);
+      }
+    }
+
+    function flush() {
+      rafId = 0;
+      updateSurface($('#prismShell'), lastX, lastY);
+      const modal = $('#expandedComposerModal');
+      if (modal && modal.classList.contains('open')) {
+        updateSurface($('.prism-modal-wrap', modal), lastX, lastY);
+      }
+    }
+
+    window.addEventListener('pointermove', (e) => {
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!rafId) rafId = requestAnimationFrame(flush);
+    }, { passive: true });
+
+    document.addEventListener('pointerleave', () => {
+      const shell = $('#prismShell');
+      if (shell) shell.style.setProperty('--prism-prox', '0');
+    });
+  }
+
   // Boot into spacious Canvas Dock with Prismatic Composer & Pixel Companion
   bindEvents();
+  bindPointerTrackedPrism();
   applyLang('zh');
   setTheme('obsidian');
   renderCompanionSprite();

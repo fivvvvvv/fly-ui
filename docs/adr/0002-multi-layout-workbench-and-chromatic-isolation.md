@@ -11,4 +11,4 @@
 ## Consequences
 
 - 工作台渲染壳需将 **Canvas Stage** 挂载在稳定的布局锚点中，切换三种布局仅改变外围容器尺寸与抽屉停靠形态，确保预览 `iframe` 与编辑状态绝不因切布局而重新初始化。
-- **Prismatic Composer** 流光动效与 **Studio Companion** 均须在空闲态保持 `0fps` 静止并支持一键关闭。
+- **Prismatic Composer** 的 1.5px 棱镜光谱描边采用随鼠标指针坐标实时折射的交互方式（仅在 AI 生成/自检态主动流转），与 **Studio Companion** 一同保证空闲态 `0fps` 静止并支持一键关闭。
