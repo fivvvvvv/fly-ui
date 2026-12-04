@@ -3,6 +3,8 @@ import { dirname, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { ERROR_CODES } from '@shared/constants/workbench'
 
+const DEFAULT_INVALID_ARCHIVE_CODE = 'INVALID_ARCHIVE'
+
 export interface ZipEntryMeta {
   rawName: string
   isDirectory: boolean
@@ -31,6 +33,7 @@ export interface SafeZipExtractOptions {
   maxEntries?: number
   maxEntryBytes?: number
   maxTotalBytes?: number
+  invalidArchiveCode?: string
   detectRootWrapper?: (entries: Array<{ entry: ZipEntryMeta; segments: string[] }>) => boolean
   ignoreTopLevelDirs?: string[]
   preserveExecutableBits?: boolean
@@ -82,15 +85,21 @@ function findEocdOffset(buf: Buffer): number {
 
 export function parseZipDirectory(
   buf: Buffer,
-  limits?: { maxEntries?: number; maxEntryBytes?: number; maxTotalBytes?: number },
+  limits?: {
+    maxEntries?: number
+    maxEntryBytes?: number
+    maxTotalBytes?: number
+    invalidArchiveCode?: string
+  },
 ): ZipEntryMeta[] {
   const maxEntries = limits?.maxEntries ?? 2000
   const maxEntryBytes = limits?.maxEntryBytes ?? 64 * 1024 * 1024
   const maxTotalBytes = limits?.maxTotalBytes ?? 256 * 1024 * 1024
+  const invalidCode = limits?.invalidArchiveCode ?? DEFAULT_INVALID_ARCHIVE_CODE
 
   if (buf.length < 22) {
     throw new ZipSecurityError(
-      ERROR_CODES.INVALID_SKILL,
+      invalidCode,
       '无效的 .zip 压缩包文件（文件过小）',
       'Invalid .zip archive (buffer too small)',
     )
@@ -99,7 +108,7 @@ export function parseZipDirectory(
   const eocdOffset = findEocdOffset(buf)
   if (eocdOffset < 0) {
     throw new ZipSecurityError(
-      ERROR_CODES.INVALID_SKILL,
+      invalidCode,
       '无效的 .zip 压缩包（缺少中央目录签名）',
       'Invalid .zip archive (missing End of Central Directory)',
     )
@@ -119,7 +128,7 @@ export function parseZipDirectory(
 
   if (centralDirOffset + centralDirSize > buf.length) {
     throw new ZipSecurityError(
-      ERROR_CODES.INVALID_SKILL,
+      invalidCode,
       '无效的 .zip 压缩包（中央目录越界）',
       'Invalid .zip archive (central directory out of bounds)',
     )
@@ -132,7 +141,7 @@ export function parseZipDirectory(
   for (let i = 0; i < entryCount; i += 1) {
     if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) {
       throw new ZipSecurityError(
-        ERROR_CODES.INVALID_SKILL,
+        invalidCode,
         '无效的 .zip 压缩包（中央目录头损坏）',
         'Invalid .zip archive (corrupt central directory header)',
       )
@@ -153,7 +162,7 @@ export function parseZipDirectory(
     const nameEnd = nameStart + nameLen
     if (nameEnd > buf.length) {
       throw new ZipSecurityError(
-        ERROR_CODES.INVALID_SKILL,
+        invalidCode,
         '无效的 .zip 压缩包（文件名越界）',
         'Invalid .zip archive (filename out of bounds)',
       )
@@ -200,11 +209,16 @@ export function parseZipDirectory(
   return entries
 }
 
-function readZipEntryPayload(buf: Buffer, entry: ZipEntryMeta, maxEntryBytes: number): Buffer {
+function readZipEntryPayload(
+  buf: Buffer,
+  entry: ZipEntryMeta,
+  maxEntryBytes: number,
+  invalidCode: string,
+): Buffer {
   const loc = entry.localHeaderOffset
   if (loc + 30 > buf.length || buf.readUInt32LE(loc) !== 0x04034b50) {
     throw new ZipSecurityError(
-      ERROR_CODES.INVALID_SKILL,
+      invalidCode,
       `无效的 .zip 压缩包条目头 (${entry.rawName})`,
       `Invalid .zip local header for "${entry.rawName}"`,
     )
@@ -216,7 +230,7 @@ function readZipEntryPayload(buf: Buffer, entry: ZipEntryMeta, maxEntryBytes: nu
   const dataEnd = dataStart + entry.compressedSize
   if (dataEnd > buf.length) {
     throw new ZipSecurityError(
-      ERROR_CODES.INVALID_SKILL,
+      invalidCode,
       `无效的 .zip 压缩包数据越界 (${entry.rawName})`,
       `Invalid .zip entry data bounds for "${entry.rawName}"`,
     )
@@ -239,7 +253,7 @@ function readZipEntryPayload(buf: Buffer, entry: ZipEntryMeta, maxEntryBytes: nu
   }
 
   throw new ZipSecurityError(
-    ERROR_CODES.INVALID_SKILL,
+    invalidCode,
     `不支持的 .zip 压缩算法 (${entry.compressionMethod})`,
     `Unsupported .zip compression method (${entry.compressionMethod})`,
   )
@@ -253,12 +267,18 @@ export function extractZipBufferSafe(
   const maxEntries = options?.maxEntries ?? 2000
   const maxEntryBytes = options?.maxEntryBytes ?? 64 * 1024 * 1024
   const maxTotalBytes = options?.maxTotalBytes ?? 256 * 1024 * 1024
+  const invalidCode = options?.invalidArchiveCode ?? DEFAULT_INVALID_ARCHIVE_CODE
   const ignoreTopLevel = new Set(options?.ignoreTopLevelDirs ?? ['__MACOSX'])
 
-  const entries = parseZipDirectory(zipBuffer, { maxEntries, maxEntryBytes, maxTotalBytes })
+  const entries = parseZipDirectory(zipBuffer, {
+    maxEntries,
+    maxEntryBytes,
+    maxTotalBytes,
+    invalidArchiveCode: invalidCode,
+  })
   if (entries.length === 0) {
     throw new ZipSecurityError(
-      ERROR_CODES.INVALID_SKILL,
+      invalidCode,
       '压缩包为空，未找到任何文件',
       'Archive is empty',
     )
@@ -303,7 +323,7 @@ export function extractZipBufferSafe(
     }
 
     mkdirSync(dirname(destPath), { recursive: true })
-    const payload = readZipEntryPayload(zipBuffer, entry, maxEntryBytes)
+    const payload = readZipEntryPayload(zipBuffer, entry, maxEntryBytes, invalidCode)
     writeFileSync(destPath, payload)
     if (options?.preserveExecutableBits && process.platform !== 'win32' && (entry.unixMode & 0o111) !== 0) {
       chmodSync(destPath, 0o755)

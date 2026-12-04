@@ -124,6 +124,40 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     }
   }
 
+  private launchBackgroundRun(options: {
+    runId: string
+    projectId: string
+    errorPrefixZh: string
+    errorPrefixEn: string
+    task: (signal: AbortSignal) => Promise<void>
+  }): AgentRunResult {
+    const { runId, projectId, errorPrefixZh, errorPrefixEn, task } = options
+    const controller = new AbortController()
+    this.activeControllers.set(runId, controller)
+    this.deps.onRunProjectBound?.(runId, projectId)
+
+    void (async () => {
+      try {
+        await task(controller.signal)
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
+          return
+        }
+        const detail = err instanceof Error ? err.message : String(err)
+        this.emit({
+          runId,
+          type: 'error',
+          message: `${errorPrefixZh}：${detail}`,
+          messageEn: `${errorPrefixEn}: ${detail}`,
+        })
+      } finally {
+        this.activeControllers.delete(runId)
+      }
+    })()
+
+    return { runId }
+  }
+
   async sendPrompt(params: AgentSendPromptParams): Promise<AgentRunResult> {
     const runId = `run-${randomUUID().slice(0, 8)}`
     const ready = await this.ensureModelConfigured('architect', runId)
@@ -137,12 +171,12 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       attachmentLabels: params.attachmentLabels,
     })
 
-    const controller = new AbortController()
-    this.activeControllers.set(runId, controller)
-    this.deps.onRunProjectBound?.(runId, params.projectId)
-
-    void (async () => {
-      try {
+    return this.launchBackgroundRun({
+      runId,
+      projectId: params.projectId,
+      errorPrefixZh: 'Design Flow 运行失败',
+      errorPrefixEn: 'Design Flow failed',
+      task: async (signal) => {
         const brief = await this.orchestrator.runStage1Brief({
           runId,
           projectId: params.projectId,
@@ -155,10 +189,10 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetMode: params.targetMode,
           targetArtboardId: params.targetArtboardId,
           targetLoc: params.targetLoc,
-          signal: controller.signal,
+          signal,
         })
 
-        if (params.fastSkip && !controller.signal.aborted) {
+        if (params.fastSkip && !signal.aborted) {
           await this.orchestrator.runStage2Generation({
             runId,
             projectId: params.projectId,
@@ -167,26 +201,11 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
             targetMode: params.targetMode,
             targetArtboardId: params.targetArtboardId,
             targetLoc: params.targetLoc,
-            signal: controller.signal,
+            signal,
           })
         }
-      } catch (err) {
-        if (controller.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
-          return
-        }
-        const detail = err instanceof Error ? err.message : String(err)
-        this.emit({
-          runId,
-          type: 'error',
-          message: `Design Flow 运行失败：${detail}`,
-          messageEn: `Design Flow failed: ${detail}`,
-        })
-      } finally {
-        this.activeControllers.delete(runId)
-      }
-    })()
-
-    return { runId }
+      },
+    })
   }
 
   async confirmBrief(params: AgentConfirmBriefParams): Promise<AgentRunResult> {
@@ -202,12 +221,12 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       textEn: `Confirmed Design Brief (${params.variantCount} Variant(s))`,
     })
 
-    const controller = new AbortController()
-    this.activeControllers.set(runId, controller)
-    this.deps.onRunProjectBound?.(runId, params.projectId)
-
-    void (async () => {
-      try {
+    return this.launchBackgroundRun({
+      runId,
+      projectId: params.projectId,
+      errorPrefixZh: 'Stage 2 生成失败',
+      errorPrefixEn: 'Stage 2 generation failed',
+      task: async (signal) => {
         await this.orchestrator.runStage2Generation({
           runId,
           projectId: params.projectId,
@@ -218,30 +237,15 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetMode: params.targetMode,
           targetArtboardId: params.targetArtboardId,
           targetLoc: params.targetLoc,
-          signal: controller.signal,
+          signal,
         })
-      } catch (err) {
-        if (controller.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
-          return
-        }
-        const detail = err instanceof Error ? err.message : String(err)
-        this.emit({
-          runId,
-          type: 'error',
-          message: `Stage 2 生成失败：${detail}`,
-          messageEn: `Stage 2 generation failed: ${detail}`,
-        })
-      } finally {
-        this.activeControllers.delete(runId)
-      }
-    })()
-
-    return { runId }
+      },
+    })
   }
 
   async selectAreaForAI(params: AgentScopedEditParams): Promise<AgentRunResult> {
     const runId = `run-${randomUUID().slice(0, 8)}`
-    const ready = await this.ensureModelConfigured('architect', runId)
+    const ready = await this.ensureModelConfigured('fast', runId)
     if (!ready) {
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
@@ -253,12 +257,12 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       textEn: `Scoped AI iteration (${params.loc}): ${params.instruction}`,
     })
 
-    const controller = new AbortController()
-    this.activeControllers.set(runId, controller)
-    this.deps.onRunProjectBound?.(runId, params.projectId)
-
-    void (async () => {
-      try {
+    return this.launchBackgroundRun({
+      runId,
+      projectId: params.projectId,
+      errorPrefixZh: '局部 AI 迭代失败',
+      errorPrefixEn: 'Scoped AI iteration failed',
+      task: async (signal) => {
         await this.orchestrator.runStage2Generation({
           runId,
           projectId: params.projectId,
@@ -267,25 +271,10 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetMode: 'iterate',
           targetArtboardId: params.artboardId,
           targetLoc: params.loc,
-          signal: controller.signal,
+          signal,
         })
-      } catch (err) {
-        if (controller.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
-          return
-        }
-        const detail = err instanceof Error ? err.message : String(err)
-        this.emit({
-          runId,
-          type: 'error',
-          message: `局部 AI 迭代失败：${detail}`,
-          messageEn: `Scoped AI iteration failed: ${detail}`,
-        })
-      } finally {
-        this.activeControllers.delete(runId)
-      }
-    })()
-
-    return { runId }
+      },
+    })
   }
 
   cancelRun(runId: string): boolean {

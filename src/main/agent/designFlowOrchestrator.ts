@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { ERROR_CODES } from '@shared/constants/workbench'
+import { ERROR_CODES, type ModelRoleSlot } from '@shared/constants/workbench'
 import type {
   AgentPhaseStep,
   AgentStreamEvent,
@@ -185,6 +185,11 @@ export class DesignFlowOrchestrator {
           const query = typeof args.query === 'string' ? args.query : 'design'
           const category = typeof args.category === 'string' ? args.category : undefined
           const limit = typeof args.limit === 'number' ? Math.min(10, Math.max(1, args.limit)) : 5
+          const prefs = this.deps.database.getPreferences()
+          const configuredMirrorUrl =
+            prefs.pythonMirrorUrl?.trim() ||
+            this.deps.env?.FLY_UI_PYTHON_MIRROR_URL?.trim() ||
+            undefined
           const result = await runSkillScriptWithFallback({
             skill,
             scriptRelPath: 'scripts/search.py',
@@ -195,7 +200,8 @@ export class DesignFlowOrchestrator {
             userDataPath: this.deps.userDataPath,
             runId,
             trustMode: this.getTrustMode(),
-            autoInstallPython: false,
+            autoInstallPython: Boolean(configuredMirrorUrl),
+            pythonMirrorUrl: configuredMirrorUrl,
             approvalManager: this.deps.approvalManager,
             emitEvent: this.deps.emitEvent,
             signal,
@@ -447,10 +453,7 @@ export class DesignFlowOrchestrator {
           ? rawVariantCount
           : 2
 
-    const resolvedAccent =
-      tokenMode === 'reset'
-        ? (validatedPayload.accent ?? effectiveAccent)
-        : (validatedPayload.accent ?? effectiveAccent)
+    const resolvedAccent = validatedPayload.accent ?? effectiveAccent
 
     const briefDraft: DesignBriefDraft = DesignBriefDraftSchema.parse({
       id: `brief-${randomUUID().slice(0, 8)}`,
@@ -722,9 +725,11 @@ export class DesignFlowOrchestrator {
 
     const userPrompt = params.prompt ?? brief?.prompt ?? 'Generate high-craft UI Artboards'
 
+    const stage2RoleSlot: ModelRoleSlot =
+      targetMode === 'iterate' && targetLoc ? 'fast' : 'architect'
     const reactResult = await runBoundedReActLoop({
       modelRouter: this.deps.modelRouter,
-      roleSlot: 'architect',
+      roleSlot: stage2RoleSlot,
       systemPrompt: stage2SystemPrompt,
       initialMessages: [{ role: 'user', content: userPrompt }],
       tools: [writeArtboardTool, ...baseTools],
@@ -762,16 +767,7 @@ export class DesignFlowOrchestrator {
         }
       } catch {
         // If write_artboard_files already staged valid HTML, summary text may be plain prose
-        if (finalItems.length === 0 && reactResult.text.includes('<html')) {
-          finalItems = [
-            {
-              title: brief?.title ?? '生成画框 v1',
-              titleEn: brief?.titleEn ?? 'Generated Artboard v1',
-              themeMode: 'light',
-              html: sanitizeSelfContainedHtml(reactResult.text, previewTokens),
-            },
-          ]
-        } else if (finalItems.length === 0) {
+        if (finalItems.length === 0) {
           throw new Error('Stage 2 did not produce valid Artboard HTML via tool or JSON output')
         }
       }

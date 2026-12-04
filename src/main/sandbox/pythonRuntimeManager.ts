@@ -234,7 +234,7 @@ export class PythonRuntimeManager {
           ok: false,
           pythonPath: null,
           errorCode: 'CHECKSUM_MISMATCH',
-          message: '便携 Python 校验和 mismatch，已拒绝安装',
+          message: '便携 Python 校验和不匹配，已拒绝安装',
           messageEn: 'Portable Python SHA-256 checksum mismatch',
         }
       }

@@ -40,6 +40,7 @@ interface SettingsState {
   setCompanionSpecies: (species: CompanionSpecies) => Promise<void>
   toggleCdpAudit: () => Promise<void>
   setTrustMode: (enabled: boolean) => Promise<void>
+  setPythonMirrorUrl: (url: string) => Promise<void>
   saveModelConnection: (input: SaveModelConnectionInput) => Promise<ModelRouteConfig>
   toggleModelRouteEnabled: (routeId: string) => Promise<void>
   moveModelRoutePriority: (routeId: string, direction: 'up' | 'down') => Promise<void>
@@ -156,6 +157,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setTrustMode: async (enabled) => {
     set((s) => ({ preferences: { ...s.preferences, trustMode: enabled } }))
     const updated = await window.flyApi.settings.setPreferences({ trustMode: enabled })
+    set({ preferences: updated })
+  },
+
+  setPythonMirrorUrl: async (url) => {
+    const trimmed = url.trim()
+    const updated = await window.flyApi.settings.setPreferences({ pythonMirrorUrl: trimmed })
     set({ preferences: updated })
   },
 

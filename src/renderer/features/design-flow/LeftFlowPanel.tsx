@@ -5,6 +5,11 @@ import type { PermissionOperationKind, SkillPresetQuickControl } from '@shared/t
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+import {
+  type BriefControlUpdateResult,
+  computeBriefControlUpdate,
+  computeBriefPaletteUpdate,
+} from './briefControls'
 
 interface LeftFlowPanelProps {
   onFocusArtboard: (artboardId: string) => void
@@ -63,24 +68,56 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const hasPaletteControl = quickControls.some((c) => c.type === 'color-palette')
   const hasVariantControl = quickControls.some((c) => c.type === 'variant-count')
 
-  const updateControlValue = (ctrl: SkillPresetQuickControl, val: unknown) => {
-    if (!briefDraft) return
-    const nextValues = { ...(briefDraft.controlValues ?? {}), [ctrl.key]: val }
-    const patch: Partial<typeof briefDraft> = { controlValues: nextValues }
-    if (ctrl.type === 'variant-count') {
-      const n = Number(val)
-      if (n === 1 || n === 2 || n === 3) patch.variantCount = n
-    } else if (ctrl.type === 'color-palette' && typeof val === 'string') {
-      patch.accent = val
-      updateProjectTokens({ accent: val }).catch(() => {})
-    } else if (
-      ctrl.key === 'aestheticDirection' ||
-      ctrl.key === 'styleDirection' ||
-      ctrl.key === 'aestheticPosture'
-    ) {
-      patch.direction = String(val)
+  const applyBriefUpdateResult = (result: BriefControlUpdateResult) => {
+    setBriefDraft(result.briefPatch)
+    if (result.tokenPatch) {
+      updateProjectTokens(result.tokenPatch).catch(() => {})
     }
-    setBriefDraft(patch)
+  }
+
+  const selectBriefPalette = (hex: string, paletteName: string, ctrl?: SkillPresetQuickControl) => {
+    if (!briefDraft) return
+    const result = ctrl
+      ? computeBriefControlUpdate(briefDraft, ctrl, hex, paletteName)
+      : computeBriefPaletteUpdate(briefDraft, hex, paletteName)
+    applyBriefUpdateResult(result)
+  }
+
+  const updateControlValue = (ctrl: SkillPresetQuickControl, val: unknown, paletteName?: string) => {
+    if (!briefDraft) return
+    applyBriefUpdateResult(computeBriefControlUpdate(briefDraft, ctrl, val, paletteName))
+  }
+
+  const renderPaletteStrip = (label: string, ctrl?: SkillPresetQuickControl, testId?: string) => {
+    if (!briefDraft) return null
+    return (
+      <div key={ctrl?.key ?? 'fallback-palette'} className="brief-row" data-testid={testId}>
+        <div className="brief-label">
+          <span>{label}</span>
+          <span className="tabular">{briefDraft.accent}</span>
+        </div>
+        <div className="palette-strip">
+          {BRIEF_PALETTES.map((pal) => {
+            const selected = briefDraft.accent.toUpperCase() === pal.hex
+            return (
+              <button
+                key={pal.hex}
+                type="button"
+                className={`palette-opt ${selected ? 'active' : ''}`}
+                onClick={() => selectBriefPalette(pal.hex, t(pal.key), ctrl)}
+              >
+                <div className="palette-dots">
+                  {pal.dots.map((d, idx) => (
+                    <span key={idx} style={{ background: d }} />
+                  ))}
+                </div>
+                <span className="palette-name">{t(pal.key)}</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -272,73 +309,16 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
             ) : null}
 
             {/* Always allow quick Project Tokens palette override if not provided by preset */}
-            {!hasPaletteControl && (
-              <div className="brief-row">
-                <div className="brief-label">
-                  <span>{t('brief_palette')}</span>
-                  <span className="tabular">{briefDraft.accent}</span>
-                </div>
-                <div className="palette-strip">
-                  {BRIEF_PALETTES.map((pal) => {
-                    const selected = briefDraft.accent.toUpperCase() === pal.hex
-                    return (
-                      <button
-                        key={pal.hex}
-                        type="button"
-                        className={`palette-opt ${selected ? 'active' : ''}`}
-                        onClick={() => {
-                          setBriefDraft({ accent: pal.hex })
-                          if (briefDraft.tokenPlan?.mode !== 'reset') {
-                            updateProjectTokens({ accent: pal.hex, paletteName: t(pal.key) }).catch(
-                              () => {},
-                            )
-                          }
-                        }}
-                      >
-                        <div className="palette-dots">
-                          {pal.dots.map((d, idx) => (
-                            <span key={idx} style={{ background: d }} />
-                          ))}
-                        </div>
-                        <span className="palette-name">{t(pal.key)}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
+            {!hasPaletteControl && renderPaletteStrip(t('brief_palette'))}
 
             {/* Dynamic quickControls from SkillPresetManifest or generic 3-item fallback */}
             {quickControls.map((ctrl) => {
               const currentVal = briefDraft.controlValues?.[ctrl.key] ?? ctrl.defaultValue
               if (ctrl.type === 'color-palette') {
-                return (
-                  <div key={ctrl.key} className="brief-row" data-testid={`brief-control-${ctrl.key}`}>
-                    <div className="brief-label">
-                      <span>{ctrl.label[lang]}</span>
-                      <span className="tabular">{briefDraft.accent}</span>
-                    </div>
-                    <div className="palette-strip">
-                      {BRIEF_PALETTES.map((pal) => {
-                        const selected = briefDraft.accent.toUpperCase() === pal.hex
-                        return (
-                          <button
-                            key={pal.hex}
-                            type="button"
-                            className={`palette-opt ${selected ? 'active' : ''}`}
-                            onClick={() => updateControlValue(ctrl, pal.hex)}
-                          >
-                            <div className="palette-dots">
-                              {pal.dots.map((d, idx) => (
-                                <span key={idx} style={{ background: d }} />
-                              ))}
-                            </div>
-                            <span className="palette-name">{t(pal.key)}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
+                return renderPaletteStrip(
+                  ctrl.label[lang],
+                  ctrl,
+                  `brief-control-${ctrl.key}`,
                 )
               }
 

@@ -402,6 +402,7 @@ export interface AppPreferences {
   companionSpecies: CompanionSpecies
   cdpAuditEnabled: boolean
   trustMode: boolean
+  pythonMirrorUrl?: string
 }
 
 export interface McpServerSummary {

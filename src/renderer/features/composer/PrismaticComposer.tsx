@@ -318,7 +318,9 @@ export const PrismaticComposer: React.FC = () => {
                         <span className="model-name-full">
                           {activeRoute ? activeRoute.modelName : t('opt_unconfigured')}
                         </span>
-                        <span className="tier-tag">{activeRoute ? 'Ready' : 'Setup'}</span>
+                        <span className="tier-tag">
+                          {activeRoute ? t('route_status_ready') : t('route_status_setup')}
+                        </span>
                         <span style={{ opacity: 0.55, fontSize: 10 }}>▾</span>
                       </button>
                     </StudioPopover.Trigger>
@@ -333,10 +335,10 @@ export const PrismaticComposer: React.FC = () => {
                           <span className="opt-section-label">{t('opt_router')}</span>
                           <span className={`tag ${activeRoute?.hasSecret ? 'live' : ''}`}>
                             {activeRoute?.hasSecret
-                              ? 'ENCRYPTED · READY'
+                              ? t('opt_status_encrypted_ready')
                               : activeRoute
-                                ? 'LOCAL · READY'
-                                : 'SETUP REQUIRED'}
+                                ? t('opt_status_local_ready')
+                                : t('opt_status_setup_required')}
                           </span>
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

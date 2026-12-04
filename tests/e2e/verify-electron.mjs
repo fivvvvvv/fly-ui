@@ -164,7 +164,35 @@ function startLoopbackLlmStub() {
     }
 
     // Stage 2: write_artboard_files tool call -> final summary
+    const isIterateStage2 = String(sysMsg).includes('ITERATE MODE')
     if (!hasToolReply) {
+      const files = isIterateStage2
+        ? [
+            {
+              relativePath: 'artboards/e2e-1/index.html',
+              title: 'Iterated E2E Hero V2',
+              titleEn: 'Iterated E2E Hero V2',
+              themeMode: 'light',
+              content: buildGeneratedHtml('Iterated E2E Hero V2', false),
+            },
+          ]
+        : [
+            {
+              relativePath: 'artboards/e2e-1/index.html',
+              title: 'Generated E2E Hero',
+              titleEn: 'Generated E2E Hero',
+              themeMode: 'light',
+              content: buildGeneratedHtml('Generated E2E Hero', false),
+            },
+            {
+              relativePath: 'artboards/e2e-2/index.html',
+              title: 'Generated E2E Dark Variant',
+              titleEn: 'Generated E2E Dark Variant',
+              variantLabel: 'Variant',
+              themeMode: 'dark',
+              content: buildGeneratedHtml('Generated E2E Dark Variant', true),
+            },
+          ]
       res.write(
         `data: ${JSON.stringify({
           choices: [
@@ -176,25 +204,7 @@ function startLoopbackLlmStub() {
                     id: 'call_e2e_write',
                     function: {
                       name: 'write_artboard_files',
-                      arguments: JSON.stringify({
-                        files: [
-                          {
-                            relativePath: 'artboards/e2e-1/index.html',
-                            title: 'Generated E2E Hero',
-                            titleEn: 'Generated E2E Hero',
-                            themeMode: 'light',
-                            content: buildGeneratedHtml('Generated E2E Hero', false),
-                          },
-                          {
-                            relativePath: 'artboards/e2e-2/index.html',
-                            title: 'Generated E2E Dark Variant',
-                            titleEn: 'Generated E2E Dark Variant',
-                            variantLabel: 'Variant',
-                            themeMode: 'dark',
-                            content: buildGeneratedHtml('Generated E2E Dark Variant', true),
-                          },
-                        ],
-                      }),
+                      arguments: JSON.stringify({ files }),
                     },
                   },
                 ],
@@ -214,10 +224,17 @@ function startLoopbackLlmStub() {
         choices: [
           {
             delta: {
-              content: JSON.stringify({
-                summary: '已生成 2 个 E2E 自包含 Artboard',
-                summaryEn: 'Generated 2 E2E self-contained Artboards',
-              }),
+              content: JSON.stringify(
+                isIterateStage2
+                  ? {
+                      summary: '已完成 E2E 原地迭代并留存前置 Snapshot',
+                      summaryEn: 'Completed E2E in-place iteration with pre-edit Snapshot',
+                    }
+                  : {
+                      summary: '已生成 2 个 E2E 自包含 Artboard',
+                      summaryEn: 'Generated 2 E2E self-contained Artboards',
+                    },
+              ),
             },
             finish_reason: 'stop',
           },
@@ -899,6 +916,123 @@ async function run() {
     )
     genIframeCdp.close()
     await cdp.eval(`document.querySelector('[data-testid="toggle-right-btn"]').click()`)
+    await sleep(150)
+
+    // Iterate Mode on newly generated Artboard -> verify Pre-edit Snapshot -> Snapshot Filmstrip Rollback
+    console.log('6b) Testing Iterate Mode & Snapshot Filmstrip Rollback on generated Artboard...')
+    await cdp.eval(`document.querySelector('[data-testid="composer-target-mode-toggle"]').click()`)
+    await sleep(100)
+    assert.equal(
+      await cdp.eval(
+        `document.querySelector('[data-testid="composer-target-mode-toggle"]')?.textContent?.trim()`,
+      ),
+      '迭代当前',
+    )
+    await cdp.setInputValue('.composer-textarea', 'Iterate generated hero headline to V2')
+    await sleep(80)
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const btn = document.querySelector('[data-testid="brief-confirm-btn"]');
+        return Boolean(btn) && !btn.disabled && btn.textContent.includes('1');
+      })()`,
+      8000,
+      'iterate brief-card ready with 1 variant',
+    )
+    await cdp.eval(`document.querySelector('[data-testid="brief-confirm-btn"]').click()`)
+
+    const genPrimaryHtmlPath = join(userDataDir, 'demo-workspace', 'demo-kino', genPrimary.sourceFile)
+    const startWaitIter = Date.now()
+    while (Date.now() - startWaitIter < 8000) {
+      if (readFileSync(genPrimaryHtmlPath, 'utf8').includes('Iterated E2E Hero V2')) break
+      await sleep(100)
+    }
+    assert.ok(
+      readFileSync(genPrimaryHtmlPath, 'utf8').includes('Iterated E2E Hero V2'),
+      'Expected iterated HTML on disk after Stage 2 Iterate Mode',
+    )
+    const artboardsAfterIter = JSON.parse(
+      readFileSync(join(userDataDir, 'demo-workspace', 'demo-kino', '.fly-ui', 'artboards.json'), 'utf8'),
+    ).artboards
+    assert.equal(artboardsAfterIter.length, 5, 'Iterate mode must update in-place without adding Artboard')
+    const iteratedPrimary = artboardsAfterIter.find((a) => a.id === genPrimary.id)
+    assert.ok(
+      iteratedPrimary?.snapshots?.some((s) => s.reason === 'Pre-edit Snapshot'),
+      'Expected Pre-edit Snapshot recorded before iterate overwrite',
+    )
+
+    await waitForCondition(
+      cdp,
+      `document.body.innerText.includes('已完成 E2E 原地迭代并留存前置 Snapshot') || document.body.innerText.includes('Completed E2E in-place iteration')`,
+      8000,
+      'iterate complete phase capsule in flow feed',
+    )
+    const waitForIframeText = async (artboardId, selector, expectedText, timeoutMs = 6000) => {
+      const deadline = Date.now() + timeoutMs
+      let lastVal = null
+      while (Date.now() < deadline) {
+        try {
+          const targets = await listCdpTargets(CDP_PORT)
+          const target = targets.find((t) => t.url && t.url.includes(`/${artboardId}/`))
+          if (target?.webSocketDebuggerUrl) {
+            const client = new CdpClient(target.webSocketDebuggerUrl)
+            await client.connect()
+            try {
+              lastVal = await client.eval(
+                `document.querySelector(${JSON.stringify(selector)})?.textContent?.trim() ?? null`,
+              )
+              if (lastVal === expectedText) {
+                return
+              }
+            } finally {
+              client.close()
+            }
+          }
+        } catch {
+          // retry across iframe reload
+        }
+        await sleep(120)
+      }
+      assert.equal(lastVal, expectedText)
+    }
+
+    await waitForIframeText(genPrimary.id, '[data-fly-loc="GenHero.tsx:10:4"]', 'Iterated E2E Hero V2')
+
+    // Open Snapshot Filmstrip for genPrimary and restore the Pre-edit Snapshot
+    await cdp.eval(`document.querySelector('[data-testid="history-btn-${genPrimary.id}"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="snapshot-filmstrip"]'))`,
+      3000,
+      'snapshot-filmstrip open for iterated artboard',
+    )
+    const preEditClicked = await cdp.eval(`(() => {
+      const cards = Array.from(document.querySelectorAll('[data-testid="snapshot-filmstrip"] .snap-card'));
+      const targetCard = cards.find(c => c.textContent.includes('迭代前留存') || c.textContent.includes('Pre-edit Snapshot'));
+      if (!targetCard) return false;
+      const restoreBtn = targetCard.querySelector('.ab-btn');
+      restoreBtn?.click();
+      return Boolean(restoreBtn);
+    })()`)
+    assert.equal(preEditClicked, true, 'Expected Pre-edit Snapshot card & Restore button in filmstrip')
+
+    const startWaitRollback = Date.now()
+    while (Date.now() - startWaitRollback < 5000) {
+      if (readFileSync(genPrimaryHtmlPath, 'utf8').includes('Generated E2E Hero')) break
+      await sleep(80)
+    }
+    assert.ok(
+      readFileSync(genPrimaryHtmlPath, 'utf8').includes('Generated E2E Hero'),
+      'Expected original Generated E2E Hero HTML restored on disk after Snapshot rollback',
+    )
+
+    await waitForIframeText(genPrimary.id, '[data-fly-loc="GenHero.tsx:10:4"]', 'Generated E2E Hero')
+
+    // Close Snapshot filmstrip and return composer target mode back to New Artboard
+    await cdp.eval(`document.querySelector('[data-testid="snapshot-filmstrip"] .icon-btn')?.click()`)
+    await cdp.eval(`document.querySelector('[data-testid="composer-target-mode-toggle"]').click()`)
     await sleep(150)
 
     // Cancel run resets to idle (never happy)

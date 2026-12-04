@@ -313,4 +313,12 @@ export const SetPreferencesInputSchema = z.object({
   companionSpecies: z.enum(COMPANION_SPECIES).optional(),
   cdpAuditEnabled: z.boolean().optional(),
   trustMode: z.boolean().optional(),
+  pythonMirrorUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => v === '' || isHttpOrHttpsUrl(v), {
+      message: 'Python mirror URL must use http: or https: protocol',
+    })
+    .optional(),
 })

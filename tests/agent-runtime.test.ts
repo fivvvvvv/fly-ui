@@ -1142,4 +1142,353 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       }
     }
   })
+
+  it('rejects Stage 2 raw plain-text <html> fallback without write_artboard_files tool or Stage2OutputSchema JSON', async () => {
+    const stubServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages?.find((m) => m.role === 'system')?.content ?? ''
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Strict JSON Brief',
+                    titleEn: 'Strict JSON Brief',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 1,
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        // Raw plain-text HTML without tool call or Stage2OutputSchema JSON
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: '<!DOCTYPE html><html><body><h1>RAW_TEXT_SHOULD_FAIL</h1></body></html>',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => stubServer.listen(0, '127.0.0.1', () => r()))
+    const addr = stubServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:strict-stage2',
+        plaintext: 'sk-strict-stage2',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Strict Architect',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:strict-stage2',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Strict Stage2 Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const beforeArtboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+
+      const run = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Strict Stage 2 test',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+      })
+
+      let errorEv: AgentStreamEvent | undefined
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        errorEv = events.find((e) => e.runId === run.runId && e.type === 'error')
+        if (errorEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(errorEv).toBeDefined()
+      expect(events.some((e) => e.runId === run.runId && e.type === 'complete')).toBe(false)
+
+      const afterArtboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+      expect(afterArtboards).toHaveLength(beforeArtboards.length)
+    } finally {
+      await new Promise<void>((r) => stubServer.close(() => r()))
+    }
+  })
+
+  it('routes scoped AI rewrite (selectAreaForAI) to the fast Model Slot when configured and falls back to architect when not', async () => {
+    const modelsCalled: string[] = []
+    const stubServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: string }
+      if (body.model) modelsCalled.push(body.model)
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      const html = `<!DOCTYPE html><html><head><style>:root{--proj-accent:#2563EB;--proj-radius:10px;--proj-font:sans-serif;}</style></head><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">FAST_SLOT_UPDATED</span></h1></body></html>`
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: JSON.stringify({
+                  artboards: [
+                    {
+                      title: 'Fast Slot Artboard',
+                      titleEn: 'Fast Slot Artboard',
+                      themeMode: 'light',
+                      html,
+                    },
+                  ],
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => stubServer.listen(0, '127.0.0.1', () => r()))
+    const addr = stubServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:arch-slot',
+        plaintext: 'sk-arch-slot',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Architect Route',
+        baseUrl: stubUrl,
+        modelName: 'architect-model-id',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:arch-slot',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Fast Slot Routing Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const artboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+
+      // 1) Without a fast route -> falls back to architect
+      const fallbackRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, {
+        projectId: proj.id,
+        artboardId: artboards[0].id,
+        loc: 'Hero.tsx:26:6',
+        instruction: 'Fallback to architect',
+      })
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        if (events.some((e) => e.runId === fallbackRun.runId && e.type === 'complete')) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(modelsCalled).toEqual(['architect-model-id'])
+
+      // 2) With a fast route configured -> prefers fast slot
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:fast-slot',
+        plaintext: 'sk-fast-slot',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'fast',
+        provider: 'openai',
+        label: 'Fast Route',
+        baseUrl: stubUrl,
+        modelName: 'fast-model-id',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:fast-slot',
+      })
+
+      modelsCalled.length = 0
+      const fastRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, {
+        projectId: proj.id,
+        artboardId: artboards[0].id,
+        loc: 'Hero.tsx:26:6',
+        instruction: 'Use fast slot',
+      })
+      const d2 = Date.now() + 4000
+      while (Date.now() < d2) {
+        if (events.some((e) => e.runId === fastRun.runId && e.type === 'complete')) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(modelsCalled).toEqual(['fast-model-id'])
+    } finally {
+      await new Promise<void>((r) => stubServer.close(() => r()))
+    }
+  })
+
+  it('wires configurable pythonMirrorUrl preference into DesignFlowOrchestrator search_skill_knowledge without hanging offline', async () => {
+    let mirrorManifestHits = 0
+    const mirrorServer: Server = createServer((req, res) => {
+      if (req.url === '/manifest.json') {
+        mirrorManifestHits += 1
+        res.writeHead(503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Mirror offline in test' }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>((r) => mirrorServer.listen(0, '127.0.0.1', () => r()))
+    const mirrorAddr = mirrorServer.address() as { port: number }
+    const mirrorBaseUrl = `http://127.0.0.1:${mirrorAddr.port}`
+
+    let stage1Turn = 0
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const hasToolReply = body.messages?.some((m) => m.role === 'tool')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (!hasToolReply) {
+        stage1Turn += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_search_${stage1Turn}`,
+                      function: {
+                        name: 'search_skill_knowledge',
+                        arguments: JSON.stringify({ query: 'swiss editorial', limit: 2 }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Mirror Check Brief',
+                    titleEn: 'Mirror Check Brief',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 1,
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const llmAddr = llmServer.address() as { port: number }
+    const llmUrl = `http://127.0.0.1:${llmAddr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:mirror-test',
+        plaintext: 'sk-mirror-test',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Mirror Test Architect',
+        baseUrl: llmUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:mirror-test',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Mirror Config Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      // 1) Unconfigured mirror -> autoInstallPython=false -> zero network hits, immediate TS BM25
+      const r1 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Check unconfigured mirror',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        if (events.some((e) => e.runId === r1.runId && e.type === 'brief')) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(mirrorManifestHits).toBe(0)
+
+      // 2) Configured pythonMirrorUrl -> attempts autoInstallPython against mirror, falls back cleanly to TS BM25
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, {
+        pythonMirrorUrl: mirrorBaseUrl,
+      })
+      const r2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Check configured mirror',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      let r2Brief: AgentStreamEvent | undefined
+      const d2 = Date.now() + 4000
+      while (Date.now() < d2) {
+        r2Brief = events.find((e) => e.runId === r2.runId && e.type === 'brief')
+        if (r2Brief) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(r2Brief).toBeDefined()
+      expect(mirrorManifestHits).toBe(1)
+    } finally {
+      await new Promise<void>((r) => mirrorServer.close(() => r()))
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
 })

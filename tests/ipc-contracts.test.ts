@@ -1054,4 +1054,24 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(exec5.denied).toBe(true)
     expect(localEvents.some((e) => e.runId === run5 && e.type === 'cancelled')).toBe(true)
   })
+
+  it('validates and persists optional http/https pythonMirrorUrl in settings:setPreferences and allows clearing it', async () => {
+    const saved = await ipc.invoke<{ pythonMirrorUrl?: string }>(
+      IPC_CHANNELS.SETTINGS_SET_PREFERENCES,
+      { pythonMirrorUrl: 'https://mirror.example.com/python/' },
+    )
+    expect(saved.pythonMirrorUrl).toBe('https://mirror.example.com/python/')
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, {
+        pythonMirrorUrl: 'javascript:alert(1)',
+      }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    const cleared = await ipc.invoke<{ pythonMirrorUrl?: string }>(
+      IPC_CHANNELS.SETTINGS_SET_PREFERENCES,
+      { pythonMirrorUrl: '' },
+    )
+    expect(cleared.pythonMirrorUrl).toBeUndefined()
+  })
 })

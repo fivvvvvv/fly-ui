@@ -35,6 +35,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const currentProject = useProjectStore((s) => s.currentProject)
   const artboards = useProjectStore((s) => s.artboards)
   const activeArtboardId = useProjectStore((s) => s.activeArtboardId)
+  const artboardRevisions = useProjectStore((s) => s.artboardRevisions)
   const setActiveArtboardId = useProjectStore((s) => s.setActiveArtboardId)
   const forkVariant = useProjectStore((s) => s.forkVariant)
   const rollbackSnapshot = useProjectStore((s) => s.rollbackSnapshot)
@@ -376,7 +377,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         {artboards.map((ab) => {
           const isInteract = interactArtboardId === ab.id
           const isActive = activeArtboardId === ab.id
-          const iframeSrc = previewBaseUrl ? `${previewBaseUrl}${ab.previewPath}` : undefined
+          const rev = artboardRevisions[ab.id] ?? 0
+          const iframeSrc = previewBaseUrl
+            ? `${previewBaseUrl}${ab.previewPath}${rev > 0 ? `?v=${rev}` : ''}`
+            : undefined
           const originDisplay = isZh ? ab.originLabel : (ab.originLabelEn ?? ab.originLabel)
 
           return (

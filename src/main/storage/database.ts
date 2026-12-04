@@ -256,6 +256,7 @@ export class AppDatabase {
       .get('preferences') as { value_json: string } | undefined
     const parsed = row ? (JSON.parse(row.value_json) as Partial<AppPreferences>) : {}
     const fallbackTheme = systemDefaultTheme ?? this.defaultTheme
+    const trimmedMirror = parsed.pythonMirrorUrl?.trim()
     return {
       theme: parsed.themeExplicit ? (parsed.theme ?? fallbackTheme) : fallbackTheme,
       themeExplicit: Boolean(parsed.themeExplicit),
@@ -266,6 +267,7 @@ export class AppDatabase {
       companionSpecies: parsed.companionSpecies ?? 'swift',
       cdpAuditEnabled: parsed.cdpAuditEnabled ?? true,
       trustMode: parsed.trustMode ?? false,
+      ...(trimmedMirror ? { pythonMirrorUrl: trimmedMirror } : {}),
     }
   }
 
@@ -274,6 +276,14 @@ export class AppDatabase {
     const next: AppPreferences = {
       ...current,
       ...patch,
+    }
+    if (patch.pythonMirrorUrl !== undefined) {
+      const trimmedMirror = patch.pythonMirrorUrl.trim()
+      if (trimmedMirror) {
+        next.pythonMirrorUrl = trimmedMirror
+      } else {
+        delete next.pythonMirrorUrl
+      }
     }
     this.db
       .prepare(

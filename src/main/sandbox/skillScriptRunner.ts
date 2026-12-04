@@ -19,6 +19,7 @@ export interface RunSkillScriptOptions {
   runId: string
   trustMode?: boolean
   autoInstallPython?: boolean
+  pythonMirrorUrl?: string
   pythonManager?: PythonRuntimeManager
   approvalManager?: SandboxApprovalManager
   emitEvent?: (event: AgentStreamEvent) => void
@@ -91,6 +92,7 @@ export async function runSkillScriptWithFallback(
     options.pythonManager ??
     new PythonRuntimeManager({
       userDataPath: options.userDataPath,
+      mirrorBaseUrl: options.pythonMirrorUrl?.trim() || undefined,
       env: options.hostEnv,
     })
 

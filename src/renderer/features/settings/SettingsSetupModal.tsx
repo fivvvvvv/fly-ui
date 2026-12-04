@@ -17,6 +17,7 @@ import {
 import {
   APP_THEME_METADATA,
   APP_THEMES,
+  isHttpOrHttpsUrl,
   PROVIDER_PRESETS,
   type ModelProviderId,
   type ModelRoleSlot,
@@ -32,6 +33,7 @@ export const SettingsSetupModal: React.FC = () => {
   const baseUrlId = useId()
   const modelIdInputId = useId()
   const routeLabelInputId = useId()
+  const pythonMirrorInputId = useId()
 
   const open = useWorkbenchStore((s) => s.setupModalOpen)
   const setOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
@@ -45,6 +47,7 @@ export const SettingsSetupModal: React.FC = () => {
   const toggleCompanionVisible = useSettingsStore((s) => s.toggleCompanionVisible)
   const setCompanionSpecies = useSettingsStore((s) => s.setCompanionSpecies)
   const setTrustMode = useSettingsStore((s) => s.setTrustMode)
+  const setPythonMirrorUrl = useSettingsStore((s) => s.setPythonMirrorUrl)
   const saveModelConnection = useSettingsStore((s) => s.saveModelConnection)
   const toggleModelRouteEnabled = useSettingsStore((s) => s.toggleModelRouteEnabled)
   const moveModelRoutePriority = useSettingsStore((s) => s.moveModelRoutePriority)
@@ -62,6 +65,8 @@ export const SettingsSetupModal: React.FC = () => {
   const [testStatus, setTestStatus] = useState<{ ok: boolean; msg: string } | null>(null)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [pythonMirrorDraft, setPythonMirrorDraft] = useState('')
+  const [pythonMirrorError, setPythonMirrorError] = useState<string | null>(null)
 
   const slotRoutes = modelRoutes
     .filter((r) => r.roleSlot === activeSlot)
@@ -78,6 +83,12 @@ export const SettingsSetupModal: React.FC = () => {
   const activeEditingBaseUrl = activeEditingRoute?.baseUrl
   const activeEditingModelName = activeEditingRoute?.modelName
   const slotRouteCount = slotRoutes.length
+
+  useEffect(() => {
+    if (!open) return
+    setPythonMirrorDraft(preferences.pythonMirrorUrl ?? '')
+    setPythonMirrorError(null)
+  }, [open, preferences.pythonMirrorUrl])
 
   useEffect(() => {
     if (!open) return
@@ -187,7 +198,7 @@ export const SettingsSetupModal: React.FC = () => {
     } catch (err) {
       setTestStatus({
         ok: false,
-        msg: err instanceof Error ? err.message : 'Failed to save configuration',
+        msg: err instanceof Error ? err.message : t('setup_err_save_failed'),
       })
     } finally {
       setSaving(false)
@@ -620,6 +631,44 @@ export const SettingsSetupModal: React.FC = () => {
           </div>
           <div className="trust-warn-box" data-testid="trust-mode-warning">
             {t('settings_trust_mode_warn')}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+            <label htmlFor={pythonMirrorInputId} className="brief-label">
+              <span>{t('settings_python_mirror')}</span>
+            </label>
+            <input
+              id={pythonMirrorInputId}
+              className="prop-input mono"
+              value={pythonMirrorDraft}
+              onChange={(e) => {
+                setPythonMirrorDraft(e.target.value)
+                if (pythonMirrorError) setPythonMirrorError(null)
+              }}
+              onBlur={() => {
+                const trimmed = pythonMirrorDraft.trim()
+                if (trimmed && !isHttpOrHttpsUrl(trimmed)) {
+                  setPythonMirrorError(t('settings_python_mirror_err'))
+                  return
+                }
+                if (trimmed !== (preferences.pythonMirrorUrl ?? '')) {
+                  setPythonMirrorUrl(trimmed)
+                    .then(() => showToast(t('toast_python_mirror_saved')))
+                    .catch((err) => {
+                      setPythonMirrorError(
+                        err instanceof Error ? err.message : t('setup_err_save_failed'),
+                      )
+                    })
+                }
+              }}
+              placeholder={t('settings_python_mirror_ph')}
+              data-testid="python-mirror-input"
+            />
+            {pythonMirrorError && (
+              <div style={{ fontSize: 11, color: 'var(--status-danger)' }}>
+                {pythonMirrorError}
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -38,22 +38,6 @@ export interface SanitizedEnvOptions {
   electronRunAsNode?: boolean
 }
 
-const SHELL_EXECUTABLES = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'fish',
-  'ksh',
-  'csh',
-  'cmd',
-  'cmd.exe',
-  'powershell',
-  'powershell.exe',
-  'pwsh',
-  'pwsh.exe',
-])
-
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'npx', 'bunx'])
 const PACKAGE_INSTALL_SUBCOMMANDS = new Set(['install', 'i', 'add', 'ci', 'dlx', 'exec'])
 
@@ -389,9 +373,7 @@ export class SandboxPolicyEngine {
 
     const operationKind: PermissionOperationKind = isPackageInstall
       ? 'package_install'
-      : SHELL_EXECUTABLES.has(baseCmd)
-        ? 'shell_command'
-        : 'shell_command'
+      : 'shell_command'
 
     return {
       tier: 'L2',

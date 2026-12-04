@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { Artboard, ProjectMeta, ProjectTokens, ProjectTokensPatch } from '@shared/types/domain'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
-import { getArtboardIframe, postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
+import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
 import { useAgentStore } from './useAgentStore'
 import { useCanvasStore } from './useCanvasStore'
 import { useHistoryStore } from './useHistoryStore'
@@ -11,6 +11,7 @@ interface ProjectState {
   recentProjects: ProjectMeta[]
   artboards: Artboard[]
   activeArtboardId: string | null
+  artboardRevisions: Record<string, number>
   loading: boolean
 
   loadInitialProject: () => Promise<void>
@@ -57,6 +58,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   recentProjects: [],
   artboards: [],
   activeArtboardId: null,
+  artboardRevisions: {},
   loading: false,
 
   loadInitialProject: async () => {
@@ -212,16 +214,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const snap = updatedAb.snapshots.find((s) => s.id === snapshotId)
     set((s) => ({
       artboards: s.artboards.map((a) => (a.id === artboardId ? updatedAb : a)),
+      artboardRevisions: {
+        ...s.artboardRevisions,
+        [artboardId]: (s.artboardRevisions[artboardId] ?? 0) + 1,
+      },
     }))
     if (snap) {
       await get().updateProjectTokens({
         accent: snap.accentHex,
         radius: snap.radiusPx,
       })
-    }
-    const iframe = getArtboardIframe(artboardId)
-    if (iframe?.contentWindow) {
-      iframe.contentWindow.location.reload()
     }
   },
 
@@ -254,6 +256,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       return {
         artboards: result.artboards,
         activeArtboardId: result.activeArtboardId ?? s.activeArtboardId,
+        ...(result.iteratedArtboardId
+          ? {
+              artboardRevisions: {
+                ...s.artboardRevisions,
+                [result.iteratedArtboardId]:
+                  (s.artboardRevisions[result.iteratedArtboardId] ?? 0) + 1,
+              },
+            }
+          : {}),
         currentProject: updatedProj,
         recentProjects: updatedProj
           ? s.recentProjects.map((p) => (p.id === updatedProj.id ? updatedProj : p))
@@ -262,12 +273,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     })
     if (result.tokens) {
       applyProjectTokensCss(result.tokens)
-    }
-    if (result.iteratedArtboardId) {
-      const iframe = getArtboardIframe(result.iteratedArtboardId)
-      if (iframe?.contentWindow) {
-        iframe.contentWindow.location.reload()
-      }
     }
   },
 

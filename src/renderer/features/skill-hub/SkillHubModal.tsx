@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { FolderUp, RefreshCw, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { SKILL_REGISTRIES, type SkillRegistryId } from '@shared/constants/workbench'
 import type { DesignSkillSummary } from '@shared/types/domain'
-import { StudioDialog } from '../../components/ui/StudioPrimitives'
+import { SegmentedControl, StudioDialog } from '../../components/ui/StudioPrimitives'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -295,21 +295,18 @@ export const SkillHubModal: React.FC = () => {
         <div className="opt-row">
           <span className="opt-section-label">{t('skill_market')}</span>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div className="seg-group" role="tablist" aria-label={t('skill_market')}>
-              {SKILL_REGISTRIES.map((reg) => (
-                <button
-                  key={reg}
-                  type="button"
-                  className={`seg-btn ${registry === reg ? 'active' : ''}`}
-                  onClick={() => {
-                    setRegistry(reg)
-                    setErrorBanner(null)
-                  }}
-                >
-                  {reg === 'clawhub' ? 'ClawHub' : reg === 'github' ? 'GitHub' : 'skillhub.cn'}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              value={registry}
+              ariaLabel={t('skill_market')}
+              onChange={(reg) => {
+                setRegistry(reg)
+                setErrorBanner(null)
+              }}
+              options={SKILL_REGISTRIES.map((reg) => ({
+                value: reg,
+                label: reg === 'clawhub' ? 'ClawHub' : reg === 'github' ? 'GitHub' : 'skillhub.cn',
+              }))}
+            />
             <button
               type="button"
               className="outline-btn"

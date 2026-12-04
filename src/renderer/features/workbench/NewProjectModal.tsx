@@ -44,7 +44,7 @@ export const NewProjectModal: React.FC = () => {
         setRootPath(res.path)
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : 'Unknown error'
+      const reason = err instanceof Error ? err.message : t('err_unknown')
       setErrorMsg(t('proj_err_pick_failed', { reason }))
     }
   }
@@ -67,7 +67,7 @@ export const NewProjectModal: React.FC = () => {
       showToast(t('toast_project_created', { name: created.name }))
       setOpen(false)
     } catch (err) {
-      const reason = err instanceof Error ? err.message : 'Unknown error'
+      const reason = err instanceof Error ? err.message : t('err_unknown')
       setErrorMsg(t('proj_err_create_failed', { reason }))
     } finally {
       setSubmitting(false)
