@@ -18,6 +18,7 @@ import type {
   PatchElementInputSchema,
   PickDirectoryInputSchema,
   PickSkillImportSourceInputSchema,
+  ResolvePermissionInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
   SearchSkillHubInputSchema,
@@ -45,6 +46,7 @@ import type {
   McpServerSummary,
   ModelConnectionTestResult,
   ModelRouteConfig,
+  PermissionDecision,
   ProjectMeta,
   SkillHubSearchResult,
   SkillOperationResult,
@@ -94,6 +96,9 @@ export interface FlyApi {
     confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string }>
     sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string }>
     cancelRun(input: z.infer<typeof CancelRunInputSchema>): Promise<{ cancelled: boolean }>
+    resolvePermission(
+      input: z.infer<typeof ResolvePermissionInputSchema>,
+    ): Promise<{ resolved: boolean; decision: PermissionDecision }>
     onStreamEvent(listener: (event: AgentStreamEvent) => void): () => void
   }
   canvas: {

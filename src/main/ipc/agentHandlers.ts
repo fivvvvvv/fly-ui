@@ -3,10 +3,12 @@ import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   CancelRunInputSchema,
   ConfirmBriefInputSchema,
+  ResolvePermissionInputSchema,
   SendPromptInputSchema,
   StartBriefInputSchema,
 } from '@shared/ipc/schemas'
 import type { AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
+import { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import { type AgentRunController, type ResolvedIpcDependencies, parseOrThrow } from './shared'
 
 export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunController {
@@ -14,6 +16,10 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   const activeRuns = new Map<string, NodeJS.Timeout[]>()
 
   const emit = (ev: AgentStreamEvent) => deps.emitAgentEvent?.(ev)
+  const approvalManager = deps.approvalManager ?? new SandboxApprovalManager({ emitEvent: emit })
+  if (deps.emitAgentEvent) {
+    approvalManager.setEmitter(emit)
+  }
 
   const scheduleMockAgentRun = (runId: string, labelZh: string, labelEn?: string): void => {
     const timers: NodeJS.Timeout[] = []
@@ -79,10 +85,13 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   }
 
   const cancelRun = (runId: string): boolean => {
+    const cancelledPermissions = approvalManager.cancelRunPermissions(runId)
     const timers = activeRuns.get(runId)
-    if (!timers) return false
-    for (const t of timers) clearTimeout(t)
-    activeRuns.delete(runId)
+    if (!timers && cancelledPermissions === 0) return false
+    if (timers) {
+      for (const t of timers) clearTimeout(t)
+      activeRuns.delete(runId)
+    }
     emit({
       runId,
       type: 'cancelled',
@@ -141,5 +150,10 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     return { cancelled: cancelRun(input.runId) }
   })
 
-  return { scheduleMockAgentRun, cancelRun }
+  ipcMain.handle(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, (_e, raw) => {
+    const input = parseOrThrow(ResolvePermissionInputSchema, raw)
+    return approvalManager.resolvePermission(input)
+  })
+
+  return { scheduleMockAgentRun, cancelRun, approvalManager }
 }

@@ -10,6 +10,7 @@ import {
   PanelLeft,
   PanelRight,
   Settings,
+  ShieldAlert,
   Upload,
 } from 'lucide-react'
 import {
@@ -233,6 +234,19 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
       </div>
 
       <div className="topbar-right">
+        {preferences.trustMode && (
+          <button
+            type="button"
+            className="trust-topbar-badge no-drag"
+            title={t('topbar_trust_mode_title')}
+            onClick={() => setSetupModalOpen(true)}
+            data-testid="trust-mode-badge"
+          >
+            <ShieldAlert size={12} />
+            <span>{t('topbar_trust_mode_badge')}</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="ghost-btn tabular"

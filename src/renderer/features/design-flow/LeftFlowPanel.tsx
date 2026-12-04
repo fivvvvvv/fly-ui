@@ -1,6 +1,7 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
-import { X } from 'lucide-react'
+import { ShieldAlert, X } from 'lucide-react'
+import type { PermissionOperationKind } from '@shared/types/domain'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -30,9 +31,27 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const messages = useAgentStore((s) => s.messages)
   const briefDraft = useAgentStore((s) => s.briefDraft)
   const cdpCapsuleOpen = useAgentStore((s) => s.cdpCapsuleOpen)
+  const pendingPermissions = useAgentStore((s) => s.pendingPermissions)
+  const runtimeProgress = useAgentStore((s) => s.runtimeProgress)
   const setBriefDraft = useAgentStore((s) => s.setBriefDraft)
   const confirmBrief = useAgentStore((s) => s.confirmBrief)
   const toggleCdpCapsule = useAgentStore((s) => s.toggleCdpCapsule)
+  const resolvePermission = useAgentStore((s) => s.resolvePermission)
+
+  const getOperationLabel = (kind: PermissionOperationKind): string => {
+    switch (kind) {
+      case 'path_access':
+        return t('perm_op_path_access')
+      case 'shell_command':
+        return t('perm_op_shell_command')
+      case 'package_install':
+        return t('perm_op_package_install')
+      case 'network_request':
+        return t('perm_op_network_request')
+      case 'script_exec':
+        return t('perm_op_script_exec')
+    }
+  }
 
   const isZh = i18n.language === 'zh'
   const closedInDock = layout === 'dock' && !leftDrawerOpen
@@ -226,6 +245,95 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
             </button>
           </div>
         </div>
+
+        {/* Active Portable Python Runtime Progress */}
+        {runtimeProgress && (
+          <div className="phase-capsule" data-testid="python-runtime-progress">
+            <div className="phase-head">
+              <div className="phase-head-left">
+                <span className="status-dot" />
+                <span className="phase-title">{t('python_runtime_title')}</span>
+              </div>
+              <span className="phase-badge tabular">{runtimeProgress.percent}%</span>
+            </div>
+            <div className="phase-body">
+              <div style={{ marginBottom: 6 }}>
+                {isZh ? runtimeProgress.message : runtimeProgress.messageEn}
+              </div>
+              <div className="runtime-progress-track">
+                <div
+                  className="runtime-progress-fill"
+                  style={{ width: `${Math.min(100, Math.max(0, runtimeProgress.percent))}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Suspended L2 Permission Prompt Approval Cards */}
+        {pendingPermissions.map((perm) => (
+          <div
+            key={perm.requestId}
+            className="perm-card"
+            data-testid={`permission-prompt-card-${perm.requestId}`}
+          >
+            <div className="perm-head">
+              <span className="perm-title">
+                <ShieldAlert size={14} style={{ color: 'var(--status-warn)', flexShrink: 0 }} />
+                <span>{t('perm_prompt_title')}</span>
+              </span>
+              <span className="tag warn">{t('perm_risk_l2')}</span>
+            </div>
+
+            <div className="perm-meta">
+              <span className="tag">{getOperationLabel(perm.operationKind)}</span>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                {isZh ? perm.reason : perm.reasonEn}
+              </span>
+            </div>
+
+            <div className="perm-target-block">
+              <div className="brief-label">
+                <span>{t('perm_target_label')}</span>
+              </div>
+              <code className="perm-target mono">{perm.command ?? perm.target}</code>
+            </div>
+
+            <div className="perm-actions">
+              <button
+                type="button"
+                className="outline-btn"
+                style={{ fontSize: 11, height: 26, padding: '0 9px' }}
+                onClick={() => resolvePermission(perm.runId, perm.requestId, 'deny').catch(() => {})}
+                data-testid={`perm-deny-${perm.requestId}`}
+              >
+                {t('perm_deny')}
+              </button>
+              <button
+                type="button"
+                className="outline-btn"
+                style={{ fontSize: 11, height: 26, padding: '0 9px' }}
+                onClick={() =>
+                  resolvePermission(perm.runId, perm.requestId, 'allow-session').catch(() => {})
+                }
+                data-testid={`perm-allow-session-${perm.requestId}`}
+              >
+                {t('perm_allow_session')}
+              </button>
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ fontSize: 11, height: 26, padding: '0 10px' }}
+                onClick={() =>
+                  resolvePermission(perm.runId, perm.requestId, 'allow-once').catch(() => {})
+                }
+                data-testid={`perm-allow-once-${perm.requestId}`}
+              >
+                {t('perm_allow_once')}
+              </button>
+            </div>
+          </div>
+        ))}
 
         {/* Low-Noise Phase Timeline Capsule */}
         <div className="phase-capsule">

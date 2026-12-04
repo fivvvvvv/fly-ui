@@ -3,6 +3,7 @@ import { ERROR_CODES, type AppTheme } from '@shared/constants/workbench'
 import type { PhasePlaceholderResult } from '@shared/ipc/api'
 import type { AgentStreamEvent } from '@shared/types/domain'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
+import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import type { SafeStorageSecretStore } from '../storage/secretStore'
@@ -17,6 +18,7 @@ export interface IpcRegistrar {
 export interface AgentRunController {
   scheduleMockAgentRun(runId: string, labelZh: string, labelEn?: string): void
   cancelRun(runId: string): boolean
+  approvalManager: SandboxApprovalManager
 }
 
 export interface DirectoryPickerResult {
@@ -42,6 +44,7 @@ export interface MainIpcDependencies {
   }) => Promise<DirectoryPickerResult>
   encryptionAvailable: boolean
   systemDefaultTheme?: AppTheme
+  approvalManager?: SandboxApprovalManager
   emitAgentEvent?: (event: AgentStreamEvent) => void
   onThemeUpdated?: (theme: AppTheme) => void
 }

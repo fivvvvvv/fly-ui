@@ -1,5 +1,16 @@
 import { create } from 'zustand'
-import type { AgentPhaseStep, AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
+import type {
+  AgentPhaseStep,
+  AgentStreamEvent,
+  DesignBriefDraft,
+  PermissionDecision,
+  PermissionPromptRequest,
+  PythonRuntimeProgress,
+} from '@shared/types/domain'
+import {
+  reduceSandboxStreamOverlay,
+  removePendingPermissionById,
+} from '@shared/utils/agentPermissions'
 import i18n from '../i18n'
 import { useWorkbenchStore } from './useWorkbenchStore'
 
@@ -30,6 +41,8 @@ interface AgentState {
   activeRunId: string | null
   isGenerating: boolean
   cdpCapsuleOpen: boolean
+  pendingPermissions: PermissionPromptRequest[]
+  runtimeProgress: PythonRuntimeProgress | null
 
   setDraftText: (text: string) => void
   addAttachment: (chip: Omit<PromptAttachmentChip, 'id'>) => string
@@ -42,6 +55,11 @@ interface AgentState {
   sendPrompt: (projectId: string, prompt: string, cdpAudit: boolean) => Promise<string>
   confirmBrief: (projectId: string) => Promise<string>
   cancelRun: () => Promise<void>
+  resolvePermission: (
+    runId: string,
+    requestId: string,
+    decision: PermissionDecision,
+  ) => Promise<void>
   handleStreamEvent: (ev: AgentStreamEvent) => void
 }
 
@@ -70,6 +88,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   activeRunId: null,
   isGenerating: false,
   cdpCapsuleOpen: false,
+  pendingPermissions: [],
+  runtimeProgress: null,
 
   setDraftText: (draftText) => set({ draftText }),
 
@@ -170,10 +190,45 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     await window.flyApi.agent.cancelRun({ runId })
   },
 
+  resolvePermission: async (runId, requestId, decision) => {
+    await window.flyApi.agent.resolvePermission({ runId, requestId, decision })
+    set((s) => ({
+      pendingPermissions: removePendingPermissionById(s.pendingPermissions, requestId),
+    }))
+  },
+
   handleStreamEvent: (ev) => {
     const wb = useWorkbenchStore.getState()
     const isEn = i18n.language === 'en'
     const displayMsg = isEn ? (ev.messageEn ?? ev.message) : ev.message
+
+    if (ev.type === 'permission_request' && ev.permissionRequest) {
+      set((s) =>
+        reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        ),
+      )
+      if (wb.layout === 'dock') {
+        wb.setLeftDrawerOpen(true)
+      }
+      wb.setCompanionMood('listening', displayMsg)
+      return
+    }
+
+    if (ev.type === 'runtime_progress' && ev.runtimeProgress) {
+      const prog = ev.runtimeProgress
+      set((s) =>
+        reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        ),
+      )
+      if (prog.stage === 'fallback' && displayMsg) {
+        wb.showToast(displayMsg)
+      }
+      return
+    }
 
     if (ev.type === 'failover') {
       if (displayMsg) {
@@ -188,27 +243,41 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     }
 
     if (ev.type === 'complete') {
-      set((s) => ({
-        isGenerating: false,
-        activeRunId: null,
-        messages: [
-          ...s.messages,
-          {
-            id: `phase-${ev.runId}`,
-            role: 'phase',
-            text: ev.message,
-            textEn: ev.messageEn,
-            steps: ev.steps,
-            badge: 'MOCK PASS',
-          },
-        ],
-      }))
+      set((s) => {
+        const nextOverlay = reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        )
+        return {
+          isGenerating: false,
+          activeRunId: null,
+          ...nextOverlay,
+          messages: [
+            ...s.messages,
+            {
+              id: `phase-${ev.runId}`,
+              role: 'phase',
+              text: ev.message,
+              textEn: ev.messageEn,
+              steps: ev.steps,
+              badge: 'MOCK PASS',
+            },
+          ],
+        }
+      })
       wb.setCompanionMood('happy', displayMsg, 2600)
       return
     }
 
     if (ev.type === 'cancelled' || ev.type === 'error') {
-      set({ isGenerating: false, activeRunId: null })
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        ...reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        ),
+      }))
       // Never enter 'happy' completion state on cancel/error
       wb.setCompanionMood('idle', '')
       if (displayMsg) {
