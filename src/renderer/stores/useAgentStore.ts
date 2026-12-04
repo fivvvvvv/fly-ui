@@ -175,6 +175,13 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     const isEn = i18n.language === 'en'
     const displayMsg = isEn ? (ev.messageEn ?? ev.message) : ev.message
 
+    if (ev.type === 'failover') {
+      if (displayMsg) {
+        wb.showToast(displayMsg)
+      }
+      return
+    }
+
     if (ev.type === 'phase') {
       wb.setCompanionMood('working', displayMsg)
       return

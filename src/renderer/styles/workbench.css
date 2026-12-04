@@ -2128,6 +2128,64 @@ select:focus-visible {
   color: var(--status-warn);
 }
 
+.route-chain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-chain-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.route-chain-row.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.route-chain-row.disabled {
+  opacity: 0.62;
+}
+
+.route-chain-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.route-chain-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.route-chain-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.route-chain-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .export-tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
