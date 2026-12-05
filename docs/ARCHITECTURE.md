@@ -3,7 +3,7 @@
 > **文档状态**：V1.1 定稿（系统架构 + UI 设计系统 + 原型 V2 完全同步版）  
 > **定位**：面向普通用户、设计师与开发者的 Local-first 桌面级 **Design Skill Studio**  
 > **目标平台**：macOS & Windows（Electron 跨平台桌面端）  
-> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
+> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) / [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
 
 ---
 
@@ -251,22 +251,22 @@ sequenceDiagram
 
 ## 5. 分层渲染沙箱与源码双向同步（Code-Canvas Sync）
 
-### 5.1 按 Skill 产物分层自动渲染
-Fly-UI 不限制 Skill 输出某种单一格式，而是由 `ArtifactDetector` 根据目录特征自动路由到对应沙箱：
+### 5.1 按 Skill 产物分层自动渲染（Artifact Tier 与单域 Preview Engine）
+Fly-UI 不限制 **Design Skill** 输出单一格式，由 `ArtifactDetector` 按目录特征自动判定 **Artifact Tier**（与表示安全权限边界的 **Sandbox Tier** `L0`/`L1`/`L2` 严格区分），并交由统一单端口 `127.0.0.1:<port>` 的 **Preview Engine**（[ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md)）路由调度：
 
-| 产物层级 | 自动识别特征 | 预览引擎策略 | 支持交互能力 |
+| Artifact Tier | 自动识别特征 | Preview Engine 策略 | 支持交互能力 |
 | :--- | :--- | :--- | :--- |
-| **L1 静态直出层** | 单文件 `index.html`、`*.svg`、HTML + Tailwind CDN | 本地轻量静态服务直接注入预览，**`< 50ms` 毫秒级渲染** | 完整点选直改、框选 AI、CDP 出图、Figma MCP |
-| **L2 前端工程层** | 存在 `package.json` + React / Vue / Vite / Next.js 源码 | 自动拉起内置 `esbuild` / Vite 本地 Dev Server，支持 HMR 热更新 | 完整点选直改（插桩+AST）、框选 AI、CDP 出图、Figma MCP、源码工程导出/回写 |
-| **L3 非 Web 原生层** | `.dart` (Flutter) / `.swift` (SwiftUI) / 纯规范 `.md` | 结构化源码与文档树高亮展示（V1 不内置移动端原生模拟器） | 源码查看、AI 对话迭代、完整工程导出 |
+| **`static`（静态直出层）** | 单文件 `index.html`、`*.svg` | 本地静态路由直接响应并执行离线图标/矢量占位图净化与桥接注入，**`< 50ms` 毫秒级渲染**（零 Vite 唤醒开销） | 完整点选直改、框选 AI、CDP 出图、Figma MCP |
+| **`app-runtime`（前端工程层）** | 存在 `src/main.tsx` / `src/App.tsx` 或 `package.json` + React/Vite 前端源码 | 懒加载单项目共享 Vite `middlewareMode` MPA 实例（挂载同一 `127.0.0.1` 网关，支持模块级 HMR），或将 **Mounted Repo** 经 `L2` 授权后的本地 Dev Server 通过环回反向代理接入同源预览 | 完整点选直改（插桩+AST）、框选 AI、CDP 出图、Figma MCP、源码工程导出/回写 |
+| **`source-tree`（非 Web 原生层）** | 仅含 `.dart` (Flutter) / `.swift` (SwiftUI) / 纯规范 `.md` 等无 Web 入口目录 | 在 **Artboard** 内渲染结构化只读文件树与源码/文档高亮预览卡（V1 不内置移动端原生模拟器） | 源码查看、AI 对话迭代、完整工程导出 |
 
-### 5.2 零配置前端秒开预览池 vs 挂载已有代码仓
-- **独立新建设计项目（秒开体验）**：
-  - 安装包内 `resources/preview-runtime/` 预置一套高频轻量前端底座（内置 Vite/esbuild 运行时 + 预打包好的 React、Tailwind CSS v4、Lucide 图标库与常用基础样式）；
-  - 新建 React/Tailwind 画板时，预览服务直接挂载预热依赖池启动，**零 `npm install` 等待、断网也能秒开**；导出工程时自动生成标准干净的 `package.json` 与独立工程文件。
-- **挂载已有本地代码仓库（类 `SuperDesign` 落地工作流）**：
-  - 优先识别并使用用户仓库自身的 `node_modules`、包管理器配置与现有 Tailwind/CSS 变量；
-  - 所有 Fly-UI 元数据隔离在 `<repo>/.fly-ui/`（并引导追加到 `.gitignore`），支持在画布预览确认后，点击“写入项目源码”进行可视化 Diff 审阅并落盘到目标业务目录。
+### 5.2 零配置前端秒开预览池 vs Mounted Repo 挂载已有代码仓
+- **独立新建设计项目（`standalone` 秒开体验）**：
+  - 安装包内 `resources/preview-runtime/` 预置标准轻量 React 19 + Tailwind CSS v4 + Lucide 模板底座与预解析配置，配合共享预优化依赖缓存及显式 `resolve.alias` / `server.fs.allow`，确保任意磁盘路径下的 `app-runtime` **Artboard** 与并行 **Variant** **零联网 `npm install`、`3 秒` 内完成首帧热渲染**；每个 **Artboard** CSS 通过 `@import "tailwindcss" source("../");` 隔离扫描范围；导出工程时自动生成标准干净的 `package.json` 与独立工程文件。
+- **挂载已有本地代码仓库（`Mounted Repo`，`mode: 'repo'`）**：
+  - 挂载时零污染扫描仓内 `package.json`（框架/包管理器/脚本）与 Tailwind/CSS 变量提取为初始 `.fly-ui/tokens.json`，**禁止向业务仓库注入 Demo 模板**；
+  - 所有 Fly-UI 元数据与探索期 **Artboard** 严格隔离在 `<repo>/.fly-ui/`（含 `.fly-ui/artboards/`）并引导追加到 `.gitignore`；
+  - 若需启动仓库自有 Dev 脚本预览基线页面，首次执行须经过 `L2` **Permission Prompt** 审批，并通过仅放行环回地址（`127.0.0.1`/`localhost`/`[::1]`）的同源代理接入 **Canvas Stage**（Phase 5 补充可视化 Diff 审阅与业务源码回写）。
 
 ### 5.3 源码双向同步机制（零污染插桩 + AST 精准写回）
 
@@ -303,11 +303,11 @@ flowchart LR
    结合截屏一并提交给 `vision` 模型，默认最多自愈 **1 轮**（可在设置调整为 0~3 轮，严控 Token 预算）。
 3. **计算样式采集**：为辅助属性面板回显真实渲染值（如计算后的真实 `rgb()`、实际生效字体和盒模型像素）及离线 SVG/样式导出提供精准数据源。
 
-### 6.2 防裂图与离线图标资产管线
+### 6.2 防裂图与离线图标资产管线（Asset Pipeline）
 为彻底根治 AI 生成页面常见的裂图（失效 Unsplash / 假图床 URL）与图标缺失：
-1. **离线图标库**：内置本地化 Lucide / Iconify 常用图标集与渲染支持，在 Skill 系统提示词中优先引导使用内置图标，断网与导出 PNG 零白框；
-2. **安全配图策略**：默认禁止 AI 编造虚构外链 URL；无外部图库配置时自动采用高质量内联 SVG 抽象图形/渐变卡片占位，同时支持用户在设置中选配 Unsplash / Pexels Key 或 AI 生图模型 API；
-3. **导出前资源本地化**：在导出源码工程、离线 SVG 或高清 PNG 前，管线自动扫描仍存在的远程图片资源，拉取并内化至 `assets/`（或 Data URI），确保交付物永久不裂图。
+1. **离线图标库（Phase 3）**：`app-runtime` React 画板直连预热底座内离线 `lucide-react`；`static` 静态 HTML 内置主进程离线 Lucide SVG 图标解析器（直接读取随包 `lucide-react` 矢量数据，自动内联 `<i data-lucide="...">` / `<fly-icon>` 并提供 `/__fly_assets/lucide/<name>.svg` 离线路由），断网与导出 PNG 零白框；
+2. **安全配图与本地 `assets/` 托管（Phase 3）**：在编排提示词中默认禁止 AI 编造虚构外链 URL，并在 HTML/JSX 净化与预览层将残留 `http(s)://` 图片和 `url(...)` 统一替换为**跟随当前 Project Tokens 配色的自适应矢量渐变/几何占位 SVG**；支持将本地图片导入至项目 `assets/` 并以安全相对路径在 `static` / `app-runtime` 画板中直接渲染；预览响应头同步收紧默认 `img-src 'self' data: blob:` 作为纵深兜底；
+3. **可选外部图库与导出前资源本地化（Phase 5）**：在 Phase 5 导出管线中补充可选图库 Key 配置与导出前远程图片拉取本地化至 `assets/`（或 Data URI），确保交付物永久不裂图。
 
 ### 6.3 MCP-Native 宿主与 Figma 三通道打通
 Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable HTTP / SSE` 远程服务端与 `stdio` 本地子进程服务端），不仅解决 Figma 导出，更使整个软件具备极高可扩展性：
@@ -329,19 +329,21 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 
 ```text
 <project-root>/
-├── .fly-ui/                        # Fly-UI 专属隔离元数据（挂载代码仓时自动建议加入 .gitignore）
+├── .fly-ui/                        # Fly-UI 专属隔离元数据（Mounted Repo 自动引导加入 .gitignore）
 │   ├── project.json                # 项目配置（名称、模式 standalone|repo、当前激活 Skill Slug）
 │   ├── tokens.json                 # 跨 Skill 共享的标准化 Design Tokens（色板/字体/间距/圆角）
-│   ├── artboards.json              # 无限画布状态（各画板坐标、视口尺寸、父子 Fork 关系、预览路径）
+│   ├── artboards.json              # 无限画布状态（各 Artboard 坐标、Artifact Tier、父子 Variant 关系、预览路径）
 │   ├── sessions/                   # 结构化对话记录与 Design Brief 确认卡历史（current.json）
-│   └── snapshots/                  # 迭代前置 HTML 快照（Phase 2：<artboardId>/<snapshotId>.html；Phase 3 扩展内容寻址去重仓）
-│       ├── <artboardId>/           # Phase 2 不可变前置源码快照（支持 Snapshot 胶片条精确回滚）
-│       └── (Phase 3) index.json & blobs/ # 去重后的内容寻址快照索引与对象块
+│   ├── artboards/                  # （repo 挂载模式）隔离存放的探索期 Artboard/Variant 源码，保持业务目录零污染
+│   └── snapshots/                  # 内容寻址快照仓（Phase 3：index.json + SHA-256 blobs/ 去重目录树，自动兼容迁移 Phase 2 历史 HTML 快照）
+│       ├── index.json              # 按 Artboard 索引的不可变目录树 Snapshot 清单（含文件哈希映射与时间戳）
+│       └── blobs/                  # SHA-256 内容寻址对象块（单文件/多文件源码与本地图片去重共享）
+├── assets/                         # （standalone 模式）项目导入的本地图片与矢量资产目录（repo 模式隔离于 .fly-ui/assets/）
 ├── design-system/                  # （可选）由特定 Skill 生成的规范文档（如 MASTER.md）
-├── artboards/                      # （standalone 模式）各画板/变体的真实源码目录
-│   ├── home-v1/                    # 例：单 HTML 或独立 Vite+React 源码
-│   └── home-v2-dark/               # 例：从 v1 Fork 出的暗黑变体
-└── src/                            # （repo 挂载模式）用户原有业务代码仓库目录
+├── artboards/                      # （standalone 模式）各 Artboard/Variant 的真实源码目录
+│   ├── home-v1/                    # 例：static 单 HTML 或 app-runtime Vite+React+Tailwind 源码目录
+│   └── home-v2-dark/               # 例：从 v1 或指定历史 Snapshot Fork 出的暗黑 Variant
+└── src/                            # （repo 挂载模式）用户原有业务代码仓库目录（Phase 3 只读探测，零污染）
 ```
 
 ### 7.2 本地持久化与敏感凭证加密
@@ -445,7 +447,7 @@ fly-ui/
 │   │   ├── agent/                  # IAgentExecutionProvider、BuiltInAgentProvider、DesignFlowOrchestrator、有界 ReAct 与 HTML 净化
 │   │   ├── skill/                  # SKILL.md & Preset 解析加载、同构 TS BM25、安全归档导入卸载、SkillRegistry 客户端
 │   │   ├── sandbox/                # L0/L1/L2 SandboxPolicyEngine、受限子进程执行器、审批管理器与便携 Python 托管
-│   │   ├── preview/                # 本地静态隔离 HTTP 服务 (127.0.0.1，按项目磁盘隔离加载) 与安全 Preview Bridge（Phase 3 扩展 Vite 池）
+│   │   ├── preview/                # 统一单域 Preview Engine (127.0.0.1：static/app-runtime 单项目 Vite MPA/source-tree/Mounted Repo 代理、Asset Pipeline 与 Preview Bridge)
 │   │   ├── ast/                    # (Phase 4+) HTML/JSX/Tailwind AST 双向精准 Patch 引擎
 │   │   ├── cdp/                    # (Phase 5+) 离屏 WebContentsView 池、直连 CDP 截屏与视觉体检诊断
 │   │   ├── mcp/                    # (Phase 5+) MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP
@@ -489,8 +491,8 @@ fly-ui/
 - **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 8 条确定性工程护栏（`scripts/check-guardrails.mjs`）、9 个测试文件共 80 项单测与主进程 IPC 集成测试（`ProjectWorkspaceStore` 磁盘事实源与 Demo 物化、`ModelRouter` 429/503/断流切备与 401 直切、TS BM25 与 Zip Slip 防护、`L0`/`L1`/`L2` 实测密钥剥离与 `trustMode` 硬底线、两阶段 **Design Flow** 与 `AbortController` 原子回滚）、生产构建与实机 Electron 原生 CDP 黑盒端到端验证（无 Key 引导保草稿、双通道 `live` 探测、429 无感切备与动态 **Design Brief** 出图、迭代模式与 **Snapshot** 胶片条回滚、跨技能继承 `tokens.json`、`L2` **Permission Prompt** 审批与重启恢复，0 Console Error / 0 弃用警告 / 双语零残留）。
 
 ### Phase 3：分层预览沙箱、快照变体树与防裂图管线
-- **目标**：实现静态直出 + 内置预热 React/Tailwind/Lucide 秒开预览池；支持独立新建项目与挂载已有本地代码仓双模式；落地内容寻址自动快照、一键回滚与画板变体 Fork 树；集成离线图标库与安全占位图策略。
-- **验收标准（DoD）**：新建 React+Tailwind 画板无需联网 `npm install` 在 3 秒内热渲染出图；每次 AI 修改前自动打快照，可一键时光倒流或 Fork 并排对比；断网生成页面无裂图。
+- **目标**：依据 [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) 将静态预览升级为单一 `127.0.0.1` 环回端口的统一 **Preview Engine**，完整落地 `ArtifactDetector`（`static` / `app-runtime` / `source-tree` 三类 **Artifact Tier**）与 `resources/preview-runtime/` 预热 React 19 + Tailwind v4 + Lucide 底座（单项目共享 Vite MPA 中间件与预优化缓存，支持多文件生成与 HMR）；实现 **Mounted Repo**（`mode: 'repo'`）零污染挂载（探测框架与 Tailwind/CSS Token、`.gitignore` 引导、探索稿隔离于 `.fly-ui/artboards/`、首次拉起仓内 Dev 脚本走 `L2` **Permission Prompt** 与环回反向代理）；落地内容寻址目录树 **Snapshot** 仓（`.fly-ui/snapshots/index.json` + SHA-256 `blobs/`，含 Phase 2 旧快照迁移、回滚前自动保护快照、多文件原子事务回滚）、任意历史 **Snapshot** `Fork` 与 **Canvas Stage** 纯中性 SVG 贝塞尔 **Variant Tree** 连线；落地 **Asset Pipeline**（离线 Lucide SVG 内联与路由、**Project Tokens** 联动矢量占位图与本地 `assets/` 图片导入）。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——在隔离无外网环境下，新建/生成 `app-runtime`（React + Tailwind + Lucide）**Artboard** 无需联网 `npm install` 且在 3 秒内热渲染出图、零裂图（离线图标与矢量占位图正常渲染、`img.naturalWidth > 0`）；`source-tree` 产物自动以只读源码树卡片展示；每次 AI 迭代与回滚前自动留存内容寻址 **Snapshot**（同内容 SHA-256 去重），支持一键时光倒流与从指定历史 **Snapshot** `Fork` 出带父子贝塞尔连线的平行 **Variant**；挂载本地代码仓零 Demo 污染且准确提取品牌 Token 并受 `L2` **Permission Prompt** 约束；全套实机 Electron 原生 CDP 黑盒 E2E 与 Phase 1/2 回归（0 Console Error、0 弃用警告、三布局 `iframe` 零重载、静止 `0fps`、双语零残留）全部通过。
 
 ### Phase 4：源码双向同步（可视化直改 + 局部框选指派 AI）
 - **目标**：实现 HTML / Vite 预览期 `data-fly-loc` 源码插桩与 `fly-inspector-bridge.js`；完成右侧属性面板（文案/色值/字体/间距/圆角/阴影/换图）+ 全局 Design Token 面板 + AST 精准写回；实现动态表达式探测降级与画布局部框选指派 AI。

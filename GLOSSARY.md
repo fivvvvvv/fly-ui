@@ -105,3 +105,25 @@ _Avoid_: 授权弹窗, 风险提示框, 确认框
 **Skill Registry**:
 供 Fly-UI 在线检索、拉取与更新第三方 **Design Skill** 的远程技能源（默认 `skillhub.cn`，可选 `ClawHub` 或 GitHub）。
 _Avoid_: 插件市场, 商店源, 仓库源
+
+### 分层预览、Variant 树与资产管线
+
+**Artifact Tier**:
+按产物目录结构自动判定的 **Artboard** 预览形态层级，分为 `static`（单文件 HTML/SVG 静态直出）、`app-runtime`（React + Tailwind + Lucide 前端工程预览）与 `source-tree`（非 Web 原生代码树展示），显式区分于表示安全权限边界的 **Sandbox Tier**（`L0`/`L1`/`L2`）。
+_Avoid_: 预览层级, 沙箱层级, 渲染层 L1/L2/L3
+
+**Preview Engine**:
+主进程托管在单一 `127.0.0.1` 环回端口上的统一预览网关，按 **Artifact Tier** 分别调度静态直出、单项目共享 Vite MPA 中间件、源码树视图及 **Mounted Repo** 环回反向代理，并统一注入预览桥接脚本。
+_Avoid_: 预览服务器, 本地服务, Dev Server 池
+
+**Mounted Repo**:
+以 `repo` 模式挂载的外部本地代码仓库；Fly-UI 将自身元数据与探索期 **Artboard** 严格隔离在 `<repo>/.fly-ui/` 并引导配置 `.gitignore`，确保业务源码目录零污染。
+_Avoid_: 外部项目, 绑定仓库, 关联工程
+
+**Variant Tree**:
+由源 **Artboard** 或任意历史 **Snapshot** 分叉派生、并在 **Canvas Stage** 中以父子连线呈现的并行探索树。
+_Avoid_: 版本树, 分支图, 副本列表
+
+**Asset Pipeline**:
+负责离线图标内联、**Project Tokens** 联动矢量占位图替换、本地 `assets/` 图片托管及外链防裂图净化的资产管线。
+_Avoid_: 图片服务, 图床兜底, 图标插件
