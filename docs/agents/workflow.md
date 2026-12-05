@@ -24,6 +24,7 @@
 
 - **单票稳健推进（推荐默认）**：针对任一阻塞项已清零的前沿子票，开干净会话直接下达 **`/implement #<票号>`**。执行会话自动拉取 Issue → 在预商定接缝处驱动 **`/tdd`** 红绿开发 → 跑通仓库统一检查命令 → 提交 → 自动触发 **`/code-review`** 并修复发现的问题后提交。
 - **整 Spec 自动并发编排**：开干净会话直接下达 **`/implement-spec #<父Spec号>`**。编排器按 `blocked-by` 任务图并行调度独立 worktree 子代理执行 `/tdd` → 合并到单条集成分支 → 整枝跑一次 **`/code-review`** 并修复 → 统一关票。
+  - **本机 worktree 隔离约定**：若运行时 `Workspace: "share"` 报错不支持，将 `.worktrees/` 写入 `.git/info/exclude`，通过 `git worktree add -b feat/<ticket> .worktrees/<dir> <integration-branch>` 建树并软链主仓 `node_modules`，再以 `Workspace: "inherit"` 派发并约束子代理仅操作各自 worktree 目录；合入后统一 `git worktree remove` 清理。
 
 ### 阶段 C · 复盘与 Phase 封板
 

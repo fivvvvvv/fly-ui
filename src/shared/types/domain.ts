@@ -8,11 +8,65 @@ import type {
   WorkbenchLayout,
 } from '../constants/workbench'
 
+export interface ProjectTokenColors {
+  accent: string
+  background: string
+  surface: string
+  text: string
+  muted: string
+  border: string
+}
+
+export interface ProjectTokenTypography {
+  fontFamily: string
+  headingFamily: string
+  baseSizePx: number
+  scaleRatio: number
+}
+
+export interface ProjectTokenSpacing {
+  unitPx: number
+  sectionPyPx: number
+  cardPaddingPx: number
+}
+
+export interface ProjectTokenRadius {
+  smPx: number
+  mdPx: number
+  lgPx: number
+}
+
+export interface ProjectTokenShadows {
+  card: string
+  elevated: string
+}
+
 export interface ProjectTokens {
+  schemaVersion: 1
+  sourceSkillSlug: string
   accent: string
   radius: number
   fontFamily: string
   paletteName: string
+  colors: ProjectTokenColors
+  typography: ProjectTokenTypography
+  spacing: ProjectTokenSpacing
+  radiusTokens: ProjectTokenRadius
+  shadows: ProjectTokenShadows
+}
+
+export interface ProjectTokensPatch {
+  schemaVersion?: 1
+  sourceSkillSlug?: string
+  accent?: string
+  radius?: number
+  fontFamily?: string
+  paletteName?: string
+  colors?: Partial<ProjectTokenColors>
+  typography?: Partial<ProjectTokenTypography>
+  spacing?: Partial<ProjectTokenSpacing>
+  radiusTokens?: Partial<ProjectTokenRadius>
+  shadows?: Partial<ProjectTokenShadows>
 }
 
 export interface ProjectMeta {
@@ -21,6 +75,7 @@ export interface ProjectMeta {
   mode: 'standalone' | 'repo'
   rootPath: string
   activeSkillSlug: string
+  pendingTokenReset?: boolean
   tokens: ProjectTokens
   createdAt: string
   updatedAt: string
@@ -83,6 +138,48 @@ export interface SelectedElementInfo {
   rect: SelectedElementRect
 }
 
+export type SkillSource = 'bundled' | 'skillhub.cn' | 'clawhub' | 'github' | 'local'
+
+export interface SkillPresetQuickControl {
+  key: string
+  label: { zh: string; en: string }
+  type: 'select' | 'chips' | 'color-palette' | 'variant-count'
+  options?: Array<{ value: string; label: { zh: string; en: string } }>
+  defaultValue: unknown
+}
+
+export interface SkillPresetManifest {
+  id: string
+  skillSlug: string
+  displayName: { zh: string; en: string }
+  summary: { zh: string; en: string }
+  quickControls?: SkillPresetQuickControl[]
+  designSystemBridge?: {
+    sourceFileGlob: string
+    parser: 'markdown-tokens' | 'css-vars' | 'json'
+  }
+  fallbackCapabilities?: Array<'ts-bm25-csv-search'>
+  attribution: {
+    upstreamRepo: string
+    license: string
+    bundledVersion: string
+  }
+}
+
+export interface SkillFrontmatter {
+  name: string
+  description: string
+  triggers: string[]
+  version?: string
+  license?: string
+  metadata?: Record<string, unknown>
+}
+
+export interface ParsedSkillDocument {
+  frontmatter: SkillFrontmatter
+  body: string
+}
+
 export interface DesignSkillSummary {
   slug: string
   name: string
@@ -91,18 +188,71 @@ export interface DesignSkillSummary {
   installed: boolean
   hasPreset: boolean
   tags: string[]
-  source: 'bundled' | 'skillhub.cn' | 'clawhub' | 'local'
+  source: SkillSource
+  version?: string
+  license?: string
+  downloadUrl?: string
+  preset?: SkillPresetManifest
+}
+
+export interface SkillOperationResult {
+  ok: boolean
+  code?: string
+  slug?: string
+  skill?: DesignSkillSummary
+  message: string
+  messageEn: string
+}
+
+export interface SkillHubSearchResult {
+  ok: boolean
+  items: DesignSkillSummary[]
+  error?: {
+    code: string
+    message: string
+    messageEn: string
+  }
+}
+
+export interface PromptAttachmentInput {
+  id?: string
+  kind: 'prd' | 'file' | 'image'
+  label: string
+  content: string
+  mimeType?: string
+  dataBase64?: string
+}
+
+export interface DesignBriefTokenPlan {
+  mode: 'inherit' | 'reset'
+  sourceSkillSlug: string
+  accent: string
+  paletteName: string
+  fontFamily?: string
+  radius?: number
 }
 
 export interface DesignBriefDraft {
   id: string
   skillSlug: string
   prompt: string
+  title?: string
+  titleEn?: string
+  summary?: string
+  summaryEn?: string
   accent: string
-  direction: 'editorial' | 'hardware' | 'minimal'
+  direction: 'editorial' | 'hardware' | 'minimal' | string
   variantCount: 1 | 2 | 3
   fastSkip: boolean
   confirmed: boolean
+  quickControls?: SkillPresetQuickControl[]
+  controlValues?: Record<string, unknown>
+  tokenPlan?: DesignBriefTokenPlan
+  visionSummary?: string
+  knowledgeNotes?: string[]
+  targetMode?: 'new' | 'iterate'
+  targetArtboardId?: string | null
+  targetLoc?: string | null
 }
 
 export interface AgentPhaseStep {
@@ -113,13 +263,109 @@ export interface AgentPhaseStep {
   status: 'pending' | 'running' | 'done' | 'warn'
 }
 
+export interface AgentStreamFailoverMeta {
+  roleSlot: ModelRoleSlot
+  fromRouteId: string
+  fromLabel: string
+  toRouteId: string
+  toLabel: string
+  reason: string
+  cooldownMs: number
+}
+
+export type SandboxTier = 'L0' | 'L1' | 'L2'
+
+export type PermissionDecision = 'allow-once' | 'allow-session' | 'deny'
+
+export type PermissionOperationKind =
+  | 'path_access'
+  | 'shell_command'
+  | 'package_install'
+  | 'network_request'
+  | 'script_exec'
+
+export interface PermissionPromptRequest {
+  requestId: string
+  runId: string
+  tier: 'L2'
+  operationKind: PermissionOperationKind
+  target: string
+  command?: string
+  reason: string
+  reasonEn: string
+  sessionScopeKey: string
+  createdAt: string
+}
+
+export interface PythonRuntimeProgress {
+  stage: 'checking' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'fallback' | 'error'
+  percent: number
+  downloadedBytes?: number
+  totalBytes?: number
+  message: string
+  messageEn: string
+}
+
+export interface AgentSessionMessage {
+  id: string
+  role: 'user' | 'phase' | 'system' | 'failover' | 'permission' | 'missing_key'
+  text: string
+  textEn?: string
+  i18nKey?: string
+  steps?: AgentPhaseStep[]
+  badge?: string
+  attachmentLabels?: string[]
+  failover?: AgentStreamFailoverMeta
+  permission?: {
+    requestId: string
+    operationKind: PermissionOperationKind
+    target: string
+    decision?: PermissionDecision
+  }
+  errorCode?: string
+  createdAt: string
+}
+
+export interface AgentSessionSnapshot {
+  schemaVersion: 1
+  projectId: string
+  activeSkillSlug: string
+  messages: AgentSessionMessage[]
+  briefDraft: DesignBriefDraft | null
+  updatedAt: string
+}
+
 export interface AgentStreamEvent {
   runId: string
-  type: 'phase' | 'brief' | 'complete' | 'error' | 'cancelled'
+  type:
+    | 'phase'
+    | 'brief'
+    | 'complete'
+    | 'error'
+    | 'cancelled'
+    | 'failover'
+    | 'permission_request'
+    | 'runtime_progress'
+    | 'missing_key'
   message: string
   messageEn?: string
+  errorCode?: string
+  badge?: string
   steps?: AgentPhaseStep[]
   brief?: DesignBriefDraft
+  failover?: AgentStreamFailoverMeta
+  permissionRequest?: PermissionPromptRequest
+  runtimeProgress?: PythonRuntimeProgress
+  artboards?: Artboard[]
+  activeArtboardId?: string
+  iteratedArtboardId?: string
+  tokens?: ProjectTokens
+  pendingTokenReset?: boolean
+  notice?: {
+    kind: string
+    message: string
+    messageEn: string
+  }
 }
 
 export interface ModelRouteConfig {
@@ -143,7 +389,7 @@ export interface ModelConnectionTestResult {
   latencyMs: number
   message: string
   messageEn?: string
-  mode: 'phase1-contract'
+  mode: 'live'
 }
 
 export interface AppPreferences {
@@ -156,6 +402,7 @@ export interface AppPreferences {
   companionSpecies: CompanionSpecies
   cdpAuditEnabled: boolean
   trustMode: boolean
+  pythonMirrorUrl?: string
 }
 
 export interface McpServerSummary {
@@ -178,7 +425,7 @@ export interface AppSettingsSnapshot {
     encryptionBackend: 'safeStorage' | 'unavailable'
     previewBaseUrl: string
     userDataPath: string
-    phase: 1
+    phase: 1 | 2
   }
 }
 

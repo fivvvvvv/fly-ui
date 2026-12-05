@@ -180,13 +180,59 @@ export const ERROR_CODES = {
   INVALID_PAYLOAD: 'FLY_INVALID_PAYLOAD',
   ENCRYPTION_UNAVAILABLE: 'FLY_ENCRYPTION_UNAVAILABLE',
   SECRET_REQUIRED: 'FLY_SECRET_REQUIRED',
+  MODEL_NOT_CONFIGURED: 'MODEL_NOT_CONFIGURED',
   NOT_FOUND: 'FLY_NOT_FOUND',
   PHASE_NOT_IMPLEMENTED: 'FLY_PHASE_NOT_IMPLEMENTED',
+  PROTECTED_SKILL: 'FLY_PROTECTED_SKILL',
+  SECURITY_VIOLATION: 'FLY_SECURITY_VIOLATION',
+  INVALID_SKILL: 'FLY_INVALID_SKILL',
+  REGISTRY_ERROR: 'FLY_REGISTRY_ERROR',
 } as const
 
+export const BUNDLED_SKILL_SLUGS = ['superdesign', 'ui-ux-pro-max', 'frontend-design'] as const
+
+export const SKILL_REGISTRY_DEFAULTS = {
+  'skillhub.cn': 'https://api.skillhub.cn',
+  clawhub: 'https://clawhub.ai',
+  github: 'https://github.com',
+} as const
+
+export const SKILL_REGISTRIES = ['skillhub.cn', 'clawhub', 'github'] as const
+export type SkillRegistryId = (typeof SKILL_REGISTRIES)[number]
+
 export const DEFAULT_PROJECT_TOKENS = {
+  schemaVersion: 1 as const,
+  sourceSkillSlug: 'superdesign',
   accent: '#2563EB',
   radius: 10,
   fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
   paletteName: 'Cobalt Paper',
-} as const
+  colors: {
+    accent: '#2563EB',
+    background: '#FAF9F6',
+    surface: '#FFFFFF',
+    text: '#141413',
+    muted: '#64748B',
+    border: '#E2E8F0',
+  },
+  typography: {
+    fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+    headingFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+    baseSizePx: 14,
+    scaleRatio: 1.25,
+  },
+  spacing: {
+    unitPx: 8,
+    sectionPyPx: 48,
+    cardPaddingPx: 20,
+  },
+  radiusTokens: {
+    smPx: 6,
+    mdPx: 10,
+    lgPx: 16,
+  },
+  shadows: {
+    card: '0 1px 3px rgba(15, 23, 42, 0.08)',
+    elevated: '0 12px 32px -8px rgba(15, 23, 42, 0.16)',
+  },
+}

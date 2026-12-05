@@ -9,12 +9,17 @@ import type {
   DeleteModelRouteInputSchema,
   ExportTargetInputSchema,
   ForkVariantInputSchema,
+  GetSessionInputSchema,
   HasSecretInputSchema,
   ImportLocalSkillInputSchema,
+  InstallSkillInputSchema,
   ListArtboardsInputSchema,
   MountRepoInputSchema,
   OpenProjectInputSchema,
   PatchElementInputSchema,
+  PickDirectoryInputSchema,
+  PickSkillImportSourceInputSchema,
+  ResolvePermissionInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
   SearchSkillHubInputSchema,
@@ -32,6 +37,7 @@ import type {
   UpdateTokensInputSchema,
 } from './schemas'
 import type {
+  AgentSessionSnapshot,
   AgentStreamEvent,
   AppPreferences,
   AppSettingsSnapshot,
@@ -42,7 +48,10 @@ import type {
   McpServerSummary,
   ModelConnectionTestResult,
   ModelRouteConfig,
+  PermissionDecision,
   ProjectMeta,
+  SkillHubSearchResult,
+  SkillOperationResult,
 } from '../types/domain'
 
 export interface SecretStatusResult {
@@ -68,20 +77,31 @@ export interface FlyApi {
     listRecent(): Promise<ProjectMeta[]>
     getMeta(input: z.infer<typeof OpenProjectInputSchema>): Promise<ProjectMeta>
     updateTokens(input: z.infer<typeof UpdateTokensInputSchema>): Promise<ProjectMeta>
+    pickDirectory(
+      input?: z.infer<typeof PickDirectoryInputSchema>,
+    ): Promise<{ canceled: boolean; path: string | null }>
   }
   skill: {
     listInstalled(): Promise<DesignSkillSummary[]>
     switchActive(input: z.infer<typeof SwitchSkillInputSchema>): Promise<ProjectMeta>
-    searchHub(input: z.infer<typeof SearchSkillHubInputSchema>): Promise<DesignSkillSummary[]>
-    install(input: z.infer<typeof SkillSlugInputSchema>): Promise<PhasePlaceholderResult>
-    importLocal(input: z.infer<typeof ImportLocalSkillInputSchema>): Promise<PhasePlaceholderResult>
-    update(input: z.infer<typeof SkillSlugInputSchema>): Promise<PhasePlaceholderResult>
+    searchHub(input: z.infer<typeof SearchSkillHubInputSchema>): Promise<SkillHubSearchResult>
+    install(input: z.infer<typeof InstallSkillInputSchema>): Promise<SkillOperationResult>
+    importLocal(input: z.infer<typeof ImportLocalSkillInputSchema>): Promise<SkillOperationResult>
+    update(input: z.infer<typeof SkillSlugInputSchema>): Promise<SkillOperationResult>
+    uninstall(input: z.infer<typeof SkillSlugInputSchema>): Promise<SkillOperationResult>
+    pickImportSource(
+      input?: z.infer<typeof PickSkillImportSourceInputSchema>,
+    ): Promise<{ canceled: boolean; path: string | null }>
   }
   agent: {
     startBrief(input: z.infer<typeof StartBriefInputSchema>): Promise<DesignBriefDraft>
-    confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string }>
-    sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string }>
+    confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string; code?: string }>
+    sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string; code?: string }>
     cancelRun(input: z.infer<typeof CancelRunInputSchema>): Promise<{ cancelled: boolean }>
+    resolvePermission(
+      input: z.infer<typeof ResolvePermissionInputSchema>,
+    ): Promise<{ resolved: boolean; decision: PermissionDecision }>
+    getSession(input: z.infer<typeof GetSessionInputSchema>): Promise<AgentSessionSnapshot | null>
     onStreamEvent(listener: (event: AgentStreamEvent) => void): () => void
   }
   canvas: {
@@ -89,7 +109,7 @@ export interface FlyApi {
     forkVariant(input: z.infer<typeof ForkVariantInputSchema>): Promise<Artboard>
     rollbackSnapshot(input: z.infer<typeof RollbackSnapshotInputSchema>): Promise<Artboard>
     patchElement(input: z.infer<typeof PatchElementInputSchema>): Promise<{ ok: boolean }>
-    selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string }>
+    selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string; code?: string }>
     updatePosition(input: z.infer<typeof UpdateArtboardPositionInputSchema>): Promise<{ ok: boolean }>
   }
   cdp: {

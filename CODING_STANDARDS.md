@@ -1,6 +1,6 @@
 # Fly-UI 编码审查标准（Judgement Standards for `/code-review`）
 
-> 本文档面向 `/code-review` 的 Standards 审查子代理，仅承载需要**跨文件推理与架构/设计判断**的准则。所有语法、未用符号、异步 `safeStorage`、通配符 `postMessage`、禁用词与硬编码色值均由 `npm run check:ci`（TypeScript + Biome + `scripts/check-guardrails.mjs`）自动拦截，不在此重复。
+> 本文档面向 `/code-review` 的 Standards 审查子代理，仅承载需要**跨文件推理与架构/设计判断**的准则。所有语法、未用符号、异步 `safeStorage`、通配符 `postMessage`、跨源 `iframe` DOM/Location 直访、特征目录手写 `role="tablist"`、i18n 键对齐与英文包零中文、禁用词与硬编码色值均由 `npm run check:ci`（TypeScript + Biome + `scripts/check-guardrails.mjs`）自动拦截，不在此重复。
 
 ---
 
@@ -11,13 +11,17 @@
 - **导航与协议白名单**：所有模型或外部服务端 `baseUrl` 在 IPC Zod Schema 与主进程处理器中仅允许 `http:`/`https:`；主窗口 `will-navigate` 与 `setWindowOpenHandler` 只放行本地应用入口与受信外部跳转协议。
 - **HTML 补丁边界与 `$` 转义**：[StaticPreviewServer](src/main/preview/staticPreviewServer.ts) 按目标 `data-fly-loc` 元素的精确闭合标签边界匹配，不得跨元素向后续节点溢出匹配；文本替换须同时转义 HTML 字符并通过函数 replacer 免疫 `$1`/`$'` 注入。
 - **零明文持久化**：生产构建 CSP 收紧为 `script-src 'self'`；需 Key 服务商在无新密钥且无历史凭证时由主进程返回 `SECRET_REQUIRED` 阻断保存；加密后端不可用时拒绝静默明文落盘。
+- **分级沙箱与 `trustMode` 硬底线**：`L1` 子进程环境变量必须由最小白名单构造（100% 剥离宿主机密钥与敏感 ENV）；`trustMode` 开启后仅可跳过常规 `L2` 交互审批，绝不可绕过敏感系统凭据路径（`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.npmrc`、`app.db*` 及指向它们的符号链接）阻断与密钥剥离。
 
 ---
 
 ## 2. 架构分层、状态单向流与交互可靠性
 
-- **IPC 按领域解耦与契约唯一**：新增 IPC 信道须先定义于 `src/shared/ipc/`（通道常量 + Zod Schema + 类型契约），并归入对应的 `src/main/ipc/*Handlers.ts` 领域模块；SQLite 多项目实体表在 ID 可能复用时（如 `artboards`、`ab-v1`）采用复合主键 `(project_id, id)`。
+- **IPC 按领域解耦与契约唯一**：新增 IPC 信道须先定义于 `src/shared/ipc/`（通道常量 + Zod Schema + 类型契约），并归入对应的 `src/main/ipc/*Handlers.ts` 领域模块；项目资产以磁盘 `.fly-ui/` 为单一事实源，SQLite 仅作索引、配置与密文仓（复合主键 `(project_id, id)` 保持多项目兼容）。
 - **深模块与单向 Store 依赖**：Zustand Store 不反向导入 Feature UI 组件；跨 Feature 的状态联动与 IPC/iframe 同步应封装入 Store Action 或共享工具（如元素补丁统走 `useCanvasStore.applyElementPatch`），避免多个组件或 Store 重复拼装相同多端同步（Feature Envy / Duplicated Code）。
+- **多路径状态守卫统一**：同一状态流（如 **Design Brief** 的 `inherit` / `reset` 令牌计划）存在预设控件与兜底渲染等多套入口时，必须收敛到同一纯函数或 Store Action；未确认提交前禁止旁路触发 `.fly-ui/tokens.json` 写盘或提前清除重置标记。
+- **能力声明与消费闭环**：新增 **Model Slot**（如 `fast`）、配置项（如 `pythonMirrorUrl`）或协议策略时，需核验从 Schema/UI 到核心运行时的真实消费点已接通，清理无调用点的空壳配置、等价死分支或绕过结构化工具/Zod 契约的纯文本兜底解析。
+- **通用工具去重与领域解耦**：`src/main/utils/` 等通用基础设施模块禁止耦合具体业务域错误码（如 `INVALID_SKILL`）；安全解压、后台任务 `AbortController` 生命周期及多协议分发骨架应抽离复用，避免跨文件重复实现。
 - **高帧频手势与静止零功耗**：舞台平移缩放、**Artboard** 拖拽、`Prismatic Composer` 指针流光跟踪与数值滑块 Scrub 只在手势期间通过 `rAF` 节流更新 DOM/本地态，持久化 IPC 收敛在 `mouseup`/`pointerup` 单次提交；非运行态下禁止常驻循环动画（严格 `0fps`）。
 - **事件生命周期与未保存草稿保护**：
   - 全局 `Escape`、空格抓手等快捷键需显式处理与 Radix `Dialog`/浮层、`input`/`textarea`、以及嵌套 `iframe` 焦点之间的优先级和状态竞争（如捕获阶段拦截与 `window.blur` 复位，防止关闭弹窗时误清空背景画布选中，或切窗后舞台永久锁死抓手）；
@@ -30,4 +34,4 @@
 - **无头原语与领域术语一致性（ADR 0001 / `GLOSSARY.md`）**：所有控件与交互浮层复用 [StudioPrimitives.tsx](src/renderer/components/ui/StudioPrimitives.tsx)（基于 Radix UI 无头原语与 `tokens.css` 语义变量），禁止引入外部重样式组件库；所有用户可见文案、快捷键提示、Toast 与标识符命名准确体现领域概念含义，严守术语区分（如 **Artboard** / **Variant** / **Snapshot** / **Prismatic Composer** / **Studio Companion**）。
 - **三布局 `iframe` 零重载与纯中性画布（ADR 0002）**：切换 `Canvas Dock` / `Studio Split` / `Dialogue Focus` 时 **Canvas Stage** 挂在稳定父节点，既有 **Artboard** `iframe` 加载计数不得递增；舞台背景与微点阵保持 100% 纯中性零色偏，光学棱镜流光严格收敛于 **Prismatic Composer** 及 `760px` PRD 编辑器外缘。
 - **叠层避让与跨面板焦点保持**：在全组合布局下（含 `Canvas Dock` 抽屉+引导条+检查器、`Snapshot` 胶片条、`Studio Split` 收起态），浮动元素必须互相避让零遮挡；从 **Dialogue Focus** 缩略轨点击跳回目标 **Artboard** 后，聚焦视口矩阵不得被延时 `fitStage` 覆盖。
-- **100% 双语、跨平台热键与可访问性**：中英双语切换后全应用（包含弹窗全标签、服务商与预设名称、示例模板、动态 Toast、Artboard/Snapshot 标签）无他语残留；快捷键徽章与引导语按运行平台动态呈现 `⌘` / `Ctrl+`；交互控件具备 `:focus-visible` 焦点环、`aria-label` 与键盘可达性，数值与坐标统一启用 `tabular-nums`。
+- **100% 双语、跨平台热键与可访问性**：中英双语切换后全应用（包含弹窗全标签、服务商与预设名称、示例模板、动态 Toast、错误兜底文案及主进程双语消息、Artboard/Snapshot 标签）无他语残留或中英混杂；快捷键徽章与引导语按运行平台动态呈现 `⌘` / `Ctrl+`；交互控件具备 `:focus-visible` 焦点环、`aria-label` 与键盘可达性，数值与坐标统一启用 `tabular-nums`。

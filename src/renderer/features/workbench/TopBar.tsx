@@ -1,13 +1,16 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  Check,
   Columns3,
+  FolderPlus,
   LayoutPanelTop,
   MessageSquareText,
   Palette,
   PanelLeft,
   PanelRight,
   Settings,
+  ShieldAlert,
   Upload,
 } from 'lucide-react'
 import {
@@ -30,7 +33,10 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const { t } = useTranslation()
   const [themePopoverOpen, setThemePopoverOpen] = React.useState(false)
+  const [projectPopoverOpen, setProjectPopoverOpen] = React.useState(false)
   const currentProject = useProjectStore((s) => s.currentProject)
+  const recentProjects = useProjectStore((s) => s.recentProjects)
+  const openProject = useProjectStore((s) => s.openProject)
 
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
@@ -40,8 +46,10 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel)
   const setRightInspectorOpen = useWorkbenchStore((s) => s.setRightInspectorOpen)
   const setCmdkOpen = useWorkbenchStore((s) => s.setCmdkOpen)
+  const setNewProjectModalOpen = useWorkbenchStore((s) => s.setNewProjectModalOpen)
   const setSetupModalOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
   const setExportModalOpen = useWorkbenchStore((s) => s.setExportModalOpen)
+  const showToast = useWorkbenchStore((s) => s.showToast)
 
   const zoom = useCanvasStore((s) => s.zoom)
   const viewportPreset = useCanvasStore((s) => s.viewportPreset)
@@ -72,18 +80,116 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
           <PanelLeft size={15} />
         </button>
 
-        <button
-          type="button"
-          className="project-chip no-drag"
-          onClick={() => setCmdkOpen(true)}
-          title={currentProject?.rootPath}
-        >
-          <span>{currentProject?.name ?? 'Kino Audio Studio'}</span>
-          <span className="project-badge">
-            {currentProject?.mode === 'repo' ? t('badge_repo') : t('badge_standalone')}
-          </span>
-          <span style={{ opacity: 0.5, fontSize: 10 }}>▾</span>
-        </button>
+        <StudioPopover.Root open={projectPopoverOpen} onOpenChange={setProjectPopoverOpen}>
+          <StudioPopover.Trigger asChild>
+            <button
+              type="button"
+              className="project-chip no-drag"
+              title={currentProject?.rootPath}
+              data-testid="project-switcher-trigger"
+            >
+              <span>{currentProject?.name ?? 'Kino Audio Studio'}</span>
+              <span className="project-badge">
+                {currentProject?.mode === 'repo' ? t('badge_repo') : t('badge_standalone')}
+              </span>
+              <span style={{ opacity: 0.5, fontSize: 10 }}>▾</span>
+            </button>
+          </StudioPopover.Trigger>
+          <StudioPopover.Portal>
+            <StudioPopover.Content
+              align="start"
+              sideOffset={8}
+              className="optical-popover"
+              style={{ width: 320, padding: 8, gap: 4 }}
+              data-testid="project-switcher-popover"
+            >
+              <div className="opt-section-label" style={{ padding: '2px 6px 4px' }}>
+                {t('proj_recent_title')}
+              </div>
+              {recentProjects.map((proj) => {
+                const isActive = proj.id === currentProject?.id
+                return (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    className={`cmdk-item ${isActive ? 'active' : ''}`}
+                    style={{
+                      padding: '6px 8px',
+                      alignItems: 'center',
+                      gap: 8,
+                      background: isActive ? 'var(--accent-soft)' : undefined,
+                    }}
+                    onClick={() => {
+                      setProjectPopoverOpen(false)
+                      if (!isActive) {
+                        openProject(proj.id)
+                          .then(() => showToast(t('toast_project_opened', { name: proj.name })))
+                          .catch(() => {})
+                      }
+                    }}
+                    data-testid={`project-item-${proj.id}`}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        minWidth: 0,
+                        flex: 1,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 500,
+                          color: 'var(--text-primary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '100%',
+                        }}
+                      >
+                        {proj.name}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 10,
+                          color: 'var(--text-muted)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '100%',
+                        }}
+                      >
+                        {proj.rootPath}
+                      </span>
+                    </div>
+                    {isActive && <Check size={12} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                  </button>
+                )
+              })}
+
+              <div className="opt-divider" />
+
+              <button
+                type="button"
+                className="cmdk-item"
+                style={{ padding: '6px 8px', color: 'var(--accent)', fontWeight: 500 }}
+                onClick={() => {
+                  setProjectPopoverOpen(false)
+                  setNewProjectModalOpen(true)
+                }}
+                data-testid="new-project-open-btn"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <FolderPlus size={13} />
+                  <span>{t('proj_new_btn')}</span>
+                </span>
+              </button>
+            </StudioPopover.Content>
+          </StudioPopover.Portal>
+        </StudioPopover.Root>
       </div>
 
       <div className="topbar-center">
@@ -128,6 +234,19 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
       </div>
 
       <div className="topbar-right">
+        {preferences.trustMode && (
+          <button
+            type="button"
+            className="trust-topbar-badge no-drag"
+            title={t('topbar_trust_mode_title')}
+            onClick={() => setSetupModalOpen(true)}
+            data-testid="trust-mode-badge"
+          >
+            <ShieldAlert size={12} />
+            <span>{t('topbar_trust_mode_badge')}</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="ghost-btn tabular"

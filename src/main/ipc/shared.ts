@@ -2,9 +2,11 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { ERROR_CODES, type AppTheme } from '@shared/constants/workbench'
 import type { PhasePlaceholderResult } from '@shared/ipc/api'
 import type { AgentStreamEvent } from '@shared/types/domain'
-import { createDemoArtboards } from '../demo/demoProject'
+import type { IAgentExecutionProvider } from '../agent/types'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
+import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import type { AppDatabase } from '../storage/database'
+import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import type { SafeStorageSecretStore } from '../storage/secretStore'
 
 export interface IpcRegistrar {
@@ -15,8 +17,14 @@ export interface IpcRegistrar {
 }
 
 export interface AgentRunController {
-  scheduleMockAgentRun(runId: string, labelZh: string, labelEn?: string): void
+  provider: IAgentExecutionProvider
   cancelRun(runId: string): boolean
+  approvalManager: SandboxApprovalManager
+}
+
+export interface DirectoryPickerResult {
+  canceled: boolean
+  path: string | null
 }
 
 export interface MainIpcDependencies {
@@ -24,12 +32,26 @@ export interface MainIpcDependencies {
   database: AppDatabase
   secretStore: SafeStorageSecretStore
   previewServer: StaticPreviewServer
+  workspaceStore?: ProjectWorkspaceStore
   platform: string
   userDataPath: string
+  documentsPath?: string
+  bundledSkillsDir?: string
+  env?: NodeJS.ProcessEnv
+  pickDirectory?: (opts?: { defaultPath?: string; title?: string }) => Promise<DirectoryPickerResult>
+  pickSkillImportSource?: (opts?: {
+    mode?: 'auto' | 'file' | 'directory'
+    title?: string
+  }) => Promise<DirectoryPickerResult>
   encryptionAvailable: boolean
   systemDefaultTheme?: AppTheme
+  approvalManager?: SandboxApprovalManager
   emitAgentEvent?: (event: AgentStreamEvent) => void
   onThemeUpdated?: (theme: AppTheme) => void
+}
+
+export interface ResolvedIpcDependencies extends MainIpcDependencies {
+  workspaceStore: ProjectWorkspaceStore
 }
 
 export function parseOrThrow<T>(
@@ -59,30 +81,17 @@ export function makePhaseStub(
   }
 }
 
-export function seedProjectArtboards(
-  database: AppDatabase,
+export function syncPreviewForProject(
+  workspaceStore: ProjectWorkspaceStore,
   previewServer: StaticPreviewServer,
   projectId: string,
 ): void {
-  const existing = database.listArtboards(projectId)
-  if (existing.length > 0) {
-    for (const item of existing) {
-      previewServer.registerArtboard({
-        projectId,
-        artboardId: item.artboard.id,
-        html: item.html,
-      })
-    }
-    return
-  }
-
-  const bundles = createDemoArtboards(projectId)
-  bundles.forEach((b, idx) => {
-    database.saveArtboard(b.artboard, b.html, idx)
-    previewServer.registerArtboard({
-      projectId,
-      artboardId: b.artboard.id,
-      html: b.html,
-    })
-  })
+  const items = workspaceStore.listArtboards(projectId)
+  previewServer.activateProject(
+    projectId,
+    items.map((item) => ({
+      artboardId: item.artboard.id,
+      html: item.html,
+    })),
+  )
 }

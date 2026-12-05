@@ -2,7 +2,6 @@ import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
-  DEFAULT_PROJECT_TOKENS,
   type AppTheme,
   type ModelProviderId,
   type ModelRoleSlot,
@@ -13,10 +12,10 @@ import type {
   McpServerSummary,
   ModelRouteConfig,
   ProjectMeta,
-  ProjectTokens,
+  ProjectTokensPatch,
   Snapshot,
 } from '@shared/types/domain'
-import { createDemoArtboards, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
+import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 
 export interface AppDatabaseOptions {
   dbPath: string
@@ -29,6 +28,7 @@ interface ProjectRow {
   mode: 'standalone' | 'repo'
   root_path: string
   active_skill_slug: string
+  pending_token_reset?: number
   tokens_json: string
   created_at: string
   updated_at: string
@@ -109,6 +109,7 @@ export class AppDatabase {
         mode TEXT NOT NULL CHECK(mode IN ('standalone', 'repo')),
         root_path TEXT NOT NULL,
         active_skill_slug TEXT NOT NULL,
+        pending_token_reset INTEGER NOT NULL DEFAULT 0,
         tokens_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -193,53 +194,19 @@ export class AppDatabase {
         created_at TEXT NOT NULL
       );
     `)
+
+    const projCols = this.db.prepare("PRAGMA table_info('projects')").all() as Array<{ name: string }>
+    if (!projCols.some((c) => c.name === 'pending_token_reset')) {
+      this.db.exec('ALTER TABLE projects ADD COLUMN pending_token_reset INTEGER NOT NULL DEFAULT 0')
+    }
   }
 
   private seedDefaults(): void {
     const now = new Date().toISOString()
 
     this.db
-      .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)')
+      .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?)')
       .run(now)
-
-    // Seed offline demo project if projects table is empty
-    const projCount = (this.db.prepare('SELECT COUNT(*) as c FROM projects').get() as { c: number }).c
-    if (projCount === 0) {
-      this.db
-        .prepare(
-          `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, tokens_json, created_at, updated_at)
-           VALUES (@id, @name, @mode, @rootPath, @activeSkillSlug, @tokensJson, @createdAt, @updatedAt)`,
-        )
-        .run({
-          id: DEMO_PROJECT_ID,
-          name: DEMO_PROJECT_NAME,
-          mode: 'standalone',
-          rootPath: `builtin://demo/${DEMO_PROJECT_ID}`,
-          activeSkillSlug: 'superdesign',
-          tokensJson: JSON.stringify(DEFAULT_PROJECT_TOKENS),
-          createdAt: now,
-          updatedAt: now,
-        })
-
-      const bundles = createDemoArtboards(DEMO_PROJECT_ID)
-      bundles.forEach((b, idx) => {
-        this.saveArtboard(b.artboard, b.html, idx)
-      })
-    } else {
-      // Backfill demo artboards if upgrading an existing Phase 1 DB
-      const abCount = (
-        this.db
-          .prepare('SELECT COUNT(*) as c FROM artboards WHERE project_id = ?')
-          .get(DEMO_PROJECT_ID) as { c: number }
-      ).c
-      const demoProj = this.getProject(DEMO_PROJECT_ID)
-      if (demoProj && abCount === 0) {
-        const bundles = createDemoArtboards(DEMO_PROJECT_ID)
-        bundles.forEach((b, idx) => {
-          this.saveArtboard(b.artboard, b.html, idx)
-        })
-      }
-    }
 
     // Seed default preferences
     const existingPrefs = this.db
@@ -289,6 +256,7 @@ export class AppDatabase {
       .get('preferences') as { value_json: string } | undefined
     const parsed = row ? (JSON.parse(row.value_json) as Partial<AppPreferences>) : {}
     const fallbackTheme = systemDefaultTheme ?? this.defaultTheme
+    const trimmedMirror = parsed.pythonMirrorUrl?.trim()
     return {
       theme: parsed.themeExplicit ? (parsed.theme ?? fallbackTheme) : fallbackTheme,
       themeExplicit: Boolean(parsed.themeExplicit),
@@ -299,6 +267,7 @@ export class AppDatabase {
       companionSpecies: parsed.companionSpecies ?? 'swift',
       cdpAuditEnabled: parsed.cdpAuditEnabled ?? true,
       trustMode: parsed.trustMode ?? false,
+      ...(trimmedMirror ? { pythonMirrorUrl: trimmedMirror } : {}),
     }
   }
 
@@ -307,6 +276,14 @@ export class AppDatabase {
     const next: AppPreferences = {
       ...current,
       ...patch,
+    }
+    if (patch.pythonMirrorUrl !== undefined) {
+      const trimmedMirror = patch.pythonMirrorUrl.trim()
+      if (trimmedMirror) {
+        next.pythonMirrorUrl = trimmedMirror
+      } else {
+        delete next.pythonMirrorUrl
+      }
     }
     this.db
       .prepare(
@@ -331,16 +308,53 @@ export class AppDatabase {
     return row ? this.mapProjectRow(row) : null
   }
 
+  upsertProjectIndex(meta: ProjectMeta): ProjectMeta {
+    this.db
+      .prepare(
+        `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, pending_token_reset, tokens_json, created_at, updated_at)
+         VALUES (@id, @name, @mode, @rootPath, @activeSkillSlug, @pendingTokenReset, @tokensJson, @createdAt, @updatedAt)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           mode = excluded.mode,
+           root_path = excluded.root_path,
+           active_skill_slug = excluded.active_skill_slug,
+           pending_token_reset = excluded.pending_token_reset,
+           tokens_json = excluded.tokens_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run({
+        id: meta.id,
+        name: meta.name,
+        mode: meta.mode,
+        rootPath: meta.rootPath,
+        activeSkillSlug: meta.activeSkillSlug,
+        pendingTokenReset: meta.pendingTokenReset ? 1 : 0,
+        tokensJson: JSON.stringify(meta.tokens),
+        createdAt: meta.createdAt,
+        updatedAt: meta.updatedAt,
+      })
+
+    return this.getProject(meta.id)!
+  }
+
+  readLegacyArtboards(projectId: string): Array<{ artboard: Artboard; html: string }> {
+    return this.listArtboards(projectId)
+  }
+
+  clearLegacyArtboards(projectId: string): void {
+    this.db.prepare('DELETE FROM artboards WHERE project_id = ?').run(projectId)
+  }
+
   createProject(input: {
     id: string
     name: string
     mode: 'standalone' | 'repo'
     rootPath: string
     activeSkillSlug: string
-    tokens?: Partial<ProjectTokens>
+    tokens?: ProjectTokensPatch
   }): ProjectMeta {
     const now = new Date().toISOString()
-    const tokens: ProjectTokens = { ...DEFAULT_PROJECT_TOKENS, ...input.tokens }
+    const tokens = mergeProjectTokens(input.tokens, undefined, input.activeSkillSlug)
     this.db
       .prepare(
         `INSERT INTO projects (id, name, mode, root_path, active_skill_slug, tokens_json, created_at, updated_at)
@@ -360,10 +374,10 @@ export class AppDatabase {
     return this.getProject(input.id)!
   }
 
-  updateProjectTokens(projectId: string, patch: Partial<ProjectTokens>): ProjectMeta | null {
+  updateProjectTokens(projectId: string, patch: ProjectTokensPatch): ProjectMeta | null {
     const existing = this.getProject(projectId)
     if (!existing) return null
-    const nextTokens: ProjectTokens = { ...existing.tokens, ...patch }
+    const nextTokens = mergeProjectTokens(existing.tokens, patch, existing.activeSkillSlug)
     const now = new Date().toISOString()
     this.db
       .prepare('UPDATE projects SET tokens_json = ?, updated_at = ? WHERE id = ?')
@@ -503,7 +517,7 @@ export class AppDatabase {
         `SELECT mr.*, s.masked_hint
          FROM model_routes mr
          LEFT JOIN secrets s ON mr.secret_ref = s.key_id
-         ORDER BY mr.role_slot ASC, mr.priority ASC`,
+         ORDER BY mr.role_slot ASC, mr.priority ASC, mr.updated_at ASC, mr.id ASC`,
       )
       .all() as ModelRouteRow[]
 
@@ -613,13 +627,15 @@ export class AppDatabase {
   }
 
   private mapProjectRow(row: ProjectRow): ProjectMeta {
+    const parsedTokens = JSON.parse(row.tokens_json) as ProjectTokensPatch
     return {
       id: row.id,
       name: row.name,
       mode: row.mode,
       rootPath: row.root_path,
       activeSkillSlug: row.active_skill_slug,
-      tokens: JSON.parse(row.tokens_json) as ProjectTokens,
+      pendingTokenReset: Boolean(row.pending_token_reset),
+      tokens: mergeProjectTokens(parsedTokens, undefined, row.active_skill_slug),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }

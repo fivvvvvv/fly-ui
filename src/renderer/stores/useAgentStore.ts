@@ -1,6 +1,22 @@
 import { create } from 'zustand'
-import type { AgentPhaseStep, AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
+import { ERROR_CODES } from '@shared/constants/workbench'
+import type {
+  AgentPhaseStep,
+  AgentStreamEvent,
+  AgentStreamFailoverMeta,
+  DesignBriefDraft,
+  PermissionDecision,
+  PermissionOperationKind,
+  PermissionPromptRequest,
+  PromptAttachmentInput,
+  PythonRuntimeProgress,
+} from '@shared/types/domain'
+import {
+  reduceSandboxStreamOverlay,
+  removePendingPermissionById,
+} from '@shared/utils/agentPermissions'
 import i18n from '../i18n'
+import { useProjectStore } from './useProjectStore'
 import { useWorkbenchStore } from './useWorkbenchStore'
 
 export interface PromptAttachmentChip {
@@ -13,12 +29,41 @@ export interface PromptAttachmentChip {
 
 export interface ChatFeedItem {
   id: string
-  role: 'user' | 'phase'
+  role: 'user' | 'phase' | 'system' | 'failover' | 'permission' | 'missing_key'
   text: string
   textEn?: string
   i18nKey?: string
   steps?: AgentPhaseStep[]
   badge?: string
+  attachmentLabels?: string[]
+  failover?: AgentStreamFailoverMeta
+  permission?: {
+    requestId: string
+    operationKind: PermissionOperationKind
+    target: string
+    decision?: PermissionDecision
+  }
+  errorCode?: string
+}
+
+function toAttachmentInput(chip: PromptAttachmentChip): PromptAttachmentInput {
+  let mimeType: string | undefined
+  let dataBase64: string | undefined
+  if (chip.kind === 'image' && chip.previewDataUrl) {
+    const m = /^data:([^;]+);base64,(.+)$/.exec(chip.previewDataUrl)
+    if (m) {
+      mimeType = m[1]
+      dataBase64 = m[2]
+    }
+  }
+  return {
+    id: chip.id,
+    kind: chip.kind,
+    label: chip.label,
+    content: chip.content,
+    ...(mimeType ? { mimeType } : {}),
+    ...(dataBase64 ? { dataBase64 } : {}),
+  }
 }
 
 interface AgentState {
@@ -26,10 +71,14 @@ interface AgentState {
   attachments: PromptAttachmentChip[]
   editingAttachmentId: string | null
   messages: ChatFeedItem[]
-  briefDraft: DesignBriefDraft
+  briefDraft: DesignBriefDraft | null
+  fastSkip: boolean
+  targetMode: 'new' | 'iterate'
   activeRunId: string | null
   isGenerating: boolean
   cdpCapsuleOpen: boolean
+  pendingPermissions: PermissionPromptRequest[]
+  runtimeProgress: PythonRuntimeProgress | null
 
   setDraftText: (text: string) => void
   addAttachment: (chip: Omit<PromptAttachmentChip, 'id'>) => string
@@ -38,10 +87,24 @@ interface AgentState {
   setEditingAttachmentId: (id: string | null) => void
   clearComposer: () => void
   setBriefDraft: (patch: Partial<DesignBriefDraft>) => void
+  setFastSkip: (fastSkip: boolean) => void
+  setTargetMode: (mode: 'new' | 'iterate') => void
   toggleCdpCapsule: () => void
+  loadSession: (projectId: string) => Promise<void>
   sendPrompt: (projectId: string, prompt: string, cdpAudit: boolean) => Promise<string>
   confirmBrief: (projectId: string) => Promise<string>
+  runScopedEdit: (
+    projectId: string,
+    artboardId: string,
+    loc: string,
+    instruction: string,
+  ) => Promise<{ runId: string; code?: string }>
   cancelRun: () => Promise<void>
+  resolvePermission: (
+    runId: string,
+    requestId: string,
+    decision: PermissionDecision,
+  ) => Promise<void>
   handleStreamEvent: (ev: AgentStreamEvent) => void
 }
 
@@ -49,27 +112,15 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   draftText: '',
   attachments: [],
   editingAttachmentId: null,
-  messages: [
-    {
-      id: 'init-user-1',
-      role: 'user',
-      i18nKey: 'chat_user_1',
-      text: '帮我设计一款面向播客创作者的音频工作站首页，要克制高级、避免廉价渐变，同时给一个深色 Variant 对比。',
-    },
-  ],
-  briefDraft: {
-    id: 'brief-demo',
-    skillSlug: 'superdesign',
-    prompt: 'Kino Audio Studio',
-    accent: '#2563EB',
-    direction: 'editorial',
-    variantCount: 2,
-    fastSkip: false,
-    confirmed: false,
-  },
+  messages: [],
+  briefDraft: null,
+  fastSkip: false,
+  targetMode: 'new',
   activeRunId: null,
   isGenerating: false,
   cdpCapsuleOpen: false,
+  pendingPermissions: [],
+  runtimeProgress: null,
 
   setDraftText: (draftText) => set({ draftText }),
 
@@ -98,19 +149,82 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
   setBriefDraft: (patch) =>
     set((s) => ({
-      briefDraft: { ...s.briefDraft, ...patch },
+      briefDraft: s.briefDraft ? { ...s.briefDraft, ...patch } : null,
+      ...(typeof patch.fastSkip === 'boolean' ? { fastSkip: patch.fastSkip } : {}),
     })),
+
+  setFastSkip: (fastSkip) =>
+    set((s) => ({
+      fastSkip,
+      briefDraft: s.briefDraft ? { ...s.briefDraft, fastSkip } : null,
+    })),
+
+  setTargetMode: (targetMode) => set({ targetMode }),
 
   toggleCdpCapsule: () => set((s) => ({ cdpCapsuleOpen: !s.cdpCapsuleOpen })),
 
+  loadSession: async (projectId) => {
+    const session = await window.flyApi.agent.getSession({ projectId })
+    set({
+      messages: (session?.messages ?? []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        textEn: m.textEn,
+        i18nKey: m.i18nKey,
+        steps: m.steps,
+        badge: m.badge,
+        attachmentLabels: m.attachmentLabels,
+        failover: m.failover,
+        permission: m.permission,
+        errorCode: m.errorCode,
+      })),
+      briefDraft: session?.briefDraft ?? null,
+      fastSkip: session?.briefDraft?.fastSkip ?? false,
+      activeRunId: null,
+      isGenerating: false,
+      pendingPermissions: [],
+      runtimeProgress: null,
+    })
+  },
+
   sendPrompt: async (projectId, prompt, cdpAudit) => {
-    const attachments = get().attachments
+    const { attachments, fastSkip, targetMode } = get()
+    const activeArtboardId = useProjectStore.getState().activeArtboardId ?? undefined
+    const effectiveTargetMode =
+      targetMode === 'iterate' && activeArtboardId ? 'iterate' : 'new'
     const trimmed = prompt.trim()
     const attachmentTexts = attachments
+      .filter((a) => a.kind !== 'image' && a.content)
       .map((a) => `[${a.label}]\n${a.content}`)
       .join('\n\n')
     const mergedFullPrompt = [trimmed, attachmentTexts].filter(Boolean).join('\n\n')
-    if (!mergedFullPrompt) return ''
+    const hasImages = attachments.some((a) => a.kind === 'image')
+    if (!mergedFullPrompt && !hasImages) return ''
+
+    const finalPrompt =
+      mergedFullPrompt ||
+      attachments.map((a) => `${a.kind === 'image' ? '🖼' : '📄'} ${a.label}`).join(' · ')
+
+    const res = await window.flyApi.agent.sendPrompt({
+      projectId,
+      prompt: finalPrompt,
+      attachmentLabels: attachments.map((a) => a.label),
+      attachments: attachments.map(toAttachmentInput),
+      cdpAudit,
+      fastSkip,
+      targetMode: effectiveTargetMode,
+      ...(effectiveTargetMode === 'iterate' && activeArtboardId
+        ? { targetArtboardId: activeArtboardId }
+        : {}),
+    })
+
+    if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
+      // Preserve draftText and attachment chips when no AI model/key is configured
+      set({ isGenerating: false, activeRunId: null })
+      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      return res.runId
+    }
 
     const feedDisplay =
       trimmed ||
@@ -123,45 +237,90 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           id: `user-${Date.now()}`,
           role: 'user',
           text: feedDisplay.length > 180 ? `${feedDisplay.slice(0, 180)} ...` : feedDisplay,
+          attachmentLabels: attachments.map((a) => a.label),
         },
       ],
       draftText: '',
       attachments: [],
       editingAttachmentId: null,
       isGenerating: true,
+      activeRunId: res.runId,
     }))
 
     useWorkbenchStore
       .getState()
       .setCompanionMood('working', i18n.t('companion_working'))
 
-    const { runId } = await window.flyApi.agent.sendPrompt({
-      projectId,
-      prompt: mergedFullPrompt,
-      attachmentLabels: attachments.map((a) => a.label),
-      cdpAudit,
-    })
-    set({ activeRunId: runId })
-    return runId
+    return res.runId
   },
 
   confirmBrief: async (projectId) => {
     const b = get().briefDraft
+    if (!b) return ''
+    const targetMode = b.targetMode ?? get().targetMode
+    const activeArtboardId =
+      b.targetArtboardId ?? useProjectStore.getState().activeArtboardId ?? undefined
+
     set({ isGenerating: true, briefDraft: { ...b, confirmed: true } })
     useWorkbenchStore
       .getState()
       .setCompanionMood('working', i18n.t('companion_working'))
 
-    const { runId } = await window.flyApi.agent.confirmBrief({
+    const res = await window.flyApi.agent.confirmBrief({
       briefId: b.id,
       projectId,
       accent: b.accent,
       direction: b.direction,
       variantCount: b.variantCount,
       fastSkip: b.fastSkip,
+      controlValues: b.controlValues,
+      targetMode,
+      ...(targetMode === 'iterate' && activeArtboardId
+        ? { targetArtboardId: activeArtboardId }
+        : {}),
     })
-    set({ activeRunId: runId })
-    return runId
+
+    if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
+      set({ isGenerating: false, activeRunId: null, briefDraft: { ...b, confirmed: false } })
+      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      return res.runId
+    }
+
+    set({ activeRunId: res.runId })
+    return res.runId
+  },
+
+  runScopedEdit: async (projectId, artboardId, loc, instruction) => {
+    const res = await window.flyApi.canvas.selectAreaForAI({
+      projectId,
+      artboardId,
+      loc,
+      instruction,
+    })
+
+    if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
+      set({ isGenerating: false, activeRunId: null })
+      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      return res
+    }
+
+    set((s) => ({
+      isGenerating: true,
+      activeRunId: res.runId,
+      messages: [
+        ...s.messages,
+        {
+          id: `user-${Date.now()}`,
+          role: 'user',
+          text: `局部 AI 迭代 (${loc})：${instruction}`,
+          textEn: `Scoped AI iteration (${loc}): ${instruction}`,
+        },
+      ],
+    }))
+    useWorkbenchStore
+      .getState()
+      .setCompanionMood('working', i18n.t('companion_inline_ai', { loc }))
+    return res
   },
 
   cancelRun: async () => {
@@ -170,38 +329,177 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     await window.flyApi.agent.cancelRun({ runId })
   },
 
+  resolvePermission: async (runId, requestId, decision) => {
+    await window.flyApi.agent.resolvePermission({ runId, requestId, decision })
+    set((s) => ({
+      pendingPermissions: removePendingPermissionById(s.pendingPermissions, requestId),
+    }))
+  },
+
   handleStreamEvent: (ev) => {
     const wb = useWorkbenchStore.getState()
     const isEn = i18n.language === 'en'
     const displayMsg = isEn ? (ev.messageEn ?? ev.message) : ev.message
 
+    if (ev.type === 'missing_key') {
+      const cardId = `missing-key-${ev.runId}`
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        messages: s.messages.some((m) => m.id === cardId)
+          ? s.messages
+          : [
+              ...s.messages,
+              {
+                id: cardId,
+                role: 'missing_key',
+                text: ev.message,
+                textEn: ev.messageEn,
+                errorCode: ev.errorCode ?? ERROR_CODES.MODEL_NOT_CONFIGURED,
+                badge: 'SETUP',
+              },
+            ],
+      }))
+      if (wb.layout === 'dock') {
+        wb.setLeftDrawerOpen(true)
+      }
+      wb.setCompanionMood('idle', '')
+      if (displayMsg) {
+        wb.showToast(displayMsg)
+      }
+      return
+    }
+
+    if (ev.type === 'permission_request' && ev.permissionRequest) {
+      set((s) =>
+        reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        ),
+      )
+      if (wb.layout === 'dock') {
+        wb.setLeftDrawerOpen(true)
+      }
+      wb.setCompanionMood('listening', displayMsg)
+      return
+    }
+
+    if (ev.type === 'runtime_progress' && ev.runtimeProgress) {
+      const prog = ev.runtimeProgress
+      set((s) =>
+        reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        ),
+      )
+      if (prog.stage === 'fallback' && displayMsg) {
+        wb.showToast(displayMsg)
+      }
+      return
+    }
+
+    if (ev.type === 'failover') {
+      set((s) => ({
+        messages: [
+          ...s.messages,
+          {
+            id: `failover-${ev.runId}-${s.messages.length}`,
+            role: 'failover',
+            text: ev.message,
+            textEn: ev.messageEn,
+            badge: 'FAILOVER',
+            failover: ev.failover,
+          },
+        ],
+      }))
+      if (displayMsg) {
+        wb.showToast(displayMsg)
+      }
+      return
+    }
+
     if (ev.type === 'phase') {
+      if (ev.notice && displayMsg) {
+        wb.showToast(displayMsg)
+      }
       wb.setCompanionMood('working', displayMsg)
       return
     }
 
-    if (ev.type === 'complete') {
+    if (ev.type === 'brief' && ev.brief) {
       set((s) => ({
         isGenerating: false,
         activeRunId: null,
-        messages: [
-          ...s.messages,
-          {
-            id: `phase-${ev.runId}`,
-            role: 'phase',
-            text: ev.message,
-            textEn: ev.messageEn,
-            steps: ev.steps,
-            badge: 'MOCK PASS',
-          },
-        ],
+        briefDraft: ev.brief!,
+        messages:
+          ev.steps && ev.steps.length > 0
+            ? [
+                ...s.messages,
+                {
+                  id: `brief-phase-${ev.runId}`,
+                  role: 'phase',
+                  text: ev.message,
+                  textEn: ev.messageEn,
+                  steps: ev.steps,
+                  badge: 'BRIEF',
+                },
+              ]
+            : s.messages,
       }))
+      if (wb.layout === 'dock') {
+        wb.setLeftDrawerOpen(true)
+      }
+      wb.setCompanionMood('happy', displayMsg, 2200)
+      return
+    }
+
+    if (ev.type === 'complete') {
+      if (ev.artboards) {
+        useProjectStore.getState().syncFromAgentResult({
+          artboards: ev.artboards,
+          activeArtboardId: ev.activeArtboardId,
+          iteratedArtboardId: ev.iteratedArtboardId,
+          tokens: ev.tokens,
+          pendingTokenReset: ev.pendingTokenReset,
+        })
+      }
+
+      set((s) => {
+        const nextOverlay = reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        )
+        return {
+          isGenerating: false,
+          activeRunId: null,
+          briefDraft: ev.brief ?? (s.briefDraft ? { ...s.briefDraft, confirmed: true } : null),
+          ...nextOverlay,
+          messages: [
+            ...s.messages,
+            {
+              id: `phase-${ev.runId}`,
+              role: 'phase',
+              text: ev.message,
+              textEn: ev.messageEn,
+              steps: ev.steps,
+              badge: ev.badge ?? 'DONE',
+            },
+          ],
+        }
+      })
       wb.setCompanionMood('happy', displayMsg, 2600)
       return
     }
 
     if (ev.type === 'cancelled' || ev.type === 'error') {
-      set({ isGenerating: false, activeRunId: null })
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        ...reduceSandboxStreamOverlay(
+          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+          ev,
+        ),
+      }))
       // Never enter 'happy' completion state on cancel/error
       wb.setCompanionMood('idle', '')
       if (displayMsg) {

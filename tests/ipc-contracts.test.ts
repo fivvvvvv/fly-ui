@@ -1,14 +1,27 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import type { AgentStreamEvent, AppSettingsSnapshot, Artboard, ProjectMeta } from '@shared/types/domain'
+import type {
+  AgentStreamEvent,
+  AppSettingsSnapshot,
+  Artboard,
+  DesignSkillSummary,
+  ModelConnectionTestResult,
+  ProjectMeta,
+  SkillHubSearchResult,
+  SkillOperationResult,
+} from '@shared/types/domain'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
+import { SandboxApprovalManager } from '@main/sandbox/sandboxApprovalManager'
+import { SandboxExecutor } from '@main/sandbox/sandboxExecutor'
 import { AppDatabase } from '@main/storage/database'
 import { SafeStorageSecretStore, type SecretCipher } from '@main/storage/secretStore'
 
@@ -49,9 +62,15 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   let db: AppDatabase
   let server: StaticPreviewServer
   let events: AgentStreamEvent[]
+  let docsDir: string
+  let pickedDir: string
+  let pickedSkillZip: string
 
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-'))
+    docsDir = join(tempDir, 'host-docs')
+    pickedDir = join(tempDir, 'custom-picked-project')
+    pickedSkillZip = join(tempDir, 'picked-skill.zip')
     dbPath = join(tempDir, 'app.db')
     ipc = new MockIpcRegistrar()
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
@@ -67,6 +86,10 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       previewServer: server,
       platform: 'darwin',
       userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      pickDirectory: async () => ({ canceled: false, path: pickedDir }),
+      pickSkillImportSource: async () => ({ canceled: false, path: pickedSkillZip }),
       encryptionAvailable: true,
       emitAgentEvent: (ev) => events.push(ev),
     })
@@ -184,6 +207,55 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(snapshot.runtime.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
   })
 
+  it('allows multiple routes in the same roleSlot and provider with independent UUIDs and secrets', async () => {
+    const key1 = 'sk-primary-alpha-1111'
+    const key2 = 'sk-backup-beta-2222'
+    await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+      keyId: 'route:openai-primary',
+      plaintext: key1,
+    })
+    await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+      keyId: 'route:openai-backup',
+      plaintext: key2,
+    })
+
+    const r1 = await ipc.invoke<{ id: string; secretRef: string; priority: number }>(
+      IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE,
+      {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'OpenAI Primary',
+        baseUrl: 'https://api.openai.com/v1',
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:openai-primary',
+      },
+    )
+    const r2 = await ipc.invoke<{ id: string; secretRef: string; priority: number }>(
+      IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE,
+      {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'OpenAI Backup',
+        baseUrl: 'https://proxy.example.com/v1',
+        modelName: 'gpt-4.1-mini',
+        priority: 2,
+        enabled: true,
+        secretRef: 'route:openai-backup',
+      },
+    )
+
+    expect(r1.id).not.toBe(r2.id)
+    const snapshot = await ipc.invoke<AppSettingsSnapshot>(IPC_CHANNELS.SETTINGS_GET_CONFIG)
+    expect(snapshot.modelRoutes).toHaveLength(2)
+    expect(snapshot.modelRoutes.map((r) => r.priority)).toEqual([1, 2])
+    expect(snapshot.modelRoutes[0].maskedSecret).toBe('sk-p••••111')
+    expect(snapshot.modelRoutes[1].maskedSecret).toBe('sk-b••••222')
+    expect(JSON.stringify(snapshot)).not.toContain(key1)
+    expect(JSON.stringify(snapshot)).not.toContain(key2)
+  })
+
   it('persists created project artboards & forked variants across simulated app restart', async () => {
     const created = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
       name: 'Brand Refresh',
@@ -241,23 +313,72 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     }
   })
 
-  it('handles Phase 1 mock Agent & Skill/CDP/MCP/Export typed contracts cleanly', async () => {
+  it('handles Phase 2 Agent missing-key guard, Loopback run + cancel, and Skill/CDP/MCP/Export typed contracts cleanly', async () => {
     const skills = await ipc.invoke(IPC_CHANNELS.SKILL_LIST_INSTALLED)
     expect(Array.isArray(skills)).toBe(true)
 
-    const { runId } = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
-      projectId: DEMO_PROJECT_ID,
-      prompt: 'Refine hero contrast',
-      attachmentLabels: [],
-      cdpAudit: true,
-    })
-    expect(runId).toMatch(/^run-/)
-    expect(events.some((e) => e.runId === runId && e.type === 'phase')).toBe(true)
+    // Without configured routes, returns MODEL_NOT_CONFIGURED and emits missing_key
+    const unconfigured = await ipc.invoke<{ runId: string; code?: string }>(
+      IPC_CHANNELS.AGENT_SEND_PROMPT,
+      {
+        projectId: DEMO_PROJECT_ID,
+        prompt: 'Refine hero contrast',
+        attachmentLabels: [],
+        cdpAudit: true,
+      },
+    )
+    expect(unconfigured.code).toBe(ERROR_CODES.MODEL_NOT_CONFIGURED)
+    expect(events.some((e) => e.runId === unconfigured.runId && e.type === 'missing_key')).toBe(true)
 
-    const cancel = await ipc.invoke<{ cancelled: boolean }>(IPC_CHANNELS.AGENT_CANCEL_RUN, {
-      runId,
+    // With a Loopback stub route configured, starts real phase run and supports immediate abort
+    const stubServer: Server = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"title":"Wait' } }] })}\n\n`)
+      req.on('close', () => {
+        try {
+          res.end()
+        } catch {
+          // ignore
+        }
+      })
     })
-    expect(cancel.cancelled).toBe(true)
+    await new Promise<void>((r) => stubServer.listen(0, '127.0.0.1', () => r()))
+    const addr = stubServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:ipc-contract-stub',
+        plaintext: 'sk-ipc-contract-123456',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'IPC Contract Stub',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:ipc-contract-stub',
+      })
+
+      const { runId } = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: DEMO_PROJECT_ID,
+        prompt: 'Refine hero contrast',
+        attachmentLabels: [],
+        cdpAudit: true,
+      })
+      expect(runId).toMatch(/^run-/)
+      await new Promise((r) => setTimeout(r, 40))
+      expect(events.some((e) => e.runId === runId && e.type === 'phase')).toBe(true)
+
+      const cancel = await ipc.invoke<{ cancelled: boolean }>(IPC_CHANNELS.AGENT_CANCEL_RUN, {
+        runId,
+      })
+      expect(cancel.cancelled).toBe(true)
+    } finally {
+      await new Promise<void>((r) => stubServer.close(() => r()))
+    }
 
     const cdpAudit = await ipc.invoke<{ passed: boolean }>(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, {
       projectId: DEMO_PROJECT_ID,
@@ -271,5 +392,686 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     )
     expect(exportStub.implemented).toBe(false)
     expect(exportStub.phaseTarget).toBe(5)
+  })
+
+  it('performs real live HTTP probe in settings:testConnection with bilingual diagnostics', async () => {
+    let stubMode: 'ok' | 'auth_fail' | 'not_found' | 'ollama_tags_missing' = 'ok'
+    const stubServer = createServer((req, res) => {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: stubMode === 'ollama_tags_missing' ? [{ name: 'other-model:latest' }] : [{ name: 'qwen2.5-coder:14b' }],
+          }),
+        )
+        return
+      }
+      if (stubMode === 'auth_fail') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Invalid API key' } }))
+        return
+      }
+      if (stubMode === 'not_found') {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Model not found' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: 'probe-ok', choices: [{ message: { content: 'pong' } }] }))
+    })
+    await new Promise<void>((resolve) => stubServer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = stubServer.address()
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind stub')
+    const stubBaseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      // 1) Live success with candidateApiKey
+      const okRes = await ipc.invoke<ModelConnectionTestResult>(IPC_CHANNELS.SETTINGS_TEST_CONNECTION, {
+        provider: 'openai',
+        baseUrl: `${stubBaseUrl}/v1`,
+        modelName: 'gpt-4.1',
+        candidateApiKey: 'sk-live-probe-123456',
+      })
+      expect(okRes.ok).toBe(true)
+      expect(okRes.mode).toBe('live')
+      expect(okRes.latencyMs).toBeGreaterThanOrEqual(1)
+      expect(okRes.message).toContain('实时探测成功')
+      expect(okRes.messageEn).toContain('live probe succeeded')
+
+      // 2) Live success using stored secretRef without passing candidateApiKey
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:stored-probe',
+        plaintext: 'sk-stored-probe-987654',
+      })
+      const storedRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'anthropic',
+          baseUrl: stubBaseUrl,
+          modelName: 'claude-sonnet-4-5',
+          secretRef: 'route:stored-probe',
+        },
+      )
+      expect(storedRes.ok).toBe(true)
+      expect(storedRes.mode).toBe('live')
+
+      // 3) 401 auth failure
+      stubMode = 'auth_fail'
+      const authRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'openai',
+          baseUrl: `${stubBaseUrl}/v1`,
+          modelName: 'gpt-4.1',
+          candidateApiKey: 'sk-bad-key-123456',
+        },
+      )
+      expect(authRes.ok).toBe(false)
+      expect(authRes.mode).toBe('live')
+      expect(authRes.message).toContain('鉴权失败')
+      expect(authRes.messageEn).toContain('Authentication failed')
+
+      // 4) 404 model not found
+      stubMode = 'not_found'
+      const notFoundRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'openai',
+          baseUrl: `${stubBaseUrl}/v1`,
+          modelName: 'nonexistent-model',
+          candidateApiKey: 'sk-valid-key-123456',
+        },
+      )
+      expect(notFoundRes.ok).toBe(false)
+      expect(notFoundRes.mode).toBe('live')
+      expect(notFoundRes.message).toContain('未找到模型')
+      expect(notFoundRes.messageEn).toContain('not found')
+
+      // 5) Ollama tags missing model
+      stubMode = 'ollama_tags_missing'
+      const ollamaMissing = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'ollama',
+          baseUrl: stubBaseUrl,
+          modelName: 'qwen2.5-coder:14b',
+        },
+      )
+      expect(ollamaMissing.ok).toBe(false)
+      expect(ollamaMissing.mode).toBe('live')
+      expect(ollamaMissing.messageEn).toContain('qwen2.5-coder:14b')
+
+      // 6) Unreachable endpoint after closing server
+      await new Promise<void>((resolve) => stubServer.close(() => resolve()))
+      const unreachableRes = await ipc.invoke<ModelConnectionTestResult>(
+        IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
+        {
+          provider: 'openai',
+          baseUrl: `${stubBaseUrl}/v1`,
+          modelName: 'gpt-4.1',
+          candidateApiKey: 'sk-valid-key-123456',
+        },
+      )
+      expect(unreachableRes.ok).toBe(false)
+      expect(unreachableRes.mode).toBe('live')
+      expect(unreachableRes.message).toContain('无法连接端点')
+      expect(unreachableRes.messageEn).toContain('Endpoint unreachable')
+    } finally {
+      if (stubServer.listening) {
+        await new Promise<void>((resolve) => stubServer.close(() => resolve()))
+      }
+    }
+  })
+
+  it('supports project:pickDirectory, disk .fly-ui/ creation, FLY_UI_USER_DATA_DIR protection, multi-project preview isolation & full restart recovery', async () => {
+    const picked = await ipc.invoke<{ canceled: boolean; path: string | null }>(
+      IPC_CHANNELS.PROJECT_PICK_DIRECTORY,
+    )
+    expect(picked).toEqual({ canceled: false, path: pickedDir })
+
+    // 1) Create Project A via default isolated path (never writes to docsDir)
+    const projA = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Alpha Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    expect(projA.rootPath.startsWith(join(tempDir, 'projects'))).toBe(true)
+    expect(existsSync(docsDir)).toBe(false)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'project.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'tokens.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'artboards.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, '.fly-ui', 'sessions', 'current.json'))).toBe(true)
+    expect(existsSync(join(projA.rootPath, 'artboards', 'ab-v1', 'index.html'))).toBe(true)
+
+    // Patch Project A ab-v1 & move position & update structured tokens
+    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+      projectId: projA.id,
+      artboardId: 'ab-v1',
+      loc: 'Hero.tsx:26:6',
+      patch: { text: 'ALPHA_UNIQUE_HEADLINE' },
+    })
+    await ipc.invoke(IPC_CHANNELS.CANVAS_UPDATE_POSITION, {
+      projectId: projA.id,
+      artboardId: 'ab-v1',
+      x: 180,
+      y: 220,
+    })
+    const updatedA = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, {
+      projectId: projA.id,
+      tokens: { colors: { accent: '#0D9488' }, radius: 14 },
+    })
+    expect(updatedA.tokens.schemaVersion).toBe(1)
+    expect(updatedA.tokens.accent).toBe('#0D9488')
+    expect(updatedA.tokens.colors.accent).toBe('#0D9488')
+
+    // Switch active skill and verify tokens.json sourceSkillSlug & project.json stay in sync
+    await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+      projectId: projA.id,
+      skillSlug: 'frontend-design',
+      inheritTokens: true,
+    })
+    const diskTokensA = JSON.parse(
+      readFileSync(join(projA.rootPath, '.fly-ui', 'tokens.json'), 'utf8'),
+    )
+    expect(diskTokensA.schemaVersion).toBe(1)
+    expect(diskTokensA.sourceSkillSlug).toBe('frontend-design')
+    expect(diskTokensA.colors.accent).toBe('#0D9488')
+
+    // 2) Create Project B via picked explicit rootPath and patch its ab-v1
+    const projB = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Beta Studio',
+      mode: 'standalone',
+      rootPath: picked.path ?? undefined,
+      activeSkillSlug: 'ui-ux-pro-max',
+    })
+    expect(projB.rootPath).toBe(pickedDir)
+    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+      projectId: projB.id,
+      artboardId: 'ab-v1',
+      loc: 'Hero.tsx:26:6',
+      patch: { text: 'BETA_UNIQUE_HEADLINE' },
+    })
+
+    // While Project B is active, Project B preview returns 200 and Project A returns 404 (no cross-project leakage!)
+    const resBActive = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    expect(resBActive.status).toBe(200)
+    expect(await resBActive.text()).toContain('BETA_UNIQUE_HEADLINE')
+
+    const resALeak = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    expect(resALeak.status).toBe(404)
+
+    // Switch back to Project A via project:open -> Project A returns 200 with disk HTML, Project B returns 404
+    await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projA.id })
+    const resAActive = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    expect(resAActive.status).toBe(200)
+    expect(await resAActive.text()).toContain('ALPHA_UNIQUE_HEADLINE')
+
+    const resBLeak = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    expect(resBLeak.status).toBe(404)
+
+    // Rollback snapshot on Project A ab-v1
+    const rolled = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, {
+      projectId: projA.id,
+      artboardId: 'ab-v1',
+      snapshotId: 's2',
+    })
+    expect(rolled.activeSnapshotId).toBe('s2')
+
+    // Simulate full restart and verify Project A disk state & preview recovery
+    await server.stop()
+    db.close()
+
+    const restartedDb = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    const restartedServer = new StaticPreviewServer()
+    await restartedServer.start()
+    const restartedIpc = new MockIpcRegistrar()
+    registerIpcHandlers({
+      ipcMain: restartedIpc,
+      database: restartedDb,
+      secretStore: new SafeStorageSecretStore(restartedDb.db, mockAsyncCipher),
+      previewServer: restartedServer,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+    })
+
+    try {
+      const restoredMetaA = await restartedIpc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+        projectId: projA.id,
+      })
+      expect(restoredMetaA.tokens.accent).toBe('#0D9488')
+      const restoredArtboardsA = await restartedIpc.invoke<Artboard[]>(
+        IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
+        { projectId: projA.id },
+      )
+      const ab1 = restoredArtboardsA.find((a) => a.id === 'ab-v1')!
+      expect(ab1.x).toBe(180)
+      expect(ab1.y).toBe(220)
+      expect(ab1.activeSnapshotId).toBe('s2')
+
+      const resRestoredA = await fetch(`${restartedServer.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+      expect(resRestoredA.status).toBe(200)
+      expect(await resRestoredA.text()).toContain('ALPHA_UNIQUE_HEADLINE')
+    } finally {
+      await restartedServer.stop()
+      restartedDb.close()
+      db = new AppDatabase({ dbPath: ':memory:', defaultTheme: 'obsidian' })
+      server = new StaticPreviewServer()
+    }
+  })
+
+  it('executes full T3 Skill Engine IPC lifecycle (bundled presets, loopback registry, safe import, uninstall protection, and pendingTokenReset)', async () => {
+    // Helper to build minimal zip buffer
+    const buildZip = (entries: Array<{ name: string; content: string }>): Buffer => {
+      const locals: Buffer[] = []
+      const centrals: Buffer[] = []
+      let offset = 0
+      for (const e of entries) {
+        const nameBuf = Buffer.from(e.name, 'utf8')
+        const rawBuf = Buffer.from(e.content, 'utf8')
+        const compBuf = deflateRawSync(rawBuf)
+        let crc = 0xffffffff
+        for (let i = 0; i < rawBuf.length; i += 1) {
+          crc ^= rawBuf[i]
+          for (let b = 0; b < 8; b += 1) {
+            crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+          }
+        }
+        crc = (crc ^ 0xffffffff) >>> 0
+        const lh = Buffer.alloc(30 + nameBuf.length)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(0x0800, 6)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(crc, 14)
+        lh.writeUInt32LE(compBuf.length, 18)
+        lh.writeUInt32LE(rawBuf.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        nameBuf.copy(lh, 30)
+        locals.push(lh, compBuf)
+
+        const ch = Buffer.alloc(46 + nameBuf.length)
+        ch.writeUInt32LE(0x02014b50, 0)
+        ch.writeUInt16LE((3 << 8) | 20, 4)
+        ch.writeUInt16LE(20, 6)
+        ch.writeUInt16LE(0x0800, 8)
+        ch.writeUInt16LE(8, 10)
+        ch.writeUInt32LE(crc, 16)
+        ch.writeUInt32LE(compBuf.length, 20)
+        ch.writeUInt32LE(rawBuf.length, 24)
+        ch.writeUInt16LE(nameBuf.length, 28)
+        ch.writeUInt32LE((0o100644 << 16) >>> 0, 38)
+        ch.writeUInt32LE(offset, 42)
+        nameBuf.copy(ch, 46)
+        centrals.push(ch)
+        offset += lh.length + compBuf.length
+      }
+      const cdir = Buffer.concat(centrals)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(entries.length, 8)
+      eocd.writeUInt16LE(entries.length, 10)
+      eocd.writeUInt32LE(cdir.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...locals, cdir, eocd])
+    }
+
+    // 1) Bundled 3 Design Skills loaded with presets
+    const bundled = await ipc.invoke<DesignSkillSummary[]>(IPC_CHANNELS.SKILL_LIST_INSTALLED)
+    expect(bundled.map((s) => s.slug).sort()).toEqual([
+      'frontend-design',
+      'superdesign',
+      'ui-ux-pro-max',
+    ])
+    expect(bundled.every((s) => s.bundled && s.hasPreset)).toBe(true)
+
+    // 2) Loopback Registry search, install, update, and offline failure
+    let hubUrl = ''
+    let hubVersion = '1.0.0'
+    const hubServer: Server = createServer((req, res) => {
+      const u = new URL(req.url ?? '/', hubUrl || 'http://127.0.0.1')
+      if (u.pathname === '/api/v1/search') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            results: [
+              {
+                slug: 'swiss-poster-kit',
+                displayName: 'Swiss Poster Kit',
+                summary: { zh: '瑞士海报栅格', en: 'Swiss poster grid' },
+                version: hubVersion,
+              },
+            ],
+          }),
+        )
+        return
+      }
+      if (u.pathname === '/api/v1/skills/swiss-poster-kit') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            slug: 'swiss-poster-kit',
+            version: hubVersion,
+            downloadUrl: `${hubUrl}/dl/swiss-${hubVersion}.zip`,
+          }),
+        )
+        return
+      }
+      if (u.pathname.startsWith('/dl/swiss-')) {
+        res.writeHead(200, { 'Content-Type': 'application/zip' })
+        res.end(
+          buildZip([
+            {
+              name: 'SKILL.md',
+              content: `---\nname: swiss-poster-kit\ndescription: Swiss poster grid\nversion: ${hubVersion}\n---\nBody`,
+            },
+          ]),
+        )
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    await new Promise<void>((r) => {
+      hubServer.listen(0, '127.0.0.1', () => {
+        const addr = hubServer.address() as { port: number }
+        hubUrl = `http://127.0.0.1:${addr.port}`
+        r()
+      })
+    })
+
+    try {
+      const searchRes = await ipc.invoke<SkillHubSearchResult>(IPC_CHANNELS.SKILL_SEARCH_HUB, {
+        query: 'swiss',
+        registry: 'skillhub.cn',
+        baseUrl: hubUrl,
+      })
+      expect(searchRes.ok).toBe(true)
+      expect(searchRes.items[0].slug).toBe('swiss-poster-kit')
+
+      const installRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_INSTALL, {
+        slug: 'swiss-poster-kit',
+        registry: 'skillhub.cn',
+        baseUrl: hubUrl,
+      })
+      expect(installRes.ok).toBe(true)
+      expect(installRes.skill?.version).toBe('1.0.0')
+
+      hubVersion = '1.5.0'
+      const updateRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_UPDATE, {
+        slug: 'swiss-poster-kit',
+        registry: 'skillhub.cn',
+        baseUrl: hubUrl,
+      })
+      expect(updateRes.ok).toBe(true)
+      expect(updateRes.skill?.version).toBe('1.5.0')
+
+      const offlineRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_INSTALL, {
+        slug: 'nonexistent-offline',
+        registry: 'skillhub.cn',
+        baseUrl: 'http://127.0.0.1:1',
+      })
+      expect(offlineRes.ok).toBe(false)
+      expect(offlineRes.messageEn.length).toBeGreaterThan(0)
+    } finally {
+      await new Promise<void>((r) => hubServer.close(() => r()))
+    }
+
+    // 3) Native skill import picker + local zip import + Zip Slip block + Uninstall protection
+    const pickedSkill = await ipc.invoke<{ canceled: boolean; path: string | null }>(
+      IPC_CHANNELS.SKILL_PICK_IMPORT_SOURCE,
+      { mode: 'auto' },
+    )
+    expect(pickedSkill).toEqual({ canceled: false, path: pickedSkillZip })
+
+    writeFileSync(
+      pickedSkillZip,
+      buildZip([
+        {
+          name: 'SKILL.md',
+          content: '---\nname: local-badge\ndescription: Local badge skill\n---\n',
+        },
+      ]),
+    )
+    const localRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_IMPORT_LOCAL, {
+      sourcePath: pickedSkill.path,
+    })
+    expect(localRes.ok).toBe(true)
+
+    const slipZipPath = join(tempDir, 'slip.zip')
+    writeFileSync(
+      slipZipPath,
+      buildZip([
+        { name: 'SKILL.md', content: '---\nname: bad-slip\ndescription: bad\n---\n' },
+        { name: '../outside.txt', content: 'x' },
+      ]),
+    )
+    const slipRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_IMPORT_LOCAL, {
+      sourcePath: slipZipPath,
+    })
+    expect(slipRes.ok).toBe(false)
+    expect(slipRes.code).toBe(ERROR_CODES.SECURITY_VIOLATION)
+    expect(existsSync(join(tempDir, 'outside.txt'))).toBe(false)
+
+    // Bundled skills cannot be uninstalled; user skills can
+    const protectedRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_UNINSTALL, {
+      slug: 'ui-ux-pro-max',
+    })
+    expect(protectedRes.ok).toBe(false)
+    expect(protectedRes.code).toBe(ERROR_CODES.PROTECTED_SKILL)
+
+    const uninstallRes = await ipc.invoke<SkillOperationResult>(IPC_CHANNELS.SKILL_UNINSTALL, {
+      slug: 'local-badge',
+    })
+    expect(uninstallRes.ok).toBe(true)
+
+    // 4) Cross-skill switch: inheritTokens=false marks pendingTokenReset without mutating tokens.json or Artboard HTML
+    const customMeta = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, {
+      projectId: DEMO_PROJECT_ID,
+      tokens: { accent: '#0D9488' },
+    })
+    const tokensBefore = readFileSync(
+      join(customMeta.rootPath, '.fly-ui', 'tokens.json'),
+      'utf8',
+    )
+    const htmlBefore = readFileSync(
+      join(customMeta.rootPath, 'artboards', 'ab-v1', 'index.html'),
+      'utf8',
+    )
+
+    const switchedNoInherit = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+      projectId: DEMO_PROJECT_ID,
+      skillSlug: 'ui-ux-pro-max',
+      inheritTokens: false,
+    })
+    expect(switchedNoInherit.activeSkillSlug).toBe('ui-ux-pro-max')
+    expect(switchedNoInherit.pendingTokenReset).toBe(true)
+    expect(switchedNoInherit.tokens.accent).toBe('#0D9488')
+    expect(
+      readFileSync(join(customMeta.rootPath, '.fly-ui', 'tokens.json'), 'utf8'),
+    ).toBe(tokensBefore)
+    expect(
+      readFileSync(join(customMeta.rootPath, 'artboards', 'ab-v1', 'index.html'), 'utf8'),
+    ).toBe(htmlBefore)
+
+    // Switch back with inheritTokens=true clears pendingTokenReset while keeping tokens
+    const switchedInherit = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+      projectId: DEMO_PROJECT_ID,
+      skillSlug: 'frontend-design',
+      inheritTokens: true,
+    })
+    expect(switchedInherit.pendingTokenReset).toBe(false)
+    expect(switchedInherit.tokens.accent).toBe('#0D9488')
+  })
+
+  it('suspends L2 operations for Permission Prompt, resolves via agent:resolvePermission (allow-once/allow-session/deny), and resolves deny on agent:cancelRun', async () => {
+    const localIpc = new MockIpcRegistrar()
+    const localEvents: AgentStreamEvent[] = []
+    const approvalManager = new SandboxApprovalManager({
+      emitEvent: (ev) => localEvents.push(ev),
+    })
+
+    registerIpcHandlers({
+      ipcMain: localIpc,
+      database: db,
+      secretStore: new SafeStorageSecretStore(db.db, mockAsyncCipher),
+      previewServer: server,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+      approvalManager,
+      emitAgentEvent: (ev) => localEvents.push(ev),
+    })
+
+    // Zod validation rejects invalid decision
+    await expect(
+      localIpc.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, {
+        runId: 'run-1',
+        requestId: 'perm-1',
+        decision: 'always-god-mode',
+      }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    const projDir = join(tempDir, 'sbx-proj')
+    const skillDir = join(tempDir, 'sbx-skill')
+    mkdirSync(projDir, { recursive: true })
+    mkdirSync(skillDir, { recursive: true })
+    const executor = new SandboxExecutor({
+      projectDir: projDir,
+      skillDir,
+      userDataPath: tempDir,
+      trustMode: false,
+      requestPermission: (req, signal) => approvalManager.requestPermission(req, signal),
+    })
+
+    // 1) L2 command suspends and emits permission_request; allow-once resolves only that call
+    const run1 = 'run-l2-once'
+    const exec1Promise = executor.executeCommand({
+      command: process.execPath,
+      args: ['-e', 'console.log("ONCE_OK")'],
+      runId: run1,
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    const req1Event = localEvents.find(
+      (e) => e.runId === run1 && e.type === 'permission_request',
+    )
+    expect(req1Event?.permissionRequest).toBeDefined()
+    expect(req1Event?.permissionRequest?.tier).toBe('L2')
+
+    const res1Ack = await localIpc.invoke<{ resolved: boolean; decision: string }>(
+      IPC_CHANNELS.AGENT_RESOLVE_PERMISSION,
+      {
+        runId: run1,
+        requestId: req1Event!.permissionRequest!.requestId,
+        decision: 'allow-once',
+      },
+    )
+    expect(res1Ack).toEqual({ resolved: true, decision: 'allow-once' })
+    const exec1 = await exec1Promise
+    expect(exec1.ok).toBe(true)
+    expect(exec1.stdout.trim()).toBe('ONCE_OK')
+
+    // 2) Second matching L2 command still prompts after allow-once; allow-session caches scope
+    const run2 = 'run-l2-session'
+    const exec2Promise = executor.executeCommand({
+      command: process.execPath,
+      args: ['-e', 'console.log("SESSION_OK_1")'],
+      runId: run2,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const req2Event = localEvents.find(
+      (e) => e.runId === run2 && e.type === 'permission_request',
+    )
+    expect(req2Event?.permissionRequest).toBeDefined()
+
+    await localIpc.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, {
+      runId: run2,
+      requestId: req2Event!.permissionRequest!.requestId,
+      decision: 'allow-session',
+    })
+    const exec2 = await exec2Promise
+    expect(exec2.ok).toBe(true)
+    expect(exec2.stdout.trim()).toBe('SESSION_OK_1')
+
+    // Third matching command in same session auto-approves without emitting permission_request
+    const eventsBefore = localEvents.length
+    const exec3 = await executor.executeCommand({
+      command: process.execPath,
+      args: ['-e', 'console.log("SESSION_OK_2")'],
+      runId: 'run-l2-session-2',
+    })
+    expect(exec3.ok).toBe(true)
+    expect(exec3.stdout.trim()).toBe('SESSION_OK_2')
+    expect(localEvents.slice(eventsBefore).some((e) => e.type === 'permission_request')).toBe(false)
+
+    // 3) deny decision blocks execution cleanly
+    const run4 = 'run-l2-deny'
+    const exec4Promise = executor.executeCommand({
+      command: 'npm',
+      args: ['install', 'evil-pkg'],
+      runId: run4,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const req4Event = localEvents.find(
+      (e) => e.runId === run4 && e.type === 'permission_request',
+    )
+    expect(req4Event?.permissionRequest?.operationKind).toBe('package_install')
+    await localIpc.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, {
+      runId: run4,
+      requestId: req4Event!.permissionRequest!.requestId,
+      decision: 'deny',
+    })
+    const exec4 = await exec4Promise
+    expect(exec4.ok).toBe(false)
+    expect(exec4.denied).toBe(true)
+
+    // 4) Cancelling a run while a Permission Prompt is pending resolves it as deny immediately
+    const run5 = 'run-l2-cancel'
+    const exec5Promise = executor.executeCommand({
+      command: 'bash',
+      args: ['-c', 'echo should-not-run'],
+      runId: run5,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const req5Event = localEvents.find(
+      (e) => e.runId === run5 && e.type === 'permission_request',
+    )
+    expect(req5Event?.permissionRequest).toBeDefined()
+
+    const cancelRes = await localIpc.invoke<{ cancelled: boolean }>(
+      IPC_CHANNELS.AGENT_CANCEL_RUN,
+      { runId: run5 },
+    )
+    expect(cancelRes.cancelled).toBe(true)
+    const exec5 = await exec5Promise
+    expect(exec5.ok).toBe(false)
+    expect(exec5.denied).toBe(true)
+    expect(localEvents.some((e) => e.runId === run5 && e.type === 'cancelled')).toBe(true)
+  })
+
+  it('validates and persists optional http/https pythonMirrorUrl in settings:setPreferences and allows clearing it', async () => {
+    const saved = await ipc.invoke<{ pythonMirrorUrl?: string }>(
+      IPC_CHANNELS.SETTINGS_SET_PREFERENCES,
+      { pythonMirrorUrl: 'https://mirror.example.com/python/' },
+    )
+    expect(saved.pythonMirrorUrl).toBe('https://mirror.example.com/python/')
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, {
+        pythonMirrorUrl: 'javascript:alert(1)',
+      }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    const cleared = await ipc.invoke<{ pythonMirrorUrl?: string }>(
+      IPC_CHANNELS.SETTINGS_SET_PREFERENCES,
+      { pythonMirrorUrl: '' },
+    )
+    expect(cleared.pythonMirrorUrl).toBeUndefined()
   })
 })

@@ -11,6 +11,7 @@ const flyApi: FlyApi = {
     listRecent: () => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_LIST_RECENT),
     getMeta: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_GET_META, input),
     updateTokens: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, input),
+    pickDirectory: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_PICK_DIRECTORY, input),
   },
   skill: {
     listInstalled: () => ipcRenderer.invoke(IPC_CHANNELS.SKILL_LIST_INSTALLED),
@@ -19,12 +20,16 @@ const flyApi: FlyApi = {
     install: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_INSTALL, input),
     importLocal: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_IMPORT_LOCAL, input),
     update: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_UPDATE, input),
+    uninstall: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_UNINSTALL, input),
+    pickImportSource: (input) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_PICK_IMPORT_SOURCE, input),
   },
   agent: {
     startBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_START_BRIEF, input),
     confirmBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, input),
     sendPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_SEND_PROMPT, input),
     cancelRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CANCEL_RUN, input),
+    resolvePermission: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, input),
+    getSession: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_GET_SESSION, input),
     onStreamEvent: (listener) => {
       const wrapped = (_event: IpcRendererEvent, payload: AgentStreamEvent) => {
         listener(payload)

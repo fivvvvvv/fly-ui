@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resources } from '@renderer/i18n'
+import {
+  computeBriefControlUpdate,
+  computeBriefPaletteUpdate,
+} from '@renderer/features/design-flow/briefControls'
 import { dispatchGlobalShortcut, formatShortcut } from '@renderer/utils/shortcuts'
+import { UpdateTokensInputSchema } from '@shared/ipc/schemas'
+import type { DesignBriefDraft, SkillPresetQuickControl } from '@shared/types/domain'
 import {
   computeMcpQuotaStats,
+  mergeProjectTokens,
   normalizeCompleteHexColor,
 } from '@shared/utils/workbenchMath'
 
@@ -67,5 +75,109 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
     expect(normalizeCompleteHexColor(' 0d9488 ')).toBe('#0D9488')
     expect(normalizeCompleteHexColor('#0d9')).toBeNull()
     expect(normalizeCompleteHexColor('#zzzzzz')).toBeNull()
+  })
+
+  it('normalizes legacy tokens and syncs top-level & structured ProjectTokens bidirectionally', () => {
+    const normalized = mergeProjectTokens(
+      {
+        accent: '#0D9488',
+        radius: 14,
+        fontFamily: 'Inter, sans-serif',
+        paletteName: 'Mineral Teal',
+      },
+      undefined,
+      'ui-ux-pro-max',
+    )
+    expect(normalized.schemaVersion).toBe(1)
+    expect(normalized.sourceSkillSlug).toBe('ui-ux-pro-max')
+    expect(normalized.colors.accent).toBe('#0D9488')
+    expect(normalized.radiusTokens.mdPx).toBe(14)
+    expect(normalized.typography.fontFamily).toBe('Inter, sans-serif')
+    expect(normalized.spacing.unitPx).toBeGreaterThan(0)
+    expect(normalized.shadows.card).toBeTruthy()
+
+    const viaTopLevel = mergeProjectTokens(normalized, { accent: '#EA580C', radius: 6 })
+    expect(viaTopLevel.accent).toBe('#EA580C')
+    expect(viaTopLevel.colors.accent).toBe('#EA580C')
+    expect(viaTopLevel.radius).toBe(6)
+    expect(viaTopLevel.radiusTokens.mdPx).toBe(6)
+
+    const viaStructured = mergeProjectTokens(viaTopLevel, {
+      sourceSkillSlug: 'frontend-design',
+      colors: { accent: '#18181B', surface: '#F8FAFC' },
+      radiusTokens: { mdPx: 12 },
+      typography: { fontFamily: 'Georgia, serif' },
+    })
+    expect(viaStructured.sourceSkillSlug).toBe('frontend-design')
+    expect(viaStructured.accent).toBe('#18181B')
+    expect(viaStructured.colors.surface).toBe('#F8FAFC')
+    expect(viaStructured.radius).toBe(12)
+    expect(viaStructured.fontFamily).toBe('Georgia, serif')
+
+    expect(
+      UpdateTokensInputSchema.safeParse({
+        projectId: 'p1',
+        tokens: { colors: { accent: '#0D9488' }, spacing: { unitPx: 4 } },
+      }).success,
+    ).toBe(true)
+    expect(
+      UpdateTokensInputSchema.safeParse({
+        projectId: 'p1',
+        tokens: { colors: { accent: 'bad-hex' } },
+      }).success,
+    ).toBe(false)
+  })
+
+  it('maintains 100% zh/en translation key parity', () => {
+    const zhKeys = Object.keys(resources.zh.translation).sort()
+    const enKeys = Object.keys(resources.en.translation).sort()
+    expect(zhKeys).toEqual(enKeys)
+  })
+
+  it('never produces ProjectTokens mutation patch in Design Brief reset mode for both quickControls and fallback palette', () => {
+    const paletteCtrl: SkillPresetQuickControl = {
+      key: 'palette',
+      type: 'color-palette',
+      label: { zh: '主色', en: 'Palette' },
+      defaultValue: '#2563EB',
+    }
+    const baseBrief: DesignBriefDraft = {
+      id: 'brief-1',
+      skillSlug: 'ui-ux-pro-max',
+      prompt: 'test prompt',
+      accent: '#2563EB',
+      direction: 'editorial',
+      variantCount: 2,
+      fastSkip: false,
+      confirmed: false,
+      quickControls: [paletteCtrl],
+      controlValues: { palette: '#2563EB' },
+      tokenPlan: {
+        mode: 'reset',
+        sourceSkillSlug: 'ui-ux-pro-max',
+        accent: '#2563EB',
+        paletteName: 'Cobalt Paper',
+        fontFamily: 'Inter, sans-serif',
+        radius: 10,
+      },
+    }
+
+    const ctrlResult = computeBriefControlUpdate(baseBrief, paletteCtrl, '#0D9488', 'Mineral Teal')
+    expect(ctrlResult.tokenPatch).toBeNull()
+    expect(ctrlResult.briefPatch.accent).toBe('#0D9488')
+    expect(ctrlResult.briefPatch.controlValues?.palette).toBe('#0D9488')
+    expect(ctrlResult.briefPatch.tokenPlan?.accent).toBe('#0D9488')
+
+    const fallbackResult = computeBriefPaletteUpdate(baseBrief, '#EA580C', 'Signal Orange')
+    expect(fallbackResult.tokenPatch).toBeNull()
+    expect(fallbackResult.briefPatch.accent).toBe('#EA580C')
+
+    const inheritBrief: DesignBriefDraft = {
+      ...baseBrief,
+      tokenPlan: { ...baseBrief.tokenPlan!, mode: 'inherit' },
+    }
+    const inheritResult = computeBriefControlUpdate(inheritBrief, paletteCtrl, '#0D9488', 'Mineral Teal')
+    expect(inheritResult.tokenPatch).toEqual({ accent: '#0D9488', paletteName: 'Mineral Teal' })
+    expect(inheritResult.briefPatch.accent).toBe('#0D9488')
   })
 })

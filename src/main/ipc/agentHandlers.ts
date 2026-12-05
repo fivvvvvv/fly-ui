@@ -1,136 +1,142 @@
-import { randomUUID } from 'node:crypto'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   CancelRunInputSchema,
   ConfirmBriefInputSchema,
+  GetSessionInputSchema,
+  ResolvePermissionInputSchema,
   SendPromptInputSchema,
   StartBriefInputSchema,
 } from '@shared/ipc/schemas'
-import type { AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
-import { type AgentRunController, type MainIpcDependencies, parseOrThrow } from './shared'
+import type { AgentStreamEvent } from '@shared/types/domain'
+import { BuiltInAgentProvider } from '../agent/builtInAgentProvider'
+import { ModelRouter } from '../model/modelRouter'
+import { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
+import { type AgentRunController, type ResolvedIpcDependencies, parseOrThrow } from './shared'
 
-export function registerAgentHandlers(deps: MainIpcDependencies): AgentRunController {
-  const { ipcMain, database } = deps
-  const activeRuns = new Map<string, NodeJS.Timeout[]>()
+export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunController {
+  const { ipcMain, workspaceStore, database, secretStore, previewServer } = deps
+  const runProjectMap = new Map<string, string>()
+  let currentActiveRunId: string | undefined
 
-  const emit = (ev: AgentStreamEvent) => deps.emitAgentEvent?.(ev)
+  const rawEmit = (ev: AgentStreamEvent) => deps.emitAgentEvent?.(ev)
 
-  const scheduleMockAgentRun = (runId: string, labelZh: string, labelEn?: string): void => {
-    const timers: NodeJS.Timeout[] = []
-
-    emit({
-      runId,
-      type: 'phase',
-      message: labelZh,
-      messageEn: labelEn ?? labelZh,
-      steps: [
-        {
-          id: 'step-1',
-          title: '读取 Project Tokens 与当前 Design Skill 约束 (Phase 1 Mock)',
-          titleEn: 'Loaded Project Tokens & active Design Skill constraints (Phase 1 Mock)',
-          durationLabel: '0.2s',
-          status: 'done',
-        },
-        {
-          id: 'step-2',
-          title: '调度编排流程并更新预览状态...',
-          titleEn: 'Running Design Brief orchestration & preview sync...',
-          durationLabel: '...',
-          status: 'running',
-        },
-      ],
-    })
-
-    const t = setTimeout(() => {
-      activeRuns.delete(runId)
-      emit({
-        runId,
-        type: 'complete',
-        message: '已完成 Phase 1 交互链路演示（真实 Agent Runtime 将在 Phase 2 接入）',
-        messageEn: 'Completed Phase 1 mock design flow (real Agent Runtime arrives in Phase 2)',
-        steps: [
-          {
-            id: 'step-1',
-            title: '读取 Project Tokens 与当前 Design Skill 约束',
-            titleEn: 'Loaded Project Tokens & active Design Skill constraints',
-            durationLabel: '0.2s',
-            status: 'done',
+  const emitWithSessionPersistence = (ev: AgentStreamEvent) => {
+    const projectId = runProjectMap.get(ev.runId)
+    if (projectId) {
+      if (ev.type === 'failover') {
+        workspaceStore.appendSessionMessage(projectId, {
+          role: 'failover',
+          text: ev.message,
+          textEn: ev.messageEn,
+          badge: 'FAILOVER',
+          failover: ev.failover,
+        })
+      } else if (ev.type === 'permission_request' && ev.permissionRequest) {
+        workspaceStore.appendSessionMessage(projectId, {
+          role: 'permission',
+          text: ev.message,
+          textEn: ev.messageEn,
+          badge: 'L2',
+          permission: {
+            requestId: ev.permissionRequest.requestId,
+            operationKind: ev.permissionRequest.operationKind,
+            target: ev.permissionRequest.target,
           },
-          {
-            id: 'step-2',
-            title: '更新结构化 Design Brief 与本地预览状态',
-            titleEn: 'Updated Design Brief & local static preview state',
-            durationLabel: '0.9s',
-            status: 'done',
-          },
-          {
-            id: 'step-3',
-            title: 'CDP 视觉自检占位通道就绪（Phase 5 启用真实离屏观测）',
-            titleEn: 'CDP visual audit channel ready (offscreen CDP arrives in Phase 5)',
-            durationLabel: 'MOCK',
-            status: 'done',
-          },
-        ],
-      })
-    }, 1100)
+        })
+      }
+    }
 
-    timers.push(t)
-    activeRuns.set(runId, timers)
+    if (ev.type === 'phase' || ev.type === 'brief' || ev.type === 'permission_request') {
+      currentActiveRunId = ev.runId
+    } else if (
+      ev.type === 'complete' ||
+      ev.type === 'error' ||
+      ev.type === 'cancelled' ||
+      ev.type === 'missing_key'
+    ) {
+      if (currentActiveRunId === ev.runId) {
+        currentActiveRunId = undefined
+      }
+      runProjectMap.delete(ev.runId)
+    }
+
+    rawEmit(ev)
   }
 
-  const cancelRun = (runId: string): boolean => {
-    const timers = activeRuns.get(runId)
-    if (!timers) return false
-    for (const t of timers) clearTimeout(t)
-    activeRuns.delete(runId)
-    emit({
-      runId,
-      type: 'cancelled',
-      message: '已取消本次运行',
-      messageEn: 'Run cancelled by user',
-    })
-    return true
+  const approvalManager =
+    deps.approvalManager ?? new SandboxApprovalManager({ emitEvent: emitWithSessionPersistence })
+  if (deps.approvalManager) {
+    approvalManager.setEmitter(emitWithSessionPersistence)
   }
+
+  const modelRouter = new ModelRouter({
+    database,
+    secretStore,
+    emitAgentEvent: emitWithSessionPersistence,
+    activeRunIdProvider: () => currentActiveRunId,
+  })
+
+  const provider = new BuiltInAgentProvider({
+    database,
+    secretStore,
+    workspaceStore,
+    previewServer,
+    modelRouter,
+    approvalManager,
+    userDataPath: deps.userDataPath,
+    bundledSkillsDir: deps.bundledSkillsDir,
+    env: deps.env,
+    onRunProjectBound: (runId, projectId) => {
+      runProjectMap.set(runId, projectId)
+    },
+    emitEvent: emitWithSessionPersistence,
+  })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_START_BRIEF, (_e, raw) => {
     const input = parseOrThrow(StartBriefInputSchema, raw)
-    const draft: DesignBriefDraft = {
-      id: `brief-${randomUUID().slice(0, 8)}`,
-      skillSlug: input.skillSlug,
-      prompt: input.prompt,
-      accent: '#2563EB',
-      direction: 'editorial',
-      variantCount: 2,
-      fastSkip: false,
-      confirmed: false,
-    }
-    return draft
+    return provider.startBrief(input)
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, (_e, raw) => {
     const input = parseOrThrow(ConfirmBriefInputSchema, raw)
-    database.updateProjectTokens(input.projectId, { accent: input.accent })
-    const runId = `run-${randomUUID().slice(0, 8)}`
-    scheduleMockAgentRun(
-      runId,
-      `已确认 Design Brief（${input.variantCount} 个 Variant）`,
-      `Confirmed Design Brief (${input.variantCount} Variant(s))`,
-    )
-    return { runId }
+    return provider.confirmBrief(input)
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_SEND_PROMPT, (_e, raw) => {
     const input = parseOrThrow(SendPromptInputSchema, raw)
-    const runId = `run-${randomUUID().slice(0, 8)}`
-    const snippet = input.prompt.slice(0, 72)
-    scheduleMockAgentRun(runId, snippet, snippet)
-    return { runId }
+    return provider.sendPrompt(input)
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_CANCEL_RUN, (_e, raw) => {
     const input = parseOrThrow(CancelRunInputSchema, raw)
-    return { cancelled: cancelRun(input.runId) }
+    return { cancelled: provider.cancelRun(input.runId) }
   })
 
-  return { scheduleMockAgentRun, cancelRun }
+  ipcMain.handle(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, (_e, raw) => {
+    const input = parseOrThrow(ResolvePermissionInputSchema, raw)
+    const res = approvalManager.resolvePermission(input)
+    const projectId = runProjectMap.get(input.runId)
+    if (res.resolved && projectId) {
+      workspaceStore.updateSession(projectId, (current) => ({
+        ...current,
+        messages: current.messages.map((m) =>
+          m.permission?.requestId === input.requestId
+            ? { ...m, permission: { ...m.permission, decision: input.decision } }
+            : m,
+        ),
+      }))
+    }
+    return res
+  })
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_GET_SESSION, (_e, raw) => {
+    const input = parseOrThrow(GetSessionInputSchema, raw)
+    return workspaceStore.getSession(input.projectId)
+  })
+
+  return {
+    provider,
+    cancelRun: (runId) => provider.cancelRun(runId),
+    approvalManager,
+  }
 }

@@ -1,0 +1,6 @@
+id,pairing,heading_font,body_font,mono_font,scale_ratio,best_for,keywords
+typo-swiss-inter,Swiss Clarity,"Inter, PingFang SC, sans-serif","Inter, PingFang SC, sans-serif","JetBrains Mono, monospace",1.25,"SaaS dashboards, developer consoles, data tables","inter swiss clean sans tabular dashboard 现代 无衬线 仪表盘 数据 清晰"
+typo-editorial-serif,Editorial Ink,"Newsreader, Noto Serif SC, serif","Inter, PingFang SC, sans-serif","IBM Plex Mono, monospace",1.333,"Brand stories, magazines, long-form landing pages","editorial serif magazine newsreader 衬线 编辑 杂志 品牌 故事 长文"
+typo-hardware-mono,Precision Telemetry,"Space Grotesk, PingFang SC, sans-serif","Inter, PingFang SC, sans-serif","JetBrains Mono, monospace",1.2,"Audio workstations, industrial hardware, fintech terminals","hardware space grotesk mono telemetry 硬件 音频 精密 等宽 终端"
+typo-humanist-warm,Warm Humanist,"Plus Jakarta Sans, PingFang SC, sans-serif","Plus Jakarta Sans, PingFang SC, sans-serif","Fira Code, monospace",1.25,"Consumer apps, education, wellness platforms","humanist warm friendly consumer app 亲和 消费应用 教育 健康"
+typo-brutalist-display,Sharp Display,"Syne, PingFang SC, sans-serif","DM Sans, PingFang SC, sans-serif","Space Mono, monospace",1.414,"Creative agencies, launch microsites, music events","display bold creative agency brutalist 张力 创意机构 发布会"

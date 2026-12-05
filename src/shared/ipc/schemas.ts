@@ -6,14 +6,69 @@ import {
   LOCALES,
   MODEL_PROVIDERS,
   MODEL_ROLE_SLOTS,
+  SKILL_REGISTRIES,
   WORKBENCH_LAYOUTS,
 } from '../constants/workbench'
 
+const HexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/)
+
+export const HttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(isHttpOrHttpsUrl, { message: 'Base URL must use http: or https: protocol' })
+
 export const ProjectTokensSchema = z.object({
-  accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  schemaVersion: z.literal(1).optional(),
+  sourceSkillSlug: z.string().trim().min(1).max(120).optional(),
+  accent: HexColorSchema,
   radius: z.number().min(0).max(32),
   fontFamily: z.string().min(1).max(200),
   paletteName: z.string().min(1).max(80),
+  colors: z
+    .object({
+      accent: HexColorSchema,
+      background: HexColorSchema,
+      surface: HexColorSchema,
+      text: HexColorSchema,
+      muted: HexColorSchema,
+      border: HexColorSchema,
+    })
+    .partial()
+    .optional(),
+  typography: z
+    .object({
+      fontFamily: z.string().min(1).max(200),
+      headingFamily: z.string().min(1).max(200),
+      baseSizePx: z.number().min(10).max(28),
+      scaleRatio: z.number().min(1.05).max(2),
+    })
+    .partial()
+    .optional(),
+  spacing: z
+    .object({
+      unitPx: z.number().min(2).max(32),
+      sectionPyPx: z.number().min(8).max(160),
+      cardPaddingPx: z.number().min(4).max(80),
+    })
+    .partial()
+    .optional(),
+  radiusTokens: z
+    .object({
+      smPx: z.number().min(0).max(32),
+      mdPx: z.number().min(0).max(32),
+      lgPx: z.number().min(0).max(48),
+    })
+    .partial()
+    .optional(),
+  shadows: z
+    .object({
+      card: z.string().min(1).max(200),
+      elevated: z.string().min(1).max(200),
+    })
+    .partial()
+    .optional(),
 })
 
 export const CreateProjectInputSchema = z.object({
@@ -37,6 +92,13 @@ export const UpdateTokensInputSchema = z.object({
   tokens: ProjectTokensSchema.partial(),
 })
 
+export const PickDirectoryInputSchema = z
+  .object({
+    defaultPath: z.string().trim().min(1).optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .optional()
+
 export const SwitchSkillInputSchema = z.object({
   projectId: z.string().trim().min(1),
   skillSlug: z.string().trim().min(1),
@@ -44,42 +106,91 @@ export const SwitchSkillInputSchema = z.object({
 })
 
 export const SearchSkillHubInputSchema = z.object({
-  query: z.string().trim().max(120),
-  registry: z.enum(['skillhub.cn', 'clawhub', 'github']).default('skillhub.cn'),
+  query: z.string().trim().max(300),
+  registry: z.enum(SKILL_REGISTRIES).default('skillhub.cn'),
+  baseUrl: HttpUrlSchema.optional(),
+})
+
+export const InstallSkillInputSchema = z.object({
+  slug: z.string().trim().min(1).max(300),
+  registry: z.enum(SKILL_REGISTRIES).optional(),
+  baseUrl: HttpUrlSchema.optional(),
+  downloadUrl: HttpUrlSchema.optional(),
 })
 
 export const SkillSlugInputSchema = z.object({
-  slug: z.string().trim().min(1),
+  slug: z.string().trim().min(1).max(160),
+  registry: z.enum(SKILL_REGISTRIES).optional(),
+  baseUrl: HttpUrlSchema.optional(),
 })
 
 export const ImportLocalSkillInputSchema = z.object({
   sourcePath: z.string().trim().min(1),
 })
 
+export const PickSkillImportSourceInputSchema = z
+  .object({
+    mode: z.enum(['auto', 'file', 'directory']).default('auto'),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .optional()
+
+export const PromptAttachmentInputSchema = z.object({
+  id: z.string().optional(),
+  kind: z.enum(['prd', 'file', 'image']),
+  label: z.string().trim().min(1).max(300),
+  content: z.string().max(100000).default(''),
+  mimeType: z.string().max(100).optional(),
+  dataBase64: z.string().max(10_000_000).optional(),
+})
+
 export const StartBriefInputSchema = z.object({
   projectId: z.string().trim().min(1),
   skillSlug: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(50000),
+  attachments: z.array(PromptAttachmentInputSchema).default([]),
+  targetMode: z.enum(['new', 'iterate']).default('new'),
+  targetArtboardId: z.string().trim().min(1).optional(),
+  targetLoc: z.string().trim().min(1).optional(),
 })
 
 export const ConfirmBriefInputSchema = z.object({
   briefId: z.string().trim().min(1),
   projectId: z.string().trim().min(1),
   accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
-  direction: z.enum(['editorial', 'hardware', 'minimal']),
+  direction: z.string().trim().min(1).max(80).default('editorial'),
   variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   fastSkip: z.boolean(),
+  controlValues: z.record(z.string(), z.unknown()).optional(),
+  targetMode: z.enum(['new', 'iterate']).optional(),
+  targetArtboardId: z.string().trim().min(1).optional(),
+  targetLoc: z.string().trim().min(1).optional(),
 })
 
 export const SendPromptInputSchema = z.object({
   projectId: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(50000),
   attachmentLabels: z.array(z.string()).default([]),
+  attachments: z.array(PromptAttachmentInputSchema).default([]),
   cdpAudit: z.boolean().default(true),
+  fastSkip: z.boolean().default(false),
+  targetMode: z.enum(['new', 'iterate']).default('new'),
+  targetArtboardId: z.string().trim().min(1).optional(),
+  targetLoc: z.string().trim().min(1).optional(),
+})
+
+export const GetSessionInputSchema = z.object({
+  projectId: z.string().trim().min(1),
 })
 
 export const CancelRunInputSchema = z.object({
   runId: z.string().trim().min(1),
+})
+
+export const ResolvePermissionInputSchema = z.object({
+  runId: z.string().trim().min(1),
+  requestId: z.string().trim().min(1),
+  decision: z.enum(['allow-once', 'allow-session', 'deny']),
 })
 
 export const ListArtboardsInputSchema = z.object({
@@ -151,13 +262,6 @@ export const ExportTargetInputSchema = z.object({
   scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
 })
 
-export const HttpUrlSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(300)
-  .refine(isHttpOrHttpsUrl, { message: 'Base URL must use http: or https: protocol' })
-
 export const SaveModelRouteInputSchema = z.object({
   id: z.string().trim().min(1).optional(),
   roleSlot: z.enum(MODEL_ROLE_SLOTS),
@@ -167,7 +271,7 @@ export const SaveModelRouteInputSchema = z.object({
   modelName: z.string().trim().min(1).max(120),
   priority: z.number().int().min(1).max(20).default(1),
   enabled: z.boolean().default(true),
-  secretRef: z.string().trim().min(1),
+  secretRef: z.string().trim().min(1).optional(),
 })
 
 export const DeleteModelRouteInputSchema = z.object({
@@ -209,4 +313,12 @@ export const SetPreferencesInputSchema = z.object({
   companionSpecies: z.enum(COMPANION_SPECIES).optional(),
   cdpAuditEnabled: z.boolean().optional(),
   trustMode: z.boolean().optional(),
+  pythonMirrorUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => v === '' || isHttpOrHttpsUrl(v), {
+      message: 'Python mirror URL must use http: or https: protocol',
+    })
+    .optional(),
 })

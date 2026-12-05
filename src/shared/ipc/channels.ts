@@ -6,6 +6,7 @@ export const IPC_CHANNELS = {
   PROJECT_LIST_RECENT: 'project:listRecent',
   PROJECT_GET_META: 'project:getMeta',
   PROJECT_UPDATE_TOKENS: 'project:updateTokens',
+  PROJECT_PICK_DIRECTORY: 'project:pickDirectory',
 
   // skill:*
   SKILL_LIST_INSTALLED: 'skill:listInstalled',
@@ -14,12 +15,16 @@ export const IPC_CHANNELS = {
   SKILL_INSTALL: 'skill:install',
   SKILL_IMPORT_LOCAL: 'skill:importLocal',
   SKILL_UPDATE: 'skill:update',
+  SKILL_UNINSTALL: 'skill:uninstall',
+  SKILL_PICK_IMPORT_SOURCE: 'skill:pickImportSource',
 
   // agent:*
   AGENT_START_BRIEF: 'agent:startBrief',
   AGENT_CONFIRM_BRIEF: 'agent:confirmBrief',
   AGENT_SEND_PROMPT: 'agent:sendPrompt',
   AGENT_CANCEL_RUN: 'agent:cancelRun',
+  AGENT_RESOLVE_PERMISSION: 'agent:resolvePermission',
+  AGENT_GET_SESSION: 'agent:getSession',
   AGENT_STREAM_EVENT: 'agent:onStreamEvent',
 
   // canvas:*

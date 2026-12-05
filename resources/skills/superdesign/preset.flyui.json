@@ -1,0 +1,45 @@
+{
+  "id": "superdesign-preset",
+  "skillSlug": "superdesign",
+  "displayName": {
+    "zh": "SuperDesign",
+    "en": "SuperDesign"
+  },
+  "summary": {
+    "zh": "代码库上下文感知、Canvas Stage 多 Variant 探索与组件落地。",
+    "en": "Repo-context aware multi-variant Canvas Stage exploration and component synthesis."
+  },
+  "quickControls": [
+    {
+      "key": "variantCount",
+      "label": { "zh": "并行生成 Variant 数", "en": "Parallel Variants" },
+      "type": "variant-count",
+      "options": [
+        { "value": "1", "label": { "zh": "1 个", "en": "1 Variant" } },
+        { "value": "2", "label": { "zh": "2 个", "en": "2 Variants" } },
+        { "value": "3", "label": { "zh": "3 个", "en": "3 Variants" } }
+      ],
+      "defaultValue": 3
+    },
+    {
+      "key": "aestheticDirection",
+      "label": { "zh": "探索方向", "en": "Exploration Focus" },
+      "type": "chips",
+      "options": [
+        { "value": "editorial", "label": { "zh": "瑞士编辑排版", "en": "Swiss Editorial" } },
+        { "value": "hardware", "label": { "zh": "精密硬件暗房", "en": "Precision Hardware" } },
+        { "value": "minimal", "label": { "zh": "极简高对比", "en": "High-Contrast Minimal" } }
+      ],
+      "defaultValue": "editorial"
+    }
+  ],
+  "designSystemBridge": {
+    "sourceFileGlob": ".superdesign/design-system.md",
+    "parser": "markdown-tokens"
+  },
+  "attribution": {
+    "upstreamRepo": "https://github.com/superdesigndev/superdesign",
+    "license": "MIT",
+    "bundledVersion": "1.0.0"
+  }
+}

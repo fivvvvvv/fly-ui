@@ -17,6 +17,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
   const setLayout = useWorkbenchStore((s) => s.setLayout)
   const setExpandedPrdOpen = useWorkbenchStore((s) => s.setExpandedPrdOpen)
   const setSkillModalOpen = useWorkbenchStore((s) => s.setSkillModalOpen)
+  const setNewProjectModalOpen = useWorkbenchStore((s) => s.setNewProjectModalOpen)
   const setExportModalOpen = useWorkbenchStore((s) => s.setExportModalOpen)
   const setSetupModalOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
   const showToast = useWorkbenchStore((s) => s.showToast)
@@ -135,6 +136,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
         },
       },
       {
+        id: 'new-project',
+        label: t('cmdk_new_project'),
+        kbd: 'Project',
+        run: () => setNewProjectModalOpen(true),
+      },
+      {
         id: 'setup',
         label: t('cmdk_setup'),
         kbd: 'Key',
@@ -162,6 +169,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
       setExportModalOpen,
       setLayout,
       setLocale,
+      setNewProjectModalOpen,
       setSetupModalOpen,
       setSkillModalOpen,
       setTheme,

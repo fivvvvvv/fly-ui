@@ -12,6 +12,7 @@ interface WorkbenchState {
   splitLeftWidth: number
   expandedPrdOpen: boolean
   cmdkOpen: boolean
+  newProjectModalOpen: boolean
   setupModalOpen: boolean
   skillModalOpen: boolean
   exportModalOpen: boolean
@@ -31,6 +32,7 @@ interface WorkbenchState {
   setSplitLeftWidth: (width: number) => void
   setExpandedPrdOpen: (open: boolean) => void
   setCmdkOpen: (open: boolean) => void
+  setNewProjectModalOpen: (open: boolean) => void
   setSetupModalOpen: (open: boolean) => void
   setSkillModalOpen: (open: boolean) => void
   setExportModalOpen: (open: boolean) => void
@@ -38,6 +40,7 @@ interface WorkbenchState {
   dismissOnboardingBanner: () => void
   showToast: (msg: string) => void
   setCompanionMood: (mood: CompanionMood, bubble?: string, autoRevertMs?: number) => void
+  clearEphemeralNotices: () => void
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -52,6 +55,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   splitLeftWidth: 388,
   expandedPrdOpen: false,
   cmdkOpen: false,
+  newProjectModalOpen: false,
   setupModalOpen: false,
   skillModalOpen: false,
   exportModalOpen: false,
@@ -99,6 +103,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setExpandedPrdOpen: (open) => set({ expandedPrdOpen: open }),
   setCmdkOpen: (open) => set({ cmdkOpen: open }),
+  setNewProjectModalOpen: (open) => set({ newProjectModalOpen: open }),
   setSetupModalOpen: (open) => set({ setupModalOpen: open }),
   setSkillModalOpen: (open) => set({ skillModalOpen: open }),
   setExportModalOpen: (open) => set({ exportModalOpen: open }),
@@ -123,5 +128,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       }, autoRevertMs)
     }
+  },
+
+  clearEphemeralNotices: () => {
+    if (toastTimer) {
+      clearTimeout(toastTimer)
+      toastTimer = null
+    }
+    if (bubbleTimer) {
+      clearTimeout(bubbleTimer)
+      bubbleTimer = null
+    }
+    set({ toastMessage: null, companionBubble: '' })
   },
 }))

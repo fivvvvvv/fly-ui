@@ -23,3 +23,7 @@ Electron 进程边界、IPC 契约、模块布局与视觉系统红线详见 `do
 ### Verification & standards
 
 提交前运行 `npm run check:ci`（静态类型 + Lint/护栏 + 单测 + 生产构建）或 `npm run check`（含实机 CDP E2E）；代码审查判断标准见 `CODING_STANDARDS.md`。
+
+### Environment & worktrees
+
+代码检索使用 `grep -rn`（本机未安装 `rg`）；`/implement-spec` 并行子代理若不支持 `Workspace: "share"`，按 `docs/agents/workflow.md` 在 `.worktrees/` 隔离工作树推进。

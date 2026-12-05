@@ -1,6 +1,9 @@
 import { create } from 'zustand'
-import type { Artboard, ProjectMeta, ProjectTokens } from '@shared/types/domain'
+import type { Artboard, ProjectMeta, ProjectTokens, ProjectTokensPatch } from '@shared/types/domain'
+import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
+import { useAgentStore } from './useAgentStore'
+import { useCanvasStore } from './useCanvasStore'
 import { useHistoryStore } from './useHistoryStore'
 
 interface ProjectState {
@@ -8,16 +11,29 @@ interface ProjectState {
   recentProjects: ProjectMeta[]
   artboards: Artboard[]
   activeArtboardId: string | null
+  artboardRevisions: Record<string, number>
   loading: boolean
 
   loadInitialProject: () => Promise<void>
+  createProject: (input: {
+    name: string
+    rootPath?: string
+    activeSkillSlug?: string
+  }) => Promise<ProjectMeta>
   openProject: (projectId: string) => Promise<void>
   setActiveArtboardId: (artboardId: string) => void
-  updateProjectTokens: (patch: Partial<ProjectTokens>, recordHistory?: boolean) => Promise<void>
+  updateProjectTokens: (patch: ProjectTokensPatch, recordHistory?: boolean) => Promise<void>
   applyTokensDirect: (tokens: ProjectTokens) => Promise<void>
   forkVariant: (sourceArtboardId: string) => Promise<Artboard | null>
   rollbackSnapshot: (artboardId: string, snapshotId: string) => Promise<void>
   switchActiveSkill: (skillSlug: string, inheritTokens: boolean) => Promise<void>
+  syncFromAgentResult: (result: {
+    artboards: Artboard[]
+    activeArtboardId?: string
+    iteratedArtboardId?: string
+    tokens?: ProjectTokens
+    pendingTokenReset?: boolean
+  }) => void
   setArtboardLocalPosition: (artboardId: string, x: number, y: number) => void
   commitArtboardPosition: (artboardId: string, x: number, y: number) => Promise<void>
 }
@@ -42,6 +58,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   recentProjects: [],
   artboards: [],
   activeArtboardId: null,
+  artboardRevisions: {},
   loading: false,
 
   loadInitialProject: async () => {
@@ -61,22 +78,69 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       activeArtboardId: artboards[0]?.id ?? null,
       loading: false,
     })
+    await useAgentStore.getState().loadSession(first.id)
+  },
+
+  createProject: async (input) => {
+    set({ loading: true })
+    try {
+      const created = await window.flyApi.project.create({
+        name: input.name,
+        mode: 'standalone',
+        rootPath: input.rootPath,
+        activeSkillSlug: input.activeSkillSlug ?? 'superdesign',
+      })
+      const [recent, artboards] = await Promise.all([
+        window.flyApi.project.listRecent(),
+        window.flyApi.canvas.listArtboards({ projectId: created.id }),
+      ])
+      const canvasState = useCanvasStore.getState()
+      canvasState.exitInteractMode()
+      canvasState.setSelectedElement(null)
+      canvasState.toggleFilmstrip(null)
+      applyProjectTokensCss(created.tokens)
+      useHistoryStore.getState().clear()
+      set({
+        currentProject: created,
+        recentProjects: recent,
+        artboards,
+        activeArtboardId: artboards[0]?.id ?? null,
+        loading: false,
+      })
+      await useAgentStore.getState().loadSession(created.id)
+      return created
+    } catch (err) {
+      set({ loading: false })
+      throw err
+    }
   },
 
   openProject: async (projectId) => {
     set({ loading: true })
-    const [proj, artboards] = await Promise.all([
-      window.flyApi.project.open({ projectId }),
-      window.flyApi.canvas.listArtboards({ projectId }),
-    ])
-    applyProjectTokensCss(proj.tokens)
-    useHistoryStore.getState().clear()
-    set({
-      currentProject: proj,
-      artboards,
-      activeArtboardId: artboards[0]?.id ?? null,
-      loading: false,
-    })
+    try {
+      const [proj, artboards, recent] = await Promise.all([
+        window.flyApi.project.open({ projectId }),
+        window.flyApi.canvas.listArtboards({ projectId }),
+        window.flyApi.project.listRecent(),
+      ])
+      const canvasState = useCanvasStore.getState()
+      canvasState.exitInteractMode()
+      canvasState.setSelectedElement(null)
+      canvasState.toggleFilmstrip(null)
+      applyProjectTokensCss(proj.tokens)
+      useHistoryStore.getState().clear()
+      set({
+        currentProject: proj,
+        recentProjects: recent,
+        artboards,
+        activeArtboardId: artboards[0]?.id ?? null,
+        loading: false,
+      })
+      await useAgentStore.getState().loadSession(proj.id)
+    } catch (err) {
+      set({ loading: false })
+      throw err
+    }
   },
 
   setActiveArtboardId: (artboardId) => set({ activeArtboardId: artboardId }),
@@ -85,7 +149,11 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const cur = get().currentProject
     if (!cur) return
     const prevTokens: ProjectTokens = { ...cur.tokens }
-    const optimisticTokens: ProjectTokens = { ...cur.tokens, ...patch }
+    const optimisticTokens: ProjectTokens = mergeProjectTokens(
+      cur.tokens,
+      patch,
+      cur.activeSkillSlug,
+    )
     if (recordHistory) {
       useHistoryStore.getState().push({
         kind: 'tokens',
@@ -100,7 +168,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       projectId: cur.id,
       tokens: patch,
     })
-    set({ currentProject: updated })
+    set((s) => ({
+      currentProject: updated,
+      recentProjects: s.recentProjects.map((p) => (p.id === updated.id ? updated : p)),
+    }))
   },
 
   applyTokensDirect: async (tokens) => {
@@ -112,7 +183,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       projectId: cur.id,
       tokens,
     })
-    set({ currentProject: updated })
+    set((s) => ({
+      currentProject: updated,
+      recentProjects: s.recentProjects.map((p) => (p.id === updated.id ? updated : p)),
+    }))
   },
 
   forkVariant: async (sourceArtboardId) => {
@@ -140,6 +214,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const snap = updatedAb.snapshots.find((s) => s.id === snapshotId)
     set((s) => ({
       artboards: s.artboards.map((a) => (a.id === artboardId ? updatedAb : a)),
+      artboardRevisions: {
+        ...s.artboardRevisions,
+        [artboardId]: (s.artboardRevisions[artboardId] ?? 0) + 1,
+      },
     }))
     if (snap) {
       await get().updateProjectTokens({
@@ -157,7 +235,45 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       skillSlug,
       inheritTokens,
     })
-    set({ currentProject: updated })
+    set((s) => ({
+      currentProject: updated,
+      recentProjects: s.recentProjects.map((p) => (p.id === updated.id ? updated : p)),
+    }))
+  },
+
+  syncFromAgentResult: (result) => {
+    set((s) => {
+      const updatedProj = s.currentProject
+        ? {
+            ...s.currentProject,
+            tokens: result.tokens ?? s.currentProject.tokens,
+            pendingTokenReset:
+              typeof result.pendingTokenReset === 'boolean'
+                ? result.pendingTokenReset
+                : s.currentProject.pendingTokenReset,
+          }
+        : null
+      return {
+        artboards: result.artboards,
+        activeArtboardId: result.activeArtboardId ?? s.activeArtboardId,
+        ...(result.iteratedArtboardId
+          ? {
+              artboardRevisions: {
+                ...s.artboardRevisions,
+                [result.iteratedArtboardId]:
+                  (s.artboardRevisions[result.iteratedArtboardId] ?? 0) + 1,
+              },
+            }
+          : {}),
+        currentProject: updatedProj,
+        recentProjects: updatedProj
+          ? s.recentProjects.map((p) => (p.id === updatedProj.id ? updatedProj : p))
+          : s.recentProjects,
+      }
+    })
+    if (result.tokens) {
+      applyProjectTokensCss(result.tokens)
+    }
   },
 
   setArtboardLocalPosition: (artboardId, x, y) => {
