@@ -108,14 +108,14 @@ Electron 原生 `WebContentsView` 属于操作系统级原生视图，永远叠�
 
 | 信道命名空间 | 核心职责 | 典型事件 / 方法 |
 | :--- | :--- | :--- |
-| `project:*` | 项目与挂载仓生命周期 | `create`、`open`、`mountRepo`、`listRecent`、`getMeta`、`updateTokens` |
-| `skill:*` | Skill 管理与市场拉取 | `listInstalled`、`switchActive`、`searchHub`、`install`、`importLocal`、`update` |
-| `agent:*` | 设计流编排与流式对话 | `startBrief`、`confirmBrief`、`sendPrompt`、`cancelRun`、`onStreamEvent`（推送阶段状态/Tool 日志） |
-| `canvas:*` | 画板、预览与双向同步 | `listArtboards`、`forkVariant`、`rollbackSnapshot`、`patchElement`、`selectAreaForAI` |
+| `project:*` | 项目与挂载仓生命周期 | `create`、`open`、`mountRepo`、`listRecent`、`getMeta`、`updateTokens`、`pickDirectory` |
+| `skill:*` | Skill 管理与市场拉取 | `listInstalled`、`switchActive`、`searchHub`、`install`、`importLocal`、`update`、`uninstall`、`pickImportSource` |
+| `agent:*` | 设计流编排与流式对话 | `startBrief`、`confirmBrief`、`sendPrompt`、`cancelRun`、`resolvePermission`、`getSession`、`onStreamEvent`（推送阶段/简报/切备/L2 审批/进度） |
+| `canvas:*` | 画板、预览与双向同步 | `listArtboards`、`forkVariant`、`rollbackSnapshot`、`patchElement`、`selectAreaForAI`、`updatePosition` |
 | `cdp:*` | 离屏 CDP 观测与自检 | `capturePng`、`runVisualAudit`、`inspectComputedStyles` |
 | `mcp:*` | MCP 宿主与 OAuth 授权 | `listServers`、`addServer`、`connectFigmaOAuth`、`callTool`、`getFigmaQuotaHint` |
 | `export:*` | 多格式统一导出 | `toPng`、`toSvg`、`toFigmaMcp`、`toProjectZip`、`writeBackToRepo` |
-| `settings:*` | 模型路由、密钥与偏好 | `getConfig`、`saveModelRoute`、`setSecret`（走 `safeStorage`）、`setLocale`、`setTheme` |
+| `settings:*` | 模型路由、密钥与偏好 | `getConfig`、`saveModelRoute`、`deleteModelRoute`、`setSecret`、`hasSecret`、`testConnection`（live 探测）、`setLocale`、`setTheme`、`setPreferences` |
 
 ---
 
@@ -333,10 +333,10 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 │   ├── project.json                # 项目配置（名称、模式 standalone|repo、当前激活 Skill Slug）
 │   ├── tokens.json                 # 跨 Skill 共享的标准化 Design Tokens（色板/字体/间距/圆角）
 │   ├── artboards.json              # 无限画布状态（各画板坐标、视口尺寸、父子 Fork 关系、预览路径）
-│   ├── sessions/                   # 结构化对话记录与 Design Brief 确认卡历史
-│   └── snapshots/                  # 内容寻址本地快照仓（类似轻量 Git Object Store）
-│       ├── index.json              # 快照时间线索引（时间戳、触发原因、摘要、关联画板）
-│       └── blobs/                  # 去重后的文件快照块，支持秒级回滚与 Fork 新画板
+│   ├── sessions/                   # 结构化对话记录与 Design Brief 确认卡历史（current.json）
+│   └── snapshots/                  # 迭代前置 HTML 快照（Phase 2：<artboardId>/<snapshotId>.html；Phase 3 扩展内容寻址去重仓）
+│       ├── <artboardId>/           # Phase 2 不可变前置源码快照（支持 Snapshot 胶片条精确回滚）
+│       └── (Phase 3) index.json & blobs/ # 去重后的内容寻址快照索引与对象块
 ├── design-system/                  # （可选）由特定 Skill 生成的规范文档（如 MASTER.md）
 ├── artboards/                      # （standalone 模式）各画板/变体的真实源码目录
 │   ├── home-v1/                    # 例：单 HTML 或独立 Vite+React 源码
@@ -425,31 +425,33 @@ fly-ui/
 │   ├── adr/                        # 架构决策记录（0001, 0002, ...）
 │   ├── agents/                     # Agent 工作流、Issue Tracker 与分诊标签约定
 │   └── design-prototype/           # 已验收的 V2 五场景高保真可交互视觉原型
-├── resources/                      # (Phase 2+) 打包随应用分发的静态 Skill 与预热运行时资产
-│   ├── skills/                     # 合规预置开源 Skill 初始包及 Preset 清单
-│   │   ├── ui-ux-pro-max/
-│   │   ├── frontend-design/
-│   │   └── superdesign/
-│   └── preview-runtime/            # 预热轻量前端预览底座 (React/Tailwind/Lucide 离线模板)
+├── resources/                      # 打包随应用分发的静态 Skill（Phase 3 补充预热前端运行时资产）
+│   ├── skills/                     # 合规预置开源 Skill 初始包（含 LICENSE 与 preset.flyui.json）
+│   │   ├── ui-ux-pro-max/          # MIT + data/*.csv 知识库 + references/
+│   │   ├── frontend-design/        # Apache-2.0 + references/
+│   │   └── superdesign/            # MIT + references/
+│   └── (Phase 3) preview-runtime/  # 预热轻量前端预览底座 (React/Tailwind/Lucide 离线模板)
 ├── src/
 │   ├── shared/                     # Main & Renderer 共享契约（纯 TS，零 Node/DOM 依赖）
-│   │   ├── types/                  # Project, Artboard, Tokens, Skill, MCP, ModelRoute 类型
+│   │   ├── types/                  # Project, Artboard, Tokens, Skill, MCP, ModelRoute, Agent 类型
 │   │   ├── ipc/                    # 强类型 IPC 通道定义与校验 Schema (Zod)
 │   │   ├── constants/              # 默认预设、视口规格、四套 App Theme 与错误码
-│   │   └── utils/                  # 跨进程共用的纯计算工具（如 MCP 配额统计与 Hex 校验）
+│   │   └── utils/                  # 跨进程共用的纯计算工具（workbenchMath / modelRoutes / agentPermissions）
 │   ├── main/                       # Electron 主进程（核心引擎）
 │   │   ├── index.ts                # 应用生命周期、无边框融合窗口、nativeTheme 同步与安全策略
 │   │   ├── ipc/                    # 按领域拆分的 IPC Handlers（project/skill/agent/canvas/cdp/mcp/export/settings）
-│   │   ├── demo/                   # Phase 1 内置离线示例工程数据与静态预览模板
-│   │   ├── agent/                  # (Phase 2+) 内置 Agent Runtime、Orchestrator、Tool Registry、ModelRouter
-│   │   ├── skill/                  # (Phase 2+) SKILL.md 解析、SkillHub/ClawHub 客户端、Preset 与 TS BM25
-│   │   ├── sandbox/                # (Phase 2+) 分级权限拦截器、便携 Python 托管、受限子进程执行器
-│   │   ├── preview/                # 本地静态隔离 HTTP 服务 (127.0.0.1) 与安全 Preview Bridge（Phase 3 扩展 Vite 池）
+│   │   ├── demo/                   # 内置离线示例工程数据与静态预览模板（首启自动物化至磁盘）
+│   │   ├── model/                  # 原生 fetch 四协议薄适配层、ModelRouter 容灾熔断与 live 连通性探测
+│   │   ├── agent/                  # IAgentExecutionProvider、BuiltInAgentProvider、DesignFlowOrchestrator、有界 ReAct 与 HTML 净化
+│   │   ├── skill/                  # SKILL.md & Preset 解析加载、同构 TS BM25、安全归档导入卸载、SkillRegistry 客户端
+│   │   ├── sandbox/                # L0/L1/L2 SandboxPolicyEngine、受限子进程执行器、审批管理器与便携 Python 托管
+│   │   ├── preview/                # 本地静态隔离 HTTP 服务 (127.0.0.1，按项目磁盘隔离加载) 与安全 Preview Bridge（Phase 3 扩展 Vite 池）
 │   │   ├── ast/                    # (Phase 4+) HTML/JSX/Tailwind AST 双向精准 Patch 引擎
 │   │   ├── cdp/                    # (Phase 5+) 离屏 WebContentsView 池、直连 CDP 截屏与视觉体检诊断
 │   │   ├── mcp/                    # (Phase 5+) MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP
 │   │   ├── export/                 # (Phase 5+) PNG/SVG/Figma MCP/工程压缩包与资产本地化管线
-│   │   └── storage/                # SQLite 配置与 artboards 存储、异步 safeStorage 适配与密文仓库
+│   │   ├── utils/                  # 通用基础设施（如安全 Zip 解压与路径穿越校验 zipArchive.ts）
+│   │   └── storage/                # ProjectWorkspaceStore (.fly-ui/ 单一事实源)、SQLite 全局索引/配置与异步 safeStorage 密文仓库
 │   ├── preload/
 │   │   └── index.ts                # contextBridge 安全暴露 window.flyApi
 │   └── renderer/                   # React 19 + Tailwind CSS + Radix UI + Zustand 前端工作台
@@ -457,17 +459,17 @@ fly-ui/
 │       ├── components/
 │       │   └── ui/                 # Radix 无头原语 + studio-controls 精密设计工具控件集
 │       ├── features/
-│       │   ├── workbench/          # 融合顶栏、三布局无重载容器 (Dock / Split / Focus) 与命令面板
-│       │   ├── composer/           # 三态弹性 Prismatic Composer、760px PRD 编辑器、附件芯片与 Studio Companion
+│       │   ├── workbench/          # 融合顶栏（含 trustMode 警示徽章与项目切换）、新建项目弹窗、三布局容器与命令面板
+│       │   ├── composer/           # 三态弹性 Prismatic Composer（含新建/迭代目标切换）、760px PRD 编辑器、附件芯片与 Studio Companion
 │       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片、Design/Interact 模式与 Snapshot 胶片条
 │       │   ├── inspector/          # 右侧三标签检查器 (样式 / Project Tokens / 源码定位)
-│       │   ├── design-flow/        # 对话抽屉、Design Brief 确认卡、CDP 自检胶囊
-│       │   ├── skill-hub/          # Skill 市场检索与切换弹窗 (Phase 1 契约占位)
+│       │   ├── design-flow/        # 对话抽屉、动态 Design Brief 确认卡（briefControls）、L2 审批卡与进度胶囊
+│       │   ├── skill-hub/          # Skill 市场检索、本地导入/卸载与跨技能切换弹窗
 │       │   ├── export-modal/       # PNG/SVG/Figma MCP/代码工程统一导出面板 (Phase 1 契约占位)
-│       │   └── settings/           # 按需 2 步模型连接卡、分层路由与外观语言设置
+│       │   └── settings/           # 按需 2 步模型连接卡、多槽位分层路由容灾、安全信任开关与外观语言设置
 │       ├── utils/                  # 指针流光、跨平台快捷键与附件读取辅助
 │       └── stores/                 # Zustand 状态切片（含 50 步 Undo/Redo 历史切片）
-├── tests/                          # Vitest 契约/存储/预览单元测试 + tests/e2e/verify-electron.mjs CDP 黑盒 E2E
+├── tests/                          # Vitest 契约/存储/预览/模型路由/沙箱/技能/Agent 单测 + tests/e2e/verify-electron.mjs CDP 黑盒 E2E
 ├── electron.vite.config.ts
 └── package.json
 ```
@@ -482,9 +484,9 @@ fly-ui/
 - **目标**：初始化 `electron-vite` + React 19 + TS + Tailwind + Radix UI + Zustand 工程；严格按 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) 与 V2 原型落地融合式无边框顶栏（macOS & Windows 控制安全区 + `nativeTheme` 实时同步）、**三布局无重载切换（`Canvas Dock` / `Studio Split` / `Dialogue Focus`）**、四套冷暖中性 **App Theme** 与 100% 中英双语；实现三态弹性 **Prismatic Composer**（指针跟随 `1.5px` 棱镜流光、`760px` PRD 大写作浮层、粘贴超长文本芯片化与真实附件）及状态联动 **Studio Companion**；落地 SQLite 全局配置与 `artboards` 持久化、异步 `safeStorage` 兼容加密与 2 步模型连接卡；完成自研无限 **Canvas Stage**（支持 `Design Mode` / `Interact Mode`、50 步 `Undo/Redo`、安全 `postMessage` 来源绑定）与隔离 `iframe` 多画板本地静态预览骨架（附离线内置示例项目）。
 - **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + `check-guardrails.mjs`、18 条单元测试（存储/异步兼容加密/HTML 补丁边界/IPC Zod 契约/快捷键隔离）、启用生产压缩与严格 CSP 的 `electron-vite build`，以及隔离 `FLY_UI_USER_DATA_DIR` 下实机启动 Electron 的原生 CDP 黑盒端到端验证（`tests/e2e/verify-electron.mjs`：0 Console Error、0 弃用警告、棱镜折射与空闲 `0fps`、三布局 `iframe` 零重载、叠层避让与双语零残留），并配齐 macOS + Windows 双平台 CI。
 
-### Phase 2：Skill 引擎、安全沙箱与内置 Agent Runtime
-- **目标**：实现通用 `SKILL.md` 解析、预置三大 **Design Skill**（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 **Skill Preset** 清单、对接 **Skill Registry**（`skillhub.cn` 优先）与本地导入/卸载；实现基于原生 `fetch` 四协议薄适配层的内置 Agent Runtime（[ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md)）、**Model Slot** 分层路由与多 **Model Route** 主备自动故障切换；落地 `L0`/`L1`/`L2` **Sandbox Tier** 安全沙箱与 **Permission Prompt** 审批流、按需便携 Python 托管与内置 TS BM25 离线兜底；完成以磁盘 `.fly-ui/`（含扩展 `tokens.json`、`artboards.json`、`sessions/`）为单一事实源的项目规范（[ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md)）。
-- **验收标准（DoD）**：普通用户输入自然语言，零命令行弹出动态 **Design Brief** 并在确认后生成完整自包含页面落盘渲染；中途切换另一 **Design Skill** 基底可继承或按需重置 `tokens.json`；模拟主 **Model Route** 返回 429 报错时自动冷却熔断并无感切换备用 **Model Route**；触及 `L2` 越界操作挂起弹出 **Permission Prompt** 审批且永不泄露宿主密钥环境变量。
+### Phase 2：Skill 引擎、安全沙箱与内置 Agent Runtime `[已封板验收]`
+- **目标**：实现通用 `SKILL.md` 解析、预置三大 **Design Skill**（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 **Skill Preset** 清单、对接 **Skill Registry**（`skillhub.cn` 优先）与防 Zip Slip 本地导入/卸载；实现基于原生 `fetch` 四协议薄适配层的内置 Agent Runtime（`IAgentExecutionProvider` / `BuiltInAgentProvider`，[ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md)）、**Model Slot** 分层路由（`architect`/`vision`/`fast`）与多 **Model Route** 主备自动故障切换及真实 `live` 探测；落地 `L0`/`L1`/`L2` **Sandbox Tier** 安全沙箱与 **Permission Prompt** 审批流、可配置镜像的按需便携 Python 托管与内置 TS BM25 离线兜底；完成以磁盘 `.fly-ui/`（含结构化 `tokens.json`、`artboards.json`、`sessions/current.json`、`snapshots/` 与 `artboards/<id>/index.html`）为单一事实源的项目规范（[ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md)）。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 8 条确定性工程护栏（`scripts/check-guardrails.mjs`）、9 个测试文件共 80 项单测与主进程 IPC 集成测试（`ProjectWorkspaceStore` 磁盘事实源与 Demo 物化、`ModelRouter` 429/503/断流切备与 401 直切、TS BM25 与 Zip Slip 防护、`L0`/`L1`/`L2` 实测密钥剥离与 `trustMode` 硬底线、两阶段 **Design Flow** 与 `AbortController` 原子回滚）、生产构建与实机 Electron 原生 CDP 黑盒端到端验证（无 Key 引导保草稿、双通道 `live` 探测、429 无感切备与动态 **Design Brief** 出图、迭代模式与 **Snapshot** 胶片条回滚、跨技能继承 `tokens.json`、`L2` **Permission Prompt** 审批与重启恢复，0 Console Error / 0 弃用警告 / 双语零残留）。
 
 ### Phase 3：分层预览沙箱、快照变体树与防裂图管线
 - **目标**：实现静态直出 + 内置预热 React/Tailwind/Lucide 秒开预览池；支持独立新建项目与挂载已有本地代码仓双模式；落地内容寻址自动快照、一键回滚与画板变体 Fork 树；集成离线图标库与安全占位图策略。
