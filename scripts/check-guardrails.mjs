@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import ts from 'typescript'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const violations = []
@@ -147,6 +148,124 @@ scanLines(sharedFiles, (file, lineNo, text) => {
     )
   }
 })
+
+// 6) Ban cross-origin iframe location/DOM manipulation (fails with SecurityError in file:// prod)
+scanLines(srcFiles, (file, lineNo, text) => {
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('*')) return
+  if (/\.(?:contentWindow\s*(?:\?\.)?\s*\.\s*(?:location|document)|contentDocument)\b/.test(text)) {
+    addViolation(
+      file,
+      lineNo,
+      'no-cross-origin-iframe-dom',
+      'Never access iframe.contentWindow.location/document or contentDocument directly; use postMessage or ?v= revision URL reload.',
+    )
+  }
+})
+
+// 7) Ban hand-rolled role="tablist" in feature components (use StudioPrimitives SegmentedControl / Radix Tabs)
+const featureFiles = walkFiles(join(REPO_ROOT, 'src/renderer/features'), ['.ts', '.tsx'])
+scanLines(featureFiles, (file, lineNo, text) => {
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('*')) return
+  if (/role\s*=\s*['"]tablist['"]/.test(text)) {
+    addViolation(
+      file,
+      lineNo,
+      'no-raw-tablist',
+      'Do not hand-roll role="tablist" in features/; reuse SegmentedControl or Radix primitives in StudioPrimitives.tsx.',
+    )
+  }
+})
+
+// 8) Verify src/renderer/i18n/index.ts zh/en key parity & zero CJK characters in en translations
+const i18nFile = join(REPO_ROOT, 'src/renderer/i18n/index.ts')
+{
+  const i18nSource = readFileSync(i18nFile, 'utf8')
+  const sf = ts.createSourceFile(i18nFile, i18nSource, ts.ScriptTarget.Latest, true)
+  const unwrapExpr = (expr) => {
+    let cur = expr
+    while (
+      cur &&
+      (ts.isAsExpression(cur) || ts.isSatisfiesExpression(cur) || ts.isParenthesizedExpression(cur))
+    ) {
+      cur = cur.expression
+    }
+    return cur
+  }
+  const propKeyName = (nameNode) => {
+    if (ts.isIdentifier(nameNode) || ts.isStringLiteral(nameNode) || ts.isNumericLiteral(nameNode)) {
+      return nameNode.text
+    }
+    return nameNode.getText(sf)
+  }
+  const getPropObj = (objLit, targetKey) => {
+    if (!objLit || !ts.isObjectLiteralExpression(objLit)) return null
+    for (const prop of objLit.properties) {
+      if (ts.isPropertyAssignment(prop) && propKeyName(prop.name) === targetKey) {
+        const val = unwrapExpr(prop.initializer)
+        return ts.isObjectLiteralExpression(val) ? val : null
+      }
+    }
+    return null
+  }
+  const collectTranslationMap = (objLit) => {
+    const map = new Map()
+    for (const prop of objLit.properties) {
+      if (!ts.isPropertyAssignment(prop)) continue
+      const key = propKeyName(prop.name)
+      const valNode = unwrapExpr(prop.initializer)
+      const text =
+        valNode && (ts.isStringLiteralLike(valNode) || ts.isNoSubstitutionTemplateLiteral(valNode))
+          ? valNode.text
+          : (valNode?.getText(sf) ?? '')
+      const lineNo = sf.getLineAndCharacterOfPosition(prop.getStart(sf)).line + 1
+      map.set(key, { text, lineNo })
+    }
+    return map
+  }
+
+  let resourcesExpr = null
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.name.text === 'resources' && decl.initializer) {
+        resourcesExpr = unwrapExpr(decl.initializer)
+      }
+    }
+  }
+  const zhTrans = getPropObj(getPropObj(resourcesExpr, 'zh'), 'translation')
+  const enTrans = getPropObj(getPropObj(resourcesExpr, 'en'), 'translation')
+  if (!zhTrans || !enTrans) {
+    addViolation(
+      i18nFile,
+      1,
+      'i18n-parity-and-clean-en',
+      'Could not locate resources.zh.translation and resources.en.translation objects.',
+    )
+  } else {
+    const zhMap = collectTranslationMap(zhTrans)
+    const enMap = collectTranslationMap(enTrans)
+    for (const [k, info] of zhMap) {
+      if (!enMap.has(k)) {
+        addViolation(i18nFile, info.lineNo, 'i18n-parity-and-clean-en', `Missing English i18n key "${k}".`)
+      }
+    }
+    for (const [k, info] of enMap) {
+      if (!zhMap.has(k)) {
+        addViolation(i18nFile, info.lineNo, 'i18n-parity-and-clean-en', `Missing Chinese i18n key "${k}".`)
+      }
+      if (/[\u4e00-\u9fff]/.test(info.text)) {
+        addViolation(
+          i18nFile,
+          info.lineNo,
+          'i18n-parity-and-clean-en',
+          `Chinese characters leaked into en.translation["${k}"].`,
+        )
+      }
+    }
+  }
+}
 
 if (violations.length > 0) {
   console.error(`Guardrails failed (${violations.length} violation(s)):`)
