@@ -16,6 +16,7 @@ export interface AgentStartBriefParams {
   skillSlug: string
   prompt: string
   attachments?: PromptAttachmentInput[]
+  artifactEngine?: 'auto' | 'static' | 'app-runtime'
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
@@ -28,6 +29,7 @@ export interface AgentSendPromptParams {
   attachments?: PromptAttachmentInput[]
   cdpAudit: boolean
   fastSkip?: boolean
+  artifactEngine?: 'auto' | 'static' | 'app-runtime'
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
@@ -40,6 +42,7 @@ export interface AgentConfirmBriefParams {
   direction: string
   variantCount: 1 | 2 | 3
   fastSkip: boolean
+  artifactEngine?: 'auto' | 'static' | 'app-runtime'
   controlValues?: Record<string, unknown>
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string

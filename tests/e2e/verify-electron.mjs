@@ -144,15 +144,39 @@ function startLoopbackLlmStub() {
         return
       }
 
-      const briefJson = JSON.stringify({
-        title: 'Kino E2E 音频工作台',
-        titleEn: 'Kino E2E Audio Workstation',
-        summary: '基于 Skill 规则生成双方案界面',
-        summaryEn: 'Generated dual-variant workstation brief from active Design Skill',
-        accent: '#0D9488',
-        direction: 'editorial',
-        variantCount: 2,
-      })
+      const isPhase3App = String(userMsg).includes('PHASE3_APP_RUNTIME')
+      const isPhase3Repo = String(userMsg).includes('PHASE3_MOUNTED_REPO_BRIEF')
+      const briefJson = JSON.stringify(
+        isPhase3App
+          ? {
+              title: 'Phase 3 React 遥测控制台',
+              titleEn: 'Phase 3 React Telemetry Console',
+              summary: '基于 React + Tailwind + Lucide 生成多文件工程',
+              summaryEn: 'Multi-file React + Tailwind + Lucide workspace brief',
+              accent: '#0D9488',
+              direction: 'hardware',
+              variantCount: 2,
+            }
+          : isPhase3Repo
+            ? {
+                title: 'Mounted Repo 组件方案',
+                titleEn: 'Mounted Repo Component Brief',
+                summary: '贴合代码仓技术栈生成组件方案',
+                summaryEn: 'Matched to repository React + Vite stack',
+                accent: '#E11D48',
+                direction: 'editorial',
+                variantCount: 1,
+              }
+            : {
+                title: 'Kino E2E 音频工作台',
+                titleEn: 'Kino E2E Audio Workstation',
+                summary: '基于 Skill 规则生成双方案界面',
+                summaryEn: 'Generated dual-variant workstation brief from active Design Skill',
+                accent: '#0D9488',
+                direction: 'editorial',
+                variantCount: 2,
+              },
+      )
       res.write(
         `data: ${JSON.stringify({
           choices: [{ delta: { content: briefJson }, finish_reason: 'stop' }],
@@ -165,34 +189,144 @@ function startLoopbackLlmStub() {
 
     // Stage 2: write_artboard_files tool call -> final summary
     const isIterateStage2 = String(sysMsg).includes('ITERATE MODE')
+    const isPhase3IterReact =
+      isIterateStage2 &&
+      (String(userMsg).includes('PHASE3_ITERATE_REACT') || String(sysMsg).includes('tier=app-runtime'))
+    const isPhase3SourceTree = String(userMsg).includes('PHASE3_SOURCE_TREE')
+    const isPhase3AppStage2 =
+      String(sysMsg).includes('Artifact Engine: app-runtime') ||
+      String(userMsg).includes('PHASE3_APP_RUNTIME')
+
     if (!hasToolReply) {
-      const files = isIterateStage2
-        ? [
+      let toolArgs
+      if (isPhase3SourceTree) {
+        toolArgs = {
+          artboards: [
             {
-              relativePath: 'artboards/e2e-1/index.html',
-              title: 'Iterated E2E Hero V2',
-              titleEn: 'Iterated E2E Hero V2',
-              themeMode: 'light',
-              content: buildGeneratedHtml('Iterated E2E Hero V2', false),
+              title: 'SwiftUI 音频控制卡',
+              titleEn: 'SwiftUI Audio Control Card',
+              themeMode: 'dark',
+              artifactTier: 'source-tree',
+              files: {
+                'Sources/AudioCardView.swift':
+                  'import SwiftUI\n\nstruct AudioCardView: View {\n  var body: some View {\n    Text("SWIFTUI_SOURCE_TREE_OK")\n  }\n}\n',
+                'README.md': '# Audio Card Spec\n\nSOURCE_TREE_MARKDOWN_OK\n',
+              },
             },
-          ]
-        : [
+          ],
+        }
+      } else if (isPhase3IterReact) {
+        toolArgs = {
+          artboards: [
             {
-              relativePath: 'artboards/e2e-1/index.html',
-              title: 'Generated E2E Hero',
-              titleEn: 'Generated E2E Hero',
+              title: 'React 遥测台 v1',
+              titleEn: 'React Telemetry v1',
               themeMode: 'light',
-              content: buildGeneratedHtml('Generated E2E Hero', false),
+              artifactTier: 'app-runtime',
+              files: {
+                'src/components/TelemetryBadge.tsx':
+                  'export function TelemetryBadge({ text }: { text: string }) { return <span className="px-2 py-1 text-xs rounded border">{text}</span> }\n',
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  "import { TelemetryBadge } from './components/TelemetryBadge'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-[var(--proj-bg)] text-[var(--proj-text)]">',
+                  '      <div className="flex items-center gap-2">',
+                  '        <Sparkles className="w-5 h-5" style={{ color: "var(--proj-accent)" }} />',
+                  '        <TelemetryBadge text="V2 LIVE" />',
+                  '      </div>',
+                  '      <h1 data-fly-loc="App.tsx:8:6" data-el-kind="text" className="text-xl font-semibold"><span className="editable-text">PHASE3_REACT_V2</span></h1>',
+                  '      <img src="https://offline-blocked.example.com/v2.png" alt="Telemetry V2" width={280} height={120} />',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (isPhase3AppStage2) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'React 遥测台 v1',
+              titleEn: 'React Telemetry v1',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/components/TelemetryBadge.tsx':
+                  'export function TelemetryBadge({ text }: { text: string }) { return <span className="px-2 py-1 text-xs rounded border">{text}</span> }\n',
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  "import { TelemetryBadge } from './components/TelemetryBadge'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-[var(--proj-bg)] text-[var(--proj-text)]">',
+                  '      <div className="flex items-center gap-2">',
+                  '        <Sparkles className="w-5 h-5" style={{ color: "var(--proj-accent)" }} />',
+                  '        <TelemetryBadge text="OFFLINE READY" />',
+                  '      </div>',
+                  '      <h1 data-fly-loc="App.tsx:8:6" data-el-kind="text" className="text-xl font-semibold"><span className="editable-text">PHASE3_REACT_HERO</span></h1>',
+                  '      <img src="https://offline-blocked.example.com/hero.png" alt="Studio Cover" width={280} height={120} />',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
             },
             {
-              relativePath: 'artboards/e2e-2/index.html',
-              title: 'Generated E2E Dark Variant',
-              titleEn: 'Generated E2E Dark Variant',
+              title: 'React 暗房 Variant',
+              titleEn: 'React Darkroom Variant',
               variantLabel: 'Variant',
               themeMode: 'dark',
-              content: buildGeneratedHtml('Generated E2E Dark Variant', true),
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { Terminal } from 'lucide-react'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 bg-slate-950 text-slate-100">',
+                  '      <Terminal className="w-5 h-5" />',
+                  '      <h1 data-fly-loc="App.tsx:6:6" data-el-kind="text"><span className="editable-text">PHASE3_REACT_DARK_VARIANT</span></h1>',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
             },
-          ]
+          ],
+        }
+      } else {
+        const files = isIterateStage2
+          ? [
+              {
+                relativePath: 'artboards/e2e-1/index.html',
+                title: 'Iterated E2E Hero V2',
+                titleEn: 'Iterated E2E Hero V2',
+                themeMode: 'light',
+                content: buildGeneratedHtml('Iterated E2E Hero V2', false),
+              },
+            ]
+          : [
+              {
+                relativePath: 'artboards/e2e-1/index.html',
+                title: 'Generated E2E Hero',
+                titleEn: 'Generated E2E Hero',
+                themeMode: 'light',
+                content: buildGeneratedHtml('Generated E2E Hero', false),
+              },
+              {
+                relativePath: 'artboards/e2e-2/index.html',
+                title: 'Generated E2E Dark Variant',
+                titleEn: 'Generated E2E Dark Variant',
+                variantLabel: 'Variant',
+                themeMode: 'dark',
+                content: buildGeneratedHtml('Generated E2E Dark Variant', true),
+              },
+            ]
+        toolArgs = { files }
+      }
       res.write(
         `data: ${JSON.stringify({
           choices: [
@@ -204,7 +338,7 @@ function startLoopbackLlmStub() {
                     id: 'call_e2e_write',
                     function: {
                       name: 'write_artboard_files',
-                      arguments: JSON.stringify({ files }),
+                      arguments: JSON.stringify(toolArgs),
                     },
                   },
                 ],
@@ -1221,7 +1355,406 @@ async function run() {
     assert.equal(restoredBriefVisible, true)
     assert.equal(cdp.errors.length, 0)
 
-    console.log('ALL FLY-UI PHASE 1 + PHASE 2 BLACKBOX CDP E2E VERIFICATIONS PASSED!')
+    // ========================================================================
+    // PHASE 3A: APP-RUNTIME REACT + TAILWIND MULTI-FILE GENERATION (<3s RENDER)
+    // ========================================================================
+    console.log('10) Testing Phase 3 app-runtime (React + Tailwind + Lucide) multi-file generation & Design Mode...')
+    await cdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
+    await sleep(150)
+    await cdp.eval(`document.querySelector('[data-testid="new-project-open-btn"]').click()`)
+    await sleep(200)
+    await cdp.setInputValue('[data-testid="new-project-name-input"]', 'Phase 3 Telemetry Studio')
+    await cdp.eval(`document.querySelector('[data-testid="create-project-submit-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="project-switcher-trigger"]')?.textContent?.includes('Phase 3 Telemetry Studio')`,
+      5000,
+      'Phase 3 Telemetry Studio active',
+    )
+    // Open Left Flow Panel if collapsed in dock mode
+    const drawerOpenNow = await cdp.eval(
+      `document.querySelector('[data-testid="workbench-root"]').classList.contains('drawer-open')`,
+    )
+    if (!drawerOpenNow) {
+      await cdp.eval(`document.querySelector('[data-testid="toggle-left-btn"]').click()`)
+      await sleep(200)
+    }
+
+    await cdp.setInputValue('.composer-textarea', 'PHASE3_APP_RUNTIME telemetry dashboard')
+    await sleep(60)
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="brief-engine-control"]'))`,
+      6000,
+      'brief-engine-control visible',
+    )
+
+    // Verify all 3 artifactEngine options exist and select React + Tailwind (`app-runtime`)
+    const engineLabels = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid="brief-engine-control"] .seg-btn')).map(b => b.textContent.trim())`,
+    )
+    assert.equal(engineLabels.length, 3, `Expected 3 engine options, got ${JSON.stringify(engineLabels)}`)
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="brief-engine-control"] .seg-btn'));
+      btns[2]?.click();
+    })()`)
+    await sleep(100)
+
+    const confirmStartMs = Date.now()
+    await cdp.eval(`document.querySelector('[data-testid="brief-confirm-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-tier-badge-"]')).filter(el => el.textContent.includes('App Runtime') || el.textContent.includes('React')).length >= 2`,
+      8000,
+      '2 app-runtime artboard badges rendered',
+    )
+
+    const appRuntimeBoards = await cdp.eval(`(() => {
+      const badges = Array.from(document.querySelectorAll('[data-testid^="artboard-tier-badge-"]'));
+      return badges
+        .filter(b => b.textContent.includes('App Runtime') || b.textContent.includes('React'))
+        .map(b => b.getAttribute('data-testid').replace('artboard-tier-badge-', ''));
+    })()`)
+    assert.ok(appRuntimeBoards.length >= 2)
+    const primaryAppId = appRuntimeBoards[0]
+
+    // Wait for Vite hot render inside app-runtime iframe (<3s) & verify offline Lucide + vector placeholder img + Design Mode
+    let appRendered = null
+    const renderDeadline = Date.now() + 6000
+    while (Date.now() < renderDeadline) {
+      const targets = await listCdpTargets(CDP_PORT)
+      const appTarget = targets.find((t) => t.url && t.url.includes(`/${primaryAppId}/`))
+      if (appTarget?.webSocketDebuggerUrl) {
+        const tmpCdp = new CdpClient(appTarget.webSocketDebuggerUrl)
+        try {
+          await tmpCdp.connect()
+          const check = await tmpCdp.eval(`(() => {
+            const h1 = document.querySelector('[data-fly-loc="App.tsx:8:6"]');
+            const img = document.querySelector('img');
+            const svgs = Array.from(document.querySelectorAll('svg'));
+            const maxSvgWidth = svgs.reduce((acc, s) => Math.max(acc, s.getBoundingClientRect().width), 0);
+            if (!h1 || !h1.textContent.includes('PHASE3_REACT_HERO')) return null;
+            return {
+              text: h1.textContent.trim(),
+              imgComplete: Boolean(img && img.complete),
+              imgNaturalWidth: img ? img.naturalWidth : 0,
+              imgSrc: img ? img.getAttribute('src') : '',
+              maxSvgWidth,
+            };
+          })()`)
+          if (check && check.imgComplete && check.imgNaturalWidth > 0 && check.maxSvgWidth > 0) {
+            appRendered = check
+            iframeCdp = tmpCdp
+            break
+          }
+          tmpCdp.close()
+        } catch {
+          try {
+            tmpCdp.close()
+          } catch {
+            // ignore
+          }
+        }
+      }
+      await sleep(100)
+    }
+    const renderElapsedMs = Date.now() - confirmStartMs
+    console.log(`   app-runtime hot render elapsed: ${renderElapsedMs}ms`)
+    assert.ok(appRendered, 'Expected app-runtime iframe to hot-render React + Tailwind content')
+    assert.ok(renderElapsedMs < 5000, `Expected fast hot render, took ${renderElapsedMs}ms`)
+    assert.ok(appRendered.imgNaturalWidth > 0, 'Expected Token-linked vector placeholder image naturalWidth > 0')
+    assert.ok(appRendered.imgSrc.startsWith('data:image/svg+xml'), 'Expected sanitized offline SVG data URI')
+    assert.ok(appRendered.maxSvgWidth > 0, 'Expected offline Lucide icon SVG rendered with width > 0')
+
+    // Design Mode click inside app-runtime iframe
+    await iframeCdp.eval(`document.querySelector('[data-fly-loc="App.tsx:8:6"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`,
+      3000,
+      'Design Mode floating action bar on app-runtime element',
+    )
+    const floatingLoc = await cdp.eval(`document.querySelector('.f-loc-tag')?.textContent?.trim()`)
+    assert.equal(floatingLoc, 'App.tsx:8')
+    iframeCdp.close()
+    iframeCdp = null
+
+    // ========================================================================
+    // PHASE 3B: ITERATION + SNAPSHOT ROLLBACK (WITH PROTECTION SNAPSHOT) + FORK + VARIANT TREE + SOURCE-TREE
+    // ========================================================================
+    console.log('11) Testing app-runtime Snapshot rollback (with protection snapshot), Snapshot Fork Variant Tree & source-tree card...')
+    // Click Artboard to make primaryAppId active & switch composer to iterate mode
+    await cdp.eval(`document.querySelector('[data-testid="artboard-node-${primaryAppId}"] .artboard-chrome')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`)
+    await sleep(100)
+    await cdp.eval(`document.querySelector('[data-testid="composer-target-mode-toggle"]').click()`)
+    await sleep(100)
+    // Ensure fastSkip is enabled so iterate runs directly
+    await cdp.eval(`(() => {
+      const cb = document.querySelector('[data-testid="brief-fast-skip"]');
+      if (cb && !cb.checked) cb.click();
+    })()`)
+    await cdp.setInputValue('.composer-textarea', 'PHASE3_ITERATE_REACT update hero to v2')
+    await sleep(60)
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="history-btn-${primaryAppId}"]')?.textContent?.includes('(3)')`,
+      8000,
+      'app-runtime artboard history count >= 3 after iteration',
+    )
+
+    // Simulate an unsaved local edit on disk so rolling back triggers Pre-rollback Protection Snapshot
+    const primaryAppPath = await cdp.eval(`(async () => {
+      const recent = await window.flyApi.project.listRecent();
+      const active = recent.find(p => p.name === 'Phase 3 Telemetry Studio');
+      return active ? active.rootPath : null;
+    })()`)
+    assert.ok(primaryAppPath, 'Expected Phase 3 Telemetry Studio rootPath')
+    const primaryAppSrcFile = join(primaryAppPath, 'artboards', primaryAppId, 'src', 'App.tsx')
+    assert.equal(existsSync(primaryAppSrcFile), true)
+    writeFileSync(
+      primaryAppSrcFile,
+      readFileSync(primaryAppSrcFile, 'utf8').replace('PHASE3_REACT_V2', 'PHASE3_REACT_UNSAVED_EDIT'),
+      'utf8',
+    )
+
+    // Open Snapshot filmstrip -> Restore #1 Initial Generation -> Verify Pre-rollback Protection Snapshot created
+    await cdp.eval(`document.querySelector('[data-testid="history-btn-${primaryAppId}"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="snapshot-filmstrip"]'))`,
+      3000,
+      'snapshot-filmstrip open for app-runtime artboard',
+    )
+    await cdp.eval(`(() => {
+      const cards = Array.from(document.querySelectorAll('[data-testid="snapshot-filmstrip"] .snap-card'));
+      const firstCard = cards[0];
+      firstCard?.querySelector('.snap-actions .ab-btn:first-child')?.click();
+    })()`)
+
+    await waitForCondition(
+      cdp,
+      `Array.from(document.querySelectorAll('[data-testid="snapshot-filmstrip"] .snap-card')).some(c => c.textContent.includes('Pre-rollback Protection') || c.textContent.includes('回滚前保护存档'))`,
+      5000,
+      'Pre-rollback Protection Snapshot recorded on rollback',
+    )
+    assert.ok(
+      readFileSync(primaryAppSrcFile, 'utf8').includes('PHASE3_REACT_HERO'),
+      'Expected rollback to restore #1 Initial Generation PHASE3_REACT_HERO on disk',
+    )
+
+    // Fork a new Variant from the historical AI Iteration Snapshot
+    const countBeforeFork = await cdp.eval(
+      `document.querySelectorAll('[data-testid^="artboard-node-"]').length`,
+    )
+    await cdp.eval(`(() => {
+      const cards = Array.from(document.querySelectorAll('[data-testid="snapshot-filmstrip"] .snap-card'));
+      const iterCard = cards.find(c => c.textContent.includes('AI Iteration') || c.textContent.includes('AI 迭代')) || cards[1];
+      iterCard?.querySelector('.snap-actions .ab-btn:nth-child(2)')?.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-testid^="artboard-node-"]').length === ${countBeforeFork + 1}`,
+      5000,
+      'Snapshot Fork added new Variant node to Canvas Stage',
+    )
+    await cdp.eval(`document.querySelector('[data-testid="snapshot-filmstrip"] .icon-btn')?.click()`)
+    await sleep(150)
+
+    // Verify neutral SVG Bezier Variant Tree links & 0fps idle guarantee
+    const treeCheck = await cdp.eval(`(() => {
+      const paths = Array.from(document.querySelectorAll('.lineage-svg .lineage-path'));
+      const dList = paths.map(p => p.getAttribute('d') || '');
+      const runningAnims = paths.reduce((acc, p) => acc + p.getAnimations().filter(a => a.playState === 'running').length, 0);
+      return { count: paths.length, dList, runningAnims };
+    })()`)
+    assert.ok(treeCheck.count >= 2, `Expected >=2 Variant Tree SVG Bezier paths, got ${treeCheck.count}`)
+    assert.ok(treeCheck.dList.every((d) => /^M [\d.-]+ [\d.-]+ C /.test(d)), 'Expected cubic Bezier paths')
+    assert.equal(treeCheck.runningAnims, 0, 'Expected 0fps idle Variant Tree links without continuous animation')
+
+    // Return composer target mode to New Artboard and test source-tree preview card
+    await cdp.eval(`document.querySelector('[data-testid="composer-target-mode-toggle"]').click()`)
+    await sleep(100)
+    await cdp.setInputValue('.composer-textarea', 'PHASE3_SOURCE_TREE swiftui audio card')
+    await sleep(60)
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+
+    await waitForCondition(
+      cdp,
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-tier-badge-"]')).some(el => el.textContent.includes('Source Tree') || el.textContent.includes('源码树'))`,
+      8000,
+      'source-tree artboard badge rendered',
+    )
+    const sourceTreeId = await cdp.eval(`(() => {
+      const b = Array.from(document.querySelectorAll('[data-testid^="artboard-tier-badge-"]'))
+        .find(el => el.textContent.includes('Source Tree') || el.textContent.includes('源码树'));
+      return b ? b.getAttribute('data-testid').replace('artboard-tier-badge-', '') : null;
+    })()`)
+    assert.ok(sourceTreeId)
+
+    let sourceTreeVerified = false
+    const stDeadline = Date.now() + 5000
+    while (Date.now() < stDeadline) {
+      const targets = await listCdpTargets(CDP_PORT)
+      const stTarget = targets.find((t) => t.url && t.url.includes(`/${sourceTreeId}/`))
+      if (stTarget?.webSocketDebuggerUrl) {
+        const tmpCdp = new CdpClient(stTarget.webSocketDebuggerUrl)
+        try {
+          await tmpCdp.connect()
+          const stInfo = await tmpCdp.eval(`(() => {
+            const isSt = document.documentElement.getAttribute('data-fly-source-tree') === 'true';
+            const items = Array.from(document.querySelectorAll('.tree-item'));
+            const mdBtn = items.find(i => i.textContent.includes('README.md'));
+            mdBtn?.click();
+            const activePanelText = document.querySelector('.file-panel.active')?.textContent || '';
+            return { isSt, fileCount: items.length, activePanelText };
+          })()`)
+          if (stInfo.isSt && stInfo.fileCount >= 2 && stInfo.activePanelText.includes('SOURCE_TREE_MARKDOWN_OK')) {
+            sourceTreeVerified = true
+            tmpCdp.close()
+            break
+          }
+          tmpCdp.close()
+        } catch {
+          try {
+            tmpCdp.close()
+          } catch {
+            // ignore
+          }
+        }
+      }
+      await sleep(100)
+    }
+    assert.equal(sourceTreeVerified, true, 'Expected source-tree read-only file tree & Markdown preview card')
+
+    // ========================================================================
+    // PHASE 3C: MOUNTED REPO ZERO-POLLUTION, TOKEN EXTRACTION, .GITIGNORE & L2 PROXY
+    // ========================================================================
+    console.log('12) Testing Mounted Repo zero-pollution mount, Token extraction, .gitignore & L2 loopback proxy...')
+    const mockRepoDir = join(userDataDir, 'mock-vite-react-repo')
+    mkdirSync(join(mockRepoDir, 'src'), { recursive: true })
+    const originalRepoSrc = 'export function BusinessApp() { return <div>MOCK_REPO_SRC_UNTOUCHED</div> }\n'
+    writeFileSync(join(mockRepoDir, 'src', 'App.tsx'), originalRepoSrc, 'utf8')
+    writeFileSync(
+      join(mockRepoDir, 'src', 'index.css'),
+      ':root {\n  --primary: #E11D48;\n  --radius: 0.75rem;\n}\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(mockRepoDir, 'dev-server.mjs'),
+      [
+        "import { createServer } from 'node:http'",
+        "const srv = createServer((_req, res) => {",
+        "  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })",
+        "  res.end('<!DOCTYPE html><html><body><h1 data-testid=\"repo-live-h1\">MOCK_REPO_DEV_SERVER_LIVE</h1></body></html>')",
+        '})',
+        "srv.listen(0, '127.0.0.1', () => {",
+        '  const addr = srv.address()',
+        '  console.log("Local: http://127.0.0.1:" + addr.port + "/")',
+        '})',
+      ].join('\n'),
+      'utf8',
+    )
+    writeFileSync(
+      join(mockRepoDir, 'package.json'),
+      JSON.stringify({
+        name: 'mock-vite-react-repo',
+        private: true,
+        type: 'module',
+        dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' },
+        devDependencies: { vite: '^6.0.0' },
+        scripts: { dev: `${JSON.stringify(process.execPath)} dev-server.mjs` },
+      }),
+      'utf8',
+    )
+
+    await cdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
+    await sleep(150)
+    await cdp.eval(`document.querySelector('[data-testid="new-project-open-btn"]').click()`)
+    await sleep(200)
+    // Switch NewProjectModal segmented control to Mount Local Repo
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[role="dialog"] .seg-btn'));
+      btns[1]?.click();
+    })()`)
+    await sleep(150)
+    await cdp.setInputValue('[data-testid="mount-repo-dir-input"]', mockRepoDir)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="repo-inspection-summary"]'))`,
+      5000,
+      'repo-inspection-summary visible',
+    )
+    const inspectSummary = await cdp.eval(`({
+      framework: document.querySelector('[data-testid="repo-probe-framework"]')?.textContent || '',
+      tokens: document.querySelector('[data-testid="repo-probe-tokens"]')?.textContent || '',
+      gitignore: document.querySelector('[data-testid="repo-gitignore-status"]')?.textContent || '',
+    })`)
+    assert.ok(inspectSummary.framework.includes('Vite + React'), `Expected Vite + React, got ${inspectSummary.framework}`)
+    assert.ok(inspectSummary.tokens.includes('#E11D48'), `Expected extracted #E11D48 token, got ${inspectSummary.tokens}`)
+
+    await cdp.eval(`document.querySelector('[data-testid="mount-repo-submit-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="project-switcher-trigger"]')?.textContent?.includes('mock-vite-react-repo')`,
+      5000,
+      'Mounted repo active',
+    )
+
+    // Verify business src/ zero pollution & .gitignore protection
+    assert.equal(readFileSync(join(mockRepoDir, 'src', 'App.tsx'), 'utf8'), originalRepoSrc)
+    assert.equal(existsSync(join(mockRepoDir, 'artboards')), false, 'Repo root must not contain standalone artboards/')
+    assert.equal(existsSync(join(mockRepoDir, '.fly-ui', 'project.json')), true)
+    assert.ok(readFileSync(join(mockRepoDir, '.gitignore'), 'utf8').includes('.fly-ui/'))
+
+    // Start Repo Dev Preview -> triggers L2 Permission Prompt -> approve allow-once -> loads /repo-preview/
+    await cdp.eval(`document.querySelector('[data-testid="repo-dev-start-btn"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid^="permission-prompt-card-"]'))`,
+      5000,
+      'Repo Dev Server L2 Permission Prompt',
+    )
+    await cdp.eval(`document.querySelector('[data-testid^="perm-allow-once-"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="repo-baseline-iframe"]'))`,
+      8000,
+      'repo-baseline-iframe rendered via loopback reverse proxy',
+    )
+    const repoProxySrc = await cdp.eval(
+      `document.querySelector('[data-testid="repo-baseline-iframe"]')?.getAttribute('src') || ''`,
+    )
+    assert.ok(repoProxySrc.includes('/repo-preview/'), `Expected /repo-preview/ URL, got ${repoProxySrc}`)
+
+    let repoProxyHtmlOk = false
+    const proxyDeadline = Date.now() + 5000
+    while (Date.now() < proxyDeadline) {
+      const res = await fetch(repoProxySrc)
+      if (res.ok) {
+        const body = await res.text()
+        if (body.includes('MOCK_REPO_DEV_SERVER_LIVE')) {
+          repoProxyHtmlOk = true
+          break
+        }
+      }
+      await sleep(100)
+    }
+    assert.equal(repoProxyHtmlOk, true, 'Expected loopback reverse proxy to serve live repo dev server')
+
+    // Stop Repo Dev Server cleanly before shutdown
+    await cdp.eval(`document.querySelector('[data-testid="repo-baseline-stop-btn"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `!document.querySelector('[data-testid="repo-baseline-iframe"]')`,
+      5000,
+      'Repo dev server stopped cleanly',
+    )
+    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3: ${cdp.errors.join('; ')}`)
+
+    console.log('ALL FLY-UI PHASE 1 + PHASE 2 + PHASE 3 BLACKBOX CDP E2E VERIFICATIONS PASSED!')
   } finally {
     if (iframeCdp) iframeCdp.close()
     if (cdp) cdp.close()

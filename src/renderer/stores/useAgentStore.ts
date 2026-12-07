@@ -273,6 +273,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       direction: b.direction,
       variantCount: b.variantCount,
       fastSkip: b.fastSkip,
+      ...(b.artifactEngine ? { artifactEngine: b.artifactEngine } : {}),
       controlValues: b.controlValues,
       targetMode,
       ...(targetMode === 'iterate' && activeArtboardId

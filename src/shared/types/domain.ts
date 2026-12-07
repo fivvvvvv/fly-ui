@@ -166,6 +166,8 @@ export interface Snapshot {
 
 export type ArtifactTier = 'static' | 'app-runtime' | 'source-tree'
 
+export type ArtifactEngineChoice = 'auto' | 'static' | 'app-runtime'
+
 export interface Artboard {
   id: string
   projectId: string
@@ -321,6 +323,7 @@ export interface DesignBriefDraft {
   variantCount: 1 | 2 | 3
   fastSkip: boolean
   confirmed: boolean
+  artifactEngine?: ArtifactEngineChoice
   quickControls?: SkillPresetQuickControl[]
   controlValues?: Record<string, unknown>
   tokenPlan?: DesignBriefTokenPlan

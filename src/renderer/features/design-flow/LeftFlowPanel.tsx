@@ -1,7 +1,12 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { KeyRound, ShieldAlert, X } from 'lucide-react'
-import type { PermissionOperationKind, SkillPresetQuickControl } from '@shared/types/domain'
+import type {
+  ArtifactEngineChoice,
+  PermissionOperationKind,
+  SkillPresetQuickControl,
+} from '@shared/types/domain'
+import { SegmentedControl } from '../../components/ui/StudioPrimitives'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -9,6 +14,7 @@ import { buildVariantTreeOrder } from '../canvas/variantTreeGeometry'
 import {
   type BriefControlUpdateResult,
   computeBriefControlUpdate,
+  computeBriefEngineUpdate,
   computeBriefPaletteUpdate,
 } from './briefControls'
 
@@ -87,6 +93,11 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const updateControlValue = (ctrl: SkillPresetQuickControl, val: unknown, paletteName?: string) => {
     if (!briefDraft) return
     applyBriefUpdateResult(computeBriefControlUpdate(briefDraft, ctrl, val, paletteName))
+  }
+
+  const selectArtifactEngine = (engine: ArtifactEngineChoice) => {
+    if (!briefDraft) return
+    applyBriefUpdateResult(computeBriefEngineUpdate(briefDraft, engine))
   }
 
   const renderPaletteStrip = (label: string, ctrl?: SkillPresetQuickControl, testId?: string) => {
@@ -404,6 +415,30 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                 </div>
               </div>
             )}
+
+            <div className="brief-row" data-testid="brief-engine-row">
+              <div className="brief-label">
+                <span>{t('brief_engine_label')}</span>
+                {currentProject?.mode === 'repo' &&
+                  (briefDraft.artifactEngine ?? 'auto') === 'app-runtime' && (
+                    <span className="tag" style={{ fontSize: 10 }}>
+                      {t('brief_engine_repo_hint')}
+                    </span>
+                  )}
+              </div>
+              <div data-testid="brief-engine-control">
+                <SegmentedControl<ArtifactEngineChoice>
+                  ariaLabel={t('brief_engine_label')}
+                  value={briefDraft.artifactEngine ?? 'auto'}
+                  onChange={selectArtifactEngine}
+                  options={[
+                    { value: 'auto', label: t('brief_engine_auto') },
+                    { value: 'static', label: t('brief_engine_static') },
+                    { value: 'app-runtime', label: t('brief_engine_app_runtime') },
+                  ]}
+                />
+              </div>
+            </div>
 
             <div className="brief-footer">
               <label className="toggle-inline">

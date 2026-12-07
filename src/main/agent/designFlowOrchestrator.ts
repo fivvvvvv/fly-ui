@@ -5,14 +5,17 @@ import { ERROR_CODES, type ModelRoleSlot } from '@shared/constants/workbench'
 import type {
   AgentPhaseStep,
   AgentStreamEvent,
+  ArtifactEngineChoice,
   DesignBriefDraft,
   ProjectMeta,
   PromptAttachmentInput,
 } from '@shared/types/domain'
+import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { ModelAdapterError } from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { LlmContentPart } from '../model/types'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
+import { inspectLocalRepo } from '../project/repoInspector'
 import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import { SandboxExecutor } from '../sandbox/sandboxExecutor'
 import { isPathWithin, SandboxPolicyEngine } from '../sandbox/sandboxPolicy'
@@ -20,6 +23,11 @@ import { runSkillScriptWithFallback } from '../sandbox/skillScriptRunner'
 import { loadInstalledSkillPackages, type LoadedSkillPackage } from '../skill/skillLoader'
 import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
+import {
+  assembleArtboardItem,
+  parseWriteArtboardFilesToolArgs,
+  type StagedArtboardItem,
+} from './artifactAssembler'
 import { type ReActToolHandler, runBoundedReActLoop } from './reactLoop'
 import {
   DesignBriefDraftSchema,
@@ -29,7 +37,6 @@ import {
   Stage1BriefPayloadSchema,
   Stage2OutputSchema,
 } from './schemas'
-import { sanitizeSelfContainedHtml } from './htmlSanitizer'
 
 export interface DesignFlowOrchestratorDeps {
   database: AppDatabase
@@ -52,6 +59,7 @@ export interface Stage1RunParams {
   attachments?: PromptAttachmentInput[]
   cdpAudit?: boolean
   fastSkip?: boolean
+  artifactEngine?: ArtifactEngineChoice
   emitBriefEvent?: boolean
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
@@ -67,6 +75,7 @@ export interface Stage2RunParams {
   accent?: string
   direction?: string
   variantCount?: 1 | 2 | 3
+  artifactEngine?: ArtifactEngineChoice
   controlValues?: Record<string, unknown>
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
@@ -441,6 +450,30 @@ export class DesignFlowOrchestrator {
       ...(validatedPayload.controlValues ?? {}),
     }
 
+    let defaultEngine: ArtifactEngineChoice = params.artifactEngine ?? 'auto'
+    if (defaultEngine === 'auto' && project.mode === 'repo') {
+      try {
+        const repoInfo = inspectLocalRepo(project.rootPath)
+        if (
+          repoInfo.framework === 'vite-react' ||
+          repoInfo.framework === 'react' ||
+          repoInfo.framework === 'nextjs'
+        ) {
+          defaultEngine = 'app-runtime'
+        }
+      } catch {
+        // fallback to auto if repo directory is temporarily unavailable
+      }
+    }
+    const resolvedArtifactEngine: ArtifactEngineChoice =
+      params.artifactEngine ??
+      validatedPayload.artifactEngine ??
+      (mergedControlValues.artifactEngine === 'static' ||
+      mergedControlValues.artifactEngine === 'app-runtime' ||
+      mergedControlValues.artifactEngine === 'auto'
+        ? mergedControlValues.artifactEngine
+        : defaultEngine)
+
     const rawVariantCount =
       validatedPayload.variantCount ??
       (typeof mergedControlValues.variantCount === 'number'
@@ -475,8 +508,12 @@ export class DesignFlowOrchestrator {
       variantCount,
       fastSkip: Boolean(params.fastSkip),
       confirmed: Boolean(params.fastSkip),
+      artifactEngine: resolvedArtifactEngine,
       quickControls,
-      controlValues: mergedControlValues,
+      controlValues: {
+        ...mergedControlValues,
+        artifactEngine: resolvedArtifactEngine,
+      },
       tokenPlan: {
         mode: tokenMode,
         sourceSkillSlug: skillSlug,
@@ -550,6 +587,14 @@ export class DesignFlowOrchestrator {
         ? 1
         : params.variantCount ?? brief?.variantCount ?? 2
     const effectiveControlValues = params.controlValues ?? brief?.controlValues ?? {}
+    const controlEngine =
+      effectiveControlValues.artifactEngine === 'auto' ||
+      effectiveControlValues.artifactEngine === 'static' ||
+      effectiveControlValues.artifactEngine === 'app-runtime'
+        ? effectiveControlValues.artifactEngine
+        : undefined
+    const effectiveArtifactEngine: ArtifactEngineChoice =
+      params.artifactEngine ?? brief?.artifactEngine ?? controlEngine ?? 'auto'
 
     const baseTokens = isReset
       ? {
@@ -567,26 +612,30 @@ export class DesignFlowOrchestrator {
           colors: { accent: effectiveAccent },
         }
 
-    const previewTokens = {
-      accent: effectiveAccent,
-      radius: isReset ? (skillDefaults.radius ?? project.tokens.radius) : project.tokens.radius,
-      fontFamily: project.tokens.fontFamily,
-      colors: {
-        ...(isReset ? skillDefaults.colors : project.tokens.colors),
-        accent: effectiveAccent,
+    const effectiveProjectTokens = mergeProjectTokens(
+      project.tokens,
+      {
+        ...baseTokens,
+        radius: isReset ? (skillDefaults.radius ?? project.tokens.radius) : project.tokens.radius,
+        fontFamily: project.tokens.fontFamily,
       },
-    }
+      skillSlug,
+    )
 
     const phaseMessage = targetLoc
       ? `阶段二：正在定点迭代 ${targetLoc} 并留存前置 Snapshot...`
       : targetMode === 'iterate'
         ? '阶段二：正在迭代当前 Artboard 并留存前置 Snapshot...'
-        : `阶段二：正在生成 ${effectiveVariantCount} 份自包含 HTML Artboard...`
+        : effectiveArtifactEngine === 'app-runtime'
+          ? `阶段二：正在生成 ${effectiveVariantCount} 份 React + Tailwind 多文件 Artboard...`
+          : `阶段二：正在生成 ${effectiveVariantCount} 份 Artboard 产物...`
     const phaseMessageEn = targetLoc
       ? `Stage 2: Iterating scoped node ${targetLoc} with pre-edit Snapshot...`
       : targetMode === 'iterate'
         ? 'Stage 2: Iterating current Artboard with pre-edit Snapshot...'
-        : `Stage 2: Generating ${effectiveVariantCount} self-contained HTML Artboard(s)...`
+        : effectiveArtifactEngine === 'app-runtime'
+          ? `Stage 2: Generating ${effectiveVariantCount} React + Tailwind multi-file Artboard(s)...`
+          : `Stage 2: Generating ${effectiveVariantCount} Artboard artifact(s)...`
 
     const runningSteps: AgentPhaseStep[] = [
       {
@@ -613,81 +662,83 @@ export class DesignFlowOrchestrator {
       steps: runningSteps,
     })
 
-    const stagedFiles: Array<{
-      title: string
-      titleEn: string
-      variantLabel?: string
-      themeMode: 'light' | 'dark'
-      html: string
-    }> = []
+    const stagedFiles: StagedArtboardItem[] = []
+    let lastSecurityOrValidationError: Error | null = null
 
     const writeArtboardTool: ReActToolHandler = {
       definition: {
         name: 'write_artboard_files',
         description:
-          'Write 1..3 self-contained HTML Artboard files (artboards/<id>/index.html) into the project staging buffer.',
+          'Write 1..3 Artboards (single-file static HTML, multi-file React+Tailwind+Lucide app-runtime, or non-web source-tree files) into the project staging buffer. Rejects any path traversal or absolute path.',
         inputSchema: {
           type: 'object',
           properties: {
+            artboards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  titleEn: { type: 'string' },
+                  variantLabel: { type: 'string' },
+                  themeMode: { type: 'string', enum: ['light', 'dark'] },
+                  artifactTier: {
+                    type: 'string',
+                    enum: ['static', 'app-runtime', 'source-tree'],
+                  },
+                  html: { type: 'string' },
+                  files: {
+                    type: 'object',
+                    description: 'Map of safe relative file path -> UTF-8 source content',
+                  },
+                },
+              },
+            },
             files: {
               type: 'array',
               items: {
                 type: 'object',
                 properties: {
+                  path: { type: 'string' },
                   relativePath: { type: 'string' },
                   content: { type: 'string' },
                   title: { type: 'string' },
                   titleEn: { type: 'string' },
                   variantLabel: { type: 'string' },
                   themeMode: { type: 'string', enum: ['light', 'dark'] },
+                  artifactTier: {
+                    type: 'string',
+                    enum: ['static', 'app-runtime', 'source-tree'],
+                  },
                 },
-                required: ['relativePath', 'content'],
+                required: ['content'],
               },
             },
           },
-          required: ['files'],
         },
       },
       execute: async (args) => {
-        const rawFiles = Array.isArray(args.files) ? args.files : []
-        if (rawFiles.length === 0) {
-          return JSON.stringify({ ok: false, error: 'files array cannot be empty' })
-        }
-        stagedFiles.length = 0
-        for (let i = 0; i < Math.min(3, rawFiles.length); i += 1) {
-          const entry = rawFiles[i] as Record<string, unknown>
-          const content = typeof entry.content === 'string' ? entry.content : ''
-          if (!content.trim()) continue
-          const title =
-            typeof entry.title === 'string' && entry.title.trim()
-              ? entry.title.trim()
-              : i === 0
-                ? '主画框 v1'
-                : `Variant v${i + 1}`
-          const titleEn =
-            typeof entry.titleEn === 'string' && entry.titleEn.trim()
-              ? entry.titleEn.trim()
-              : i === 0
-                ? 'Primary Artboard v1'
-                : `Variant v${i + 1}`
-          const themeMode = entry.themeMode === 'dark' ? 'dark' : 'light'
-          const variantLabel =
-            typeof entry.variantLabel === 'string' && entry.variantLabel.trim()
-              ? entry.variantLabel.trim()
-              : undefined
-
-          stagedFiles.push({
-            title,
-            titleEn,
-            variantLabel,
-            themeMode,
-            html: sanitizeSelfContainedHtml(content, previewTokens),
+        try {
+          const parsedItems = parseWriteArtboardFilesToolArgs(args, effectiveProjectTokens, {
+            requestedEngine: effectiveArtifactEngine,
+          })
+          stagedFiles.length = 0
+          stagedFiles.push(...parsedItems.slice(0, 3))
+          lastSecurityOrValidationError = null
+          return JSON.stringify({
+            ok: true,
+            stagedCount: stagedFiles.length,
+            tiers: stagedFiles.map((s) => s.artifactTier),
+          })
+        } catch (err) {
+          const errorObj = err instanceof Error ? err : new Error(String(err))
+          lastSecurityOrValidationError = errorObj
+          stagedFiles.length = 0
+          return JSON.stringify({
+            ok: false,
+            error: errorObj.message,
           })
         }
-        return JSON.stringify({
-          ok: true,
-          stagedCount: stagedFiles.length,
-        })
       },
     }
 
@@ -698,31 +749,71 @@ export class DesignFlowOrchestrator {
       signal: params.signal,
     })
 
-    let targetHtmlSnippet = ''
+    let targetContextSnippet = ''
+    let targetTierHint = ''
     if (targetMode === 'iterate') {
       const existing = this.deps.workspaceStore.listArtboards(params.projectId)
       const targetEntry =
         existing.find((e) => e.artboard.id === targetArtboardId) ?? existing[0]
       if (targetEntry) {
-        targetHtmlSnippet = targetEntry.html.slice(0, 12000)
+        targetTierHint = targetEntry.artboard.artifactTier ?? 'static'
+        const diskFiles = this.deps.workspaceStore.readArtboardFiles(
+          params.projectId,
+          targetEntry.artboard.id,
+        )
+        const fileEntries = Object.entries(diskFiles).sort(([a], [b]) => a.localeCompare(b))
+        if (fileEntries.length > 0) {
+          let budget = 24_000
+          const parts: string[] = []
+          for (const [relPath, buf] of fileEntries) {
+            if (budget <= 0) break
+            const chunk = buf.toString('utf8').slice(0, budget)
+            budget -= chunk.length
+            parts.push(`--- FILE: ${relPath} ---\n${chunk}`)
+          }
+          targetContextSnippet = parts.join('\n\n')
+        } else {
+          targetContextSnippet = targetEntry.html.slice(0, 12000)
+        }
       }
     }
 
+    const engineRequirementBlock =
+      effectiveArtifactEngine === 'app-runtime'
+        ? [
+            'ARTIFACT ENGINE: app-runtime (React 19 + Tailwind CSS v4 + lucide-react multi-file project).',
+            '- Output structured `artboards` with `artifactTier: "app-runtime"` and `files` map (e.g., `index.html`, `src/main.tsx`, `src/index.css`, `src/App.tsx`, and modular components under `src/components/`).',
+            '- Import icons offline from `lucide-react`; do NOT reference external http(s) scripts, CDNs, or external image URLs.',
+            '- Bind Project Tokens (`--proj-accent`, `--proj-radius`, `--proj-font`, `--proj-bg`, `--proj-surface`, `--proj-text`) and include `@import "tailwindcss" source("../");` in `src/index.css`.',
+            '- Include `data-fly-loc="..."` and `data-el-kind="text|button|container"` with `<span class="editable-text">...</span>` on key interactive/text elements.',
+          ].join('\n')
+        : effectiveArtifactEngine === 'static'
+          ? [
+              'ARTIFACT ENGINE: static (100% self-contained single-file HTML).',
+              '- Zero external http/https <script>, <link>, or <img> dependencies.',
+              '- Inline <style> binding CSS custom properties: --proj-accent, --proj-radius, --proj-font.',
+              '- Inline <svg> graphics where icons/illustrations are used.',
+              '- Meaningful data-fly-loc="..." and data-el-kind="text|button|container" attributes with <span class="editable-text">...</span> on key headings/CTAs.',
+            ].join('\n')
+          : [
+              'ARTIFACT ENGINE: auto (choose the best fit for the user prompt & repo):',
+              '- For interactive React/Tailwind component apps: use `artifactTier: "app-runtime"` with multi-file `files` (`src/App.tsx`, `src/components/...`, `src/index.css`, etc.).',
+              '- For non-web native UI (SwiftUI `.swift`, Flutter `.dart`, Kotlin `.kt`) or spec docs (`.md`): use `artifactTier: "source-tree"` with multi-file `files` map.',
+              '- For lightweight single-screen prototypes: use `artifactTier: "static"` with self-contained HTML.',
+              '- Never emit external http(s) scripts/images or traversal/absolute file paths.',
+            ].join('\n')
+
     const stage2SystemPrompt = [
-      `You are Fly-UI Stage 2 Self-Contained HTML Generator for Design Skill "${skillSlug}".`,
-      `Direction: ${effectiveDirection}. Accent: ${effectiveAccent}. Variant Count: ${effectiveVariantCount}.`,
+      `You are Fly-UI Stage 2 Artifact Generator for Design Skill "${skillSlug}".`,
+      `Direction: ${effectiveDirection}. Accent: ${effectiveAccent}. Variant Count: ${effectiveVariantCount}. Artifact Engine: ${effectiveArtifactEngine}.`,
       `Control Values: ${JSON.stringify(effectiveControlValues)}.`,
-      `Project Tokens: ${JSON.stringify({ ...project.tokens, ...baseTokens })}.`,
+      `Project Tokens: ${JSON.stringify(effectiveProjectTokens)}.`,
       brief?.visionSummary ? `Visual Reference Notes: ${brief.visionSummary}` : '',
       targetMode === 'iterate'
-        ? `ITERATE MODE: Update the existing Artboard${targetLoc ? ` focusing on data-fly-loc="${targetLoc}"` : ''}. Existing HTML:\n${targetHtmlSnippet}`
-        : `NEW ARTBOARD MODE: Generate ${effectiveVariantCount} cohesive, distinct self-contained Artboard(s) (item 1 primary, items 2..3 Variants).`,
-      'Requirements for EVERY HTML document:',
-      '- 100% self-contained single HTML document with ZERO external http/https <script>, <link>, or <img> dependencies.',
-      '- Inline <style> binding CSS custom properties: --proj-accent, --proj-radius, --proj-font.',
-      '- Inline <svg> graphics where icons/illustrations are used.',
-      '- Meaningful data-fly-loc="..." and data-el-kind="text|button|container" attributes with <span class="editable-text">...</span> on key headings/CTAs.',
-      'Either call write_artboard_files tool OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "html": string }] }.',
+        ? `ITERATE MODE (tier=${targetTierHint || effectiveArtifactEngine}): Update the existing Artboard${targetLoc ? ` focusing on data-fly-loc="${targetLoc}"` : ''}. Existing Artboard Source:\n${targetContextSnippet}`
+        : `NEW ARTBOARD MODE: Generate ${effectiveVariantCount} cohesive, distinct Artboard(s) (item 1 primary, items 2..3 Variants).`,
+      engineRequirementBlock,
+      'Either call write_artboard_files tool (with `{ artboards: [...] }` or `{ files: [...] }`) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -750,7 +841,7 @@ export class DesignFlowOrchestrator {
       })
     }
 
-    let finalItems = [...stagedFiles]
+    let finalItems: StagedArtboardItem[] = [...stagedFiles]
     let summaryZh: string | undefined
     let summaryEn: string | undefined
 
@@ -761,23 +852,32 @@ export class DesignFlowOrchestrator {
         if (typeof parsed.summaryEn === 'string') summaryEn = parsed.summaryEn
         if (finalItems.length === 0) {
           const validated = Stage2OutputSchema.parse(parsed)
-          finalItems = validated.artboards.slice(0, effectiveVariantCount).map((ab, idx) => ({
-            title: ab.title,
-            titleEn: ab.titleEn ?? ab.title,
-            variantLabel: ab.variantLabel ?? (idx > 0 ? 'Variant' : undefined),
-            themeMode: ab.themeMode,
-            html: sanitizeSelfContainedHtml(ab.html, previewTokens),
-          }))
+          finalItems = validated.artboards
+            .slice(0, effectiveVariantCount)
+            .map((ab, idx) =>
+              assembleArtboardItem(ab, idx, effectiveProjectTokens, {
+                requestedEngine: effectiveArtifactEngine,
+              }),
+            )
         }
-      } catch {
-        // If write_artboard_files already staged valid HTML, summary text may be plain prose
+      } catch (err) {
         if (finalItems.length === 0) {
-          throw new Error('Stage 2 did not produce valid Artboard HTML via tool or JSON output')
+          if (lastSecurityOrValidationError) {
+            throw lastSecurityOrValidationError
+          }
+          const msg = err instanceof Error ? err.message : String(err)
+          if (msg.includes(ERROR_CODES.SECURITY_VIOLATION) || msg.includes(ERROR_CODES.INVALID_PAYLOAD)) {
+            throw err
+          }
+          throw new Error('Stage 2 did not produce valid Artboard output via tool or JSON output')
         }
       }
     }
 
     if (finalItems.length === 0) {
+      if (lastSecurityOrValidationError) {
+        throw lastSecurityOrValidationError
+      }
       throw new Error('Stage 2 produced zero Artboards')
     }
 
@@ -810,13 +910,13 @@ export class DesignFlowOrchestrator {
     const doneMessage =
       summaryZh ??
       (targetMode === 'iterate'
-        ? '已完成 Artboard 定点迭代，并自动留存前置 HTML Snapshot'
-        : `已生成 ${finalItems.length} 个自包含 Artboard 并同步本地隔离预览`)
+        ? '已完成 Artboard 定点迭代，并自动留存前置 Snapshot'
+        : `已生成 ${finalItems.length} 个 Artboard 产物并同步本地隔离预览`)
     const doneMessageEn =
       summaryEn ??
       (targetMode === 'iterate'
-        ? 'Completed Artboard iteration with immutable pre-edit HTML Snapshot'
-        : `Generated ${finalItems.length} self-contained Artboard(s) & synced local preview`)
+        ? 'Completed Artboard iteration with immutable pre-edit Snapshot'
+        : `Generated ${finalItems.length} Artboard(s) & synced local preview`)
 
     const completedSteps: AgentPhaseStep[] = [
       runningSteps[0],
@@ -842,7 +942,11 @@ export class DesignFlowOrchestrator {
           accent: effectiveAccent,
           direction: effectiveDirection,
           variantCount: effectiveVariantCount,
-          controlValues: effectiveControlValues,
+          artifactEngine: effectiveArtifactEngine,
+          controlValues: {
+            ...effectiveControlValues,
+            artifactEngine: effectiveArtifactEngine,
+          },
           confirmed: true,
         }
       : null

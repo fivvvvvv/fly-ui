@@ -2,10 +2,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { resources } from '@renderer/i18n'
 import {
   computeBriefControlUpdate,
+  computeBriefEngineUpdate,
   computeBriefPaletteUpdate,
+  resolveDefaultArtifactEngine,
 } from '@renderer/features/design-flow/briefControls'
 import { dispatchGlobalShortcut, formatShortcut } from '@renderer/utils/shortcuts'
-import { UpdateTokensInputSchema } from '@shared/ipc/schemas'
+import {
+  ConfirmBriefInputSchema,
+  SendPromptInputSchema,
+  StartBriefInputSchema,
+  UpdateTokensInputSchema,
+} from '@shared/ipc/schemas'
 import type { DesignBriefDraft, SkillPresetQuickControl } from '@shared/types/domain'
 import {
   computeMcpQuotaStats,
@@ -241,5 +248,79 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
       ['ab-4', 2],
       ['ab-3', 0],
     ])
+  })
+
+  it('guards Design Brief artifactEngine selection without side-channel token mutation and adapts defaults for Mounted Repo', () => {
+    expect(resolveDefaultArtifactEngine('standalone')).toBe('auto')
+    expect(resolveDefaultArtifactEngine('repo', 'vite-react')).toBe('app-runtime')
+    expect(resolveDefaultArtifactEngine('repo', 'nextjs')).toBe('app-runtime')
+    expect(resolveDefaultArtifactEngine('repo', 'unknown')).toBe('auto')
+
+    const resetBrief: DesignBriefDraft = {
+      id: 'brief-engine-1',
+      skillSlug: 'superdesign',
+      prompt: 'Build pricing console',
+      accent: '#2563EB',
+      direction: 'editorial',
+      variantCount: 2,
+      fastSkip: false,
+      confirmed: false,
+      artifactEngine: 'auto',
+      controlValues: { palette: '#2563EB' },
+      tokenPlan: {
+        mode: 'reset',
+        sourceSkillSlug: 'superdesign',
+        accent: '#2563EB',
+        paletteName: 'Cobalt Paper',
+      },
+    }
+
+    const updated = computeBriefEngineUpdate(resetBrief, 'app-runtime')
+    expect(updated.tokenPatch).toBeNull()
+    expect(updated.briefPatch.artifactEngine).toBe('app-runtime')
+    expect(updated.briefPatch.controlValues?.artifactEngine).toBe('app-runtime')
+
+    expect(
+      StartBriefInputSchema.safeParse({
+        projectId: 'p1',
+        skillSlug: 'superdesign',
+        prompt: 'hello',
+        artifactEngine: 'app-runtime',
+      }).success,
+    ).toBe(true)
+    expect(
+      ConfirmBriefInputSchema.safeParse({
+        briefId: 'b1',
+        projectId: 'p1',
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'static',
+      }).success,
+    ).toBe(true)
+    expect(
+      SendPromptInputSchema.safeParse({
+        projectId: 'p1',
+        prompt: 'hello',
+        artifactEngine: 'app-runtime',
+      }).success,
+    ).toBe(true)
+    expect(
+      ConfirmBriefInputSchema.safeParse({
+        briefId: 'b1',
+        projectId: 'p1',
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'invalid-engine',
+      }).success,
+    ).toBe(false)
+
+    expect(resources.zh.translation.brief_engine_label).toBeTruthy()
+    expect(resources.en.translation.brief_engine_label).toBeTruthy()
+    expect(resources.zh.translation.brief_engine_app_runtime).toBeTruthy()
+    expect(resources.en.translation.brief_engine_app_runtime).toBeTruthy()
   })
 })

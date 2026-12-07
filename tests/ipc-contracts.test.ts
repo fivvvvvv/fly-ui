@@ -11,6 +11,7 @@ import type {
   AgentStreamEvent,
   AppSettingsSnapshot,
   Artboard,
+  DesignBriefDraft,
   DesignSkillSummary,
   ModelConnectionTestResult,
   ProjectMeta,
@@ -1218,5 +1219,95 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       }
     }
     expect(forked2.id).not.toBe(forked3.id)
+  })
+
+  it('validates artifactEngine in Brief & Prompt IPC schemas and keeps tokens.json untouched before brief confirmation', async () => {
+    const llmServer = createServer(async (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: JSON.stringify({
+                  title: 'Brief Engine IPC Check',
+                  titleEn: 'Brief Engine IPC Check',
+                  accent: '#0D9488',
+                  direction: 'editorial',
+                  variantCount: 2,
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:ipc-brief',
+        plaintext: 'sk-ipc-brief',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'IPC Brief Architect',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:ipc-brief',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Brief Guard IPC Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const tokensPath = join(proj.rootPath, '.fly-ui', 'tokens.json')
+      const tokensBefore = readFileSync(tokensPath, 'utf8')
+
+      // Switch skill with inheritTokens = false -> sets pendingTokenReset=true without wiping tokens.json
+      const switched = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        inheritTokens: false,
+      })
+      expect(switched.pendingTokenReset).toBe(true)
+
+      await expect(
+        ipc.invoke(IPC_CHANNELS.AGENT_START_BRIEF, {
+          projectId: proj.id,
+          skillSlug: 'ui-ux-pro-max',
+          prompt: 'Invalid engine check',
+          artifactEngine: 'svelte-unknown',
+        }),
+      ).rejects.toThrow(/INVALID_PAYLOAD/)
+
+      const draft = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        prompt: 'Build React dashboard',
+        artifactEngine: 'app-runtime',
+      })
+      expect(draft.artifactEngine).toBe('app-runtime')
+      expect(draft.tokenPlan?.mode).toBe('reset')
+      expect(draft.confirmed).toBe(false)
+
+      // Disk tokens.json and pendingTokenReset must remain untouched until confirmBrief
+      expect(readFileSync(tokensPath, 'utf8')).toBe(tokensBefore)
+      const metaAfterBrief = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_GET_META, {
+        projectId: proj.id,
+      })
+      expect(metaAfterBrief.pendingTokenReset).toBe(true)
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
   })
 })

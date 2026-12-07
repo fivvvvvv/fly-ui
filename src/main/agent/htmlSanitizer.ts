@@ -88,6 +88,39 @@ export function sanitizeSourceAssetReferences(
 }
 
 /**
+ * Sanitize an `app-runtime` index.html shell: strip external http(s) scripts/links,
+ * neutralize external images/CSS urls, and inject `:root` Project Tokens CSS custom properties
+ * while preserving relative module entry scripts (e.g. `./src/main.tsx`).
+ */
+export function sanitizeAppRuntimeHtml(
+  rawHtml: string,
+  tokens: PlaceholderTokensInput,
+): string {
+  let html = rawHtml.trim()
+  html = html.replace(
+    /<script\b[^>]*\bsrc\s*=\s*["']https?:\/\/[^"']*["'][^>]*>[\s\S]*?<\/script>/gi,
+    '',
+  )
+  html = html.replace(
+    /<link\b[^>]*\bhref\s*=\s*["']https?:\/\/[^"']*["'][^>]*\/?>/gi,
+    '',
+  )
+  html = inlineLucideIconsInHtml(html)
+  html = replaceCssExternalUrls(html, tokens)
+  html = replaceHtmlExternalImages(html, tokens)
+
+  if (!html.includes('--proj-accent')) {
+    const tokenStyle = `<style id="fly-proj-tokens">:root{--proj-accent:${tokens.accent};--proj-radius:${tokens.radius}px;--proj-font:${tokens.fontFamily};}</style>`
+    if (/<\/head>/i.test(html)) {
+      html = html.replace(/<\/head>/i, `${tokenStyle}</head>`)
+    } else {
+      html = `${tokenStyle}\n${html}`
+    }
+  }
+  return html
+}
+
+/**
  * Strip external network dependencies (http/https scripts, stylesheets, images, CSS url()),
  * inline offline Lucide icons, and ensure generated HTML binds Project Tokens CSS custom properties.
  */

@@ -19,6 +19,7 @@ export const Stage1BriefPayloadSchema = z.object({
   radius: z.number().min(0).max(32).optional(),
   direction: z.string().trim().min(1).max(80).optional(),
   variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),
   controlValues: z.record(z.string(), z.unknown()).optional(),
   knowledgeNotes: z.array(z.string().trim().min(1).max(300)).max(12).optional(),
 })
@@ -36,6 +37,7 @@ export const DesignBriefDraftSchema: z.ZodType<DesignBriefDraft> = z.object({
   variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   fastSkip: z.boolean(),
   confirmed: z.boolean(),
+  artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),
   quickControls: z
     .array(
       z.object({
@@ -72,13 +74,32 @@ export const DesignBriefDraftSchema: z.ZodType<DesignBriefDraft> = z.object({
   targetLoc: z.string().nullable().optional(),
 })
 
-export const GeneratedArtboardItemSchema = z.object({
-  title: z.string().trim().min(1).max(120),
-  titleEn: z.string().trim().min(1).max(120).optional(),
-  variantLabel: z.string().trim().max(40).optional(),
-  themeMode: z.enum(['light', 'dark']).default('light'),
-  html: z.string().min(20),
+export const ArtifactFileInputSchema = z.object({
+  path: z.string().trim().min(1).optional(),
+  relativePath: z.string().trim().min(1).optional(),
+  content: z.string(),
 })
+
+export const GeneratedArtboardItemSchema = z
+  .object({
+    title: z.string().trim().min(1).max(120),
+    titleEn: z.string().trim().min(1).max(120).optional(),
+    variantLabel: z.string().trim().max(40).optional(),
+    themeMode: z.enum(['light', 'dark']).default('light'),
+    artifactTier: z.enum(['static', 'app-runtime', 'source-tree']).optional(),
+    html: z.string().min(20).optional(),
+    files: z.union([z.record(z.string(), z.string()), z.array(ArtifactFileInputSchema)]).optional(),
+  })
+  .refine(
+    (item) => {
+      const hasHtml = typeof item.html === 'string' && item.html.trim().length >= 20
+      const hasFiles = Array.isArray(item.files)
+        ? item.files.length > 0
+        : item.files !== undefined && Object.keys(item.files).length > 0
+      return hasHtml || hasFiles
+    },
+    { message: 'Artboard item must include either html or non-empty files' },
+  )
 
 export const Stage2OutputSchema = z.object({
   summary: z.string().optional(),
