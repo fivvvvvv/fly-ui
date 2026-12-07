@@ -92,6 +92,8 @@ export interface Snapshot {
   radiusPx: number
 }
 
+export type ArtifactTier = 'static' | 'app-runtime' | 'source-tree'
+
 export interface Artboard {
   id: string
   projectId: string
@@ -101,6 +103,8 @@ export interface Artboard {
   variantLabel?: string
   originLabel?: string
   originLabelEn?: string
+  forkedFromSnapshotId?: string
+  artifactTier?: ArtifactTier
   sourceFile: string
   previewPath: string
   x: number

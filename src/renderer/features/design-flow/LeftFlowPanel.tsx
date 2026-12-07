@@ -5,6 +5,7 @@ import type { PermissionOperationKind, SkillPresetQuickControl } from '@shared/t
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+import { buildVariantTreeOrder } from '../canvas/variantTreeGeometry'
 import {
   type BriefControlUpdateResult,
   computeBriefControlUpdate,
@@ -146,14 +147,17 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
           <span className="tabular">{artboards.length}</span>
         </div>
         <div>
-          {artboards.map((ab) => {
+          {buildVariantTreeOrder(artboards).map(({ artboard: ab, depth }) => {
             const active = activeArtboardId === ab.id
             const isVariant = ab.parentId !== null
+            const originText = isZh ? ab.originLabel : (ab.originLabelEn ?? ab.originLabel)
             return (
               <button
                 key={ab.id}
                 type="button"
                 className={`tree-item ${isVariant ? 'tree-indent' : ''} ${active ? 'active' : ''}`}
+                style={depth > 1 ? { paddingLeft: 10 + depth * 12 } : undefined}
+                title={originText ?? (isZh ? ab.title : ab.titleEn)}
                 onClick={() => onFocusArtboard(ab.id)}
               >
                 <span className="tree-item-left">
@@ -163,7 +167,11 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                   <span className="truncate">{isZh ? ab.title : ab.titleEn}</span>
                 </span>
                 <span className="tree-meta tabular">
-                  {isVariant ? 'Variant' : `${ab.snapshots.length} ${isZh ? 'Snapshot' : 'snaps'}`}
+                  {isVariant
+                    ? ab.forkedFromSnapshotId
+                      ? 'Snapshot Fork'
+                      : 'Variant'
+                    : `${ab.snapshots.length} ${isZh ? 'Snapshot' : 'snaps'}`}
                 </span>
               </button>
             )

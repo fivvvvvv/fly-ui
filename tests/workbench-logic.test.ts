@@ -180,4 +180,62 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
     expect(inheritResult.tokenPatch).toEqual({ accent: '#0D9488', paletteName: 'Mineral Teal' })
     expect(inheritResult.briefPatch.accent).toBe('#0D9488')
   })
+
+  it('computes Variant Tree Bezier links, hover/active highlight state, and DFS tree ordering', async () => {
+    const { buildVariantTreeLinks, buildVariantTreeOrder } = await import(
+      '@renderer/features/canvas/variantTreeGeometry'
+    )
+    const base = {
+      projectId: 'p1',
+      sourceFile: 'artboards/a/index.html',
+      previewPath: '/artboard/p1/a/',
+      width: 560,
+      height: 520,
+      snapshots: [],
+      activeSnapshotId: 's1',
+      themeMode: 'light' as const,
+    }
+    const nodes = [
+      { ...base, id: 'ab-1', title: 'Root 1', titleEn: 'Root 1', parentId: null, x: 64, y: 40 },
+      { ...base, id: 'ab-3', title: 'Root 2', titleEn: 'Root 2', parentId: null, x: 706, y: 40 },
+      {
+        ...base,
+        id: 'ab-2',
+        title: 'Fork 1',
+        titleEn: 'Fork 1',
+        parentId: 'ab-1',
+        forkedFromSnapshotId: 's1',
+        x: 64,
+        y: 656,
+      },
+      {
+        ...base,
+        id: 'ab-4',
+        title: 'Grandchild',
+        titleEn: 'Grandchild',
+        parentId: 'ab-2',
+        x: 706,
+        y: 656,
+      },
+    ]
+
+    const links = buildVariantTreeLinks(nodes, 560, 520, 'ab-2')
+    expect(links).toHaveLength(2)
+    const link12 = links.find((l) => l.id === 'ab-1-ab-2')!
+    const link24 = links.find((l) => l.id === 'ab-2-ab-4')!
+    expect(link12.d).toMatch(/^M [\d.-]+ [\d.-]+ C /)
+    expect(link12.isHighlighted).toBe(true)
+    expect(link24.isHighlighted).toBe(true)
+
+    const linksHoverRoot2 = buildVariantTreeLinks(nodes, 560, 520, 'ab-3')
+    expect(linksHoverRoot2.every((l) => !l.isHighlighted)).toBe(true)
+
+    const ordered = buildVariantTreeOrder(nodes)
+    expect(ordered.map((o) => [o.artboard.id, o.depth])).toEqual([
+      ['ab-1', 0],
+      ['ab-2', 1],
+      ['ab-4', 2],
+      ['ab-3', 0],
+    ])
+  })
 })

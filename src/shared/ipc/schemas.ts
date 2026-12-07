@@ -197,9 +197,12 @@ export const ListArtboardsInputSchema = z.object({
   projectId: z.string().trim().min(1),
 })
 
+export const ArtifactTierSchema = z.enum(['static', 'app-runtime', 'source-tree'])
+
 export const ForkVariantInputSchema = z.object({
   projectId: z.string().trim().min(1),
   sourceArtboardId: z.string().trim().min(1),
+  snapshotId: z.string().trim().min(1).optional(),
   label: z.string().trim().min(1).max(80).optional(),
 })
 

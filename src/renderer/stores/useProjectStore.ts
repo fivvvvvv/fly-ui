@@ -24,7 +24,7 @@ interface ProjectState {
   setActiveArtboardId: (artboardId: string) => void
   updateProjectTokens: (patch: ProjectTokensPatch, recordHistory?: boolean) => Promise<void>
   applyTokensDirect: (tokens: ProjectTokens) => Promise<void>
-  forkVariant: (sourceArtboardId: string) => Promise<Artboard | null>
+  forkVariant: (sourceArtboardId: string, snapshotId?: string) => Promise<Artboard | null>
   rollbackSnapshot: (artboardId: string, snapshotId: string) => Promise<void>
   switchActiveSkill: (skillSlug: string, inheritTokens: boolean) => Promise<void>
   syncFromAgentResult: (result: {
@@ -189,12 +189,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }))
   },
 
-  forkVariant: async (sourceArtboardId) => {
+  forkVariant: async (sourceArtboardId, snapshotId) => {
     const cur = get().currentProject
     if (!cur) return null
     const forked = await window.flyApi.canvas.forkVariant({
       projectId: cur.id,
       sourceArtboardId,
+      ...(snapshotId ? { snapshotId } : {}),
     })
     set((s) => ({
       artboards: [...s.artboards, forked],
