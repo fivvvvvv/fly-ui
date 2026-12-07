@@ -5,6 +5,7 @@ import type {
   ProjectMeta,
   ProjectTokens,
   ProjectTokensPatch,
+  RepoDevServerStatus,
 } from '@shared/types/domain'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
@@ -19,6 +20,8 @@ interface ProjectState {
   assets: ProjectAssetItem[]
   activeArtboardId: string | null
   artboardRevisions: Record<string, number>
+  repoDevStatus: RepoDevServerStatus | null
+  repoDevRevision: number
   loading: boolean
 
   loadInitialProject: () => Promise<void>
@@ -27,7 +30,17 @@ interface ProjectState {
     rootPath?: string
     activeSkillSlug?: string
   }) => Promise<ProjectMeta>
+  mountRepo: (input: {
+    repoPath: string
+    name?: string
+    activeSkillSlug?: string
+    addToGitignore?: boolean
+  }) => Promise<ProjectMeta>
   openProject: (projectId: string) => Promise<void>
+  startRepoDev: (scriptName?: string) => Promise<RepoDevServerStatus | null>
+  stopRepoDev: () => Promise<RepoDevServerStatus | null>
+  refreshRepoDevStatus: (projectId?: string) => Promise<void>
+  reloadRepoDevPreview: () => void
   setActiveArtboardId: (artboardId: string) => void
   updateProjectTokens: (patch: ProjectTokensPatch, recordHistory?: boolean) => Promise<void>
   applyTokensDirect: (tokens: ProjectTokens) => Promise<void>
@@ -70,6 +83,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   assets: [],
   activeArtboardId: null,
   artboardRevisions: {},
+  repoDevStatus: null,
+  repoDevRevision: 0,
   loading: false,
 
   loadInitialProject: async () => {
@@ -77,12 +92,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const recent = await window.flyApi.project.listRecent()
     const first = recent[0]
     if (!first) {
-      set({ recentProjects: [], assets: [], loading: false })
+      set({ recentProjects: [], assets: [], repoDevStatus: null, loading: false })
       return
     }
-    const [artboards, assets] = await Promise.all([
+    const [artboards, assets, repoDevStatus] = await Promise.all([
       window.flyApi.canvas.listArtboards({ projectId: first.id }),
       window.flyApi.project.listAssets({ projectId: first.id }).catch(() => []),
+      first.mode === 'repo'
+        ? window.flyApi.project.getRepoDevStatus({ projectId: first.id }).catch(() => null)
+        : Promise.resolve(null),
     ])
     applyProjectTokensCss(first.tokens)
     set({
@@ -91,6 +109,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       artboards,
       assets,
       activeArtboardId: artboards[0]?.id ?? null,
+      repoDevStatus,
       loading: false,
     })
     await useAgentStore.getState().loadSession(first.id)
@@ -122,10 +141,49 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         artboards,
         assets,
         activeArtboardId: artboards[0]?.id ?? null,
+        repoDevStatus: null,
         loading: false,
       })
       await useAgentStore.getState().loadSession(created.id)
       return created
+    } catch (err) {
+      set({ loading: false })
+      throw err
+    }
+  },
+
+  mountRepo: async (input) => {
+    set({ loading: true })
+    try {
+      const mounted = await window.flyApi.project.mountRepo({
+        repoPath: input.repoPath,
+        name: input.name,
+        activeSkillSlug: input.activeSkillSlug ?? 'superdesign',
+        addToGitignore: Boolean(input.addToGitignore),
+      })
+      const [recent, artboards, assets, repoDevStatus] = await Promise.all([
+        window.flyApi.project.listRecent(),
+        window.flyApi.canvas.listArtboards({ projectId: mounted.id }),
+        window.flyApi.project.listAssets({ projectId: mounted.id }).catch(() => []),
+        window.flyApi.project.getRepoDevStatus({ projectId: mounted.id }).catch(() => null),
+      ])
+      const canvasState = useCanvasStore.getState()
+      canvasState.exitInteractMode()
+      canvasState.setSelectedElement(null)
+      canvasState.toggleFilmstrip(null)
+      applyProjectTokensCss(mounted.tokens)
+      useHistoryStore.getState().clear()
+      set({
+        currentProject: mounted,
+        recentProjects: recent,
+        artboards,
+        assets,
+        activeArtboardId: artboards[0]?.id ?? null,
+        repoDevStatus,
+        loading: false,
+      })
+      await useAgentStore.getState().loadSession(mounted.id)
+      return mounted
     } catch (err) {
       set({ loading: false })
       throw err
@@ -141,6 +199,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         window.flyApi.project.listRecent(),
         window.flyApi.project.listAssets({ projectId }).catch(() => []),
       ])
+      const repoDevStatus =
+        proj.mode === 'repo'
+          ? await window.flyApi.project.getRepoDevStatus({ projectId }).catch(() => null)
+          : null
       const canvasState = useCanvasStore.getState()
       canvasState.exitInteractMode()
       canvasState.setSelectedElement(null)
@@ -153,6 +215,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         artboards,
         assets,
         activeArtboardId: artboards[0]?.id ?? null,
+        repoDevStatus,
         loading: false,
       })
       await useAgentStore.getState().loadSession(proj.id)
@@ -160,6 +223,62 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       set({ loading: false })
       throw err
     }
+  },
+
+  startRepoDev: async (scriptName) => {
+    const cur = get().currentProject
+    if (!cur || cur.mode !== 'repo') return null
+    set({
+      repoDevStatus: {
+        projectId: cur.id,
+        status: 'awaiting-approval',
+        scriptName,
+      },
+    })
+    try {
+      const status = await window.flyApi.project.startRepoDev({
+        projectId: cur.id,
+        ...(scriptName ? { scriptName } : {}),
+      })
+      if (get().currentProject?.id === cur.id) {
+        set({ repoDevStatus: status })
+      }
+      return status
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const errStatus: RepoDevServerStatus = {
+        projectId: cur.id,
+        status: 'error',
+        error: message,
+      }
+      if (get().currentProject?.id === cur.id) {
+        set({ repoDevStatus: errStatus })
+      }
+      return errStatus
+    }
+  },
+
+  stopRepoDev: async () => {
+    const cur = get().currentProject
+    if (!cur || cur.mode !== 'repo') return null
+    const status = await window.flyApi.project.stopRepoDev({ projectId: cur.id })
+    if (get().currentProject?.id === cur.id) {
+      set({ repoDevStatus: status })
+    }
+    return status
+  },
+
+  refreshRepoDevStatus: async (projectId) => {
+    const targetId = projectId ?? get().currentProject?.id
+    if (!targetId) return
+    const status = await window.flyApi.project.getRepoDevStatus({ projectId: targetId })
+    if (get().currentProject?.id === targetId) {
+      set({ repoDevStatus: status })
+    }
+  },
+
+  reloadRepoDevPreview: () => {
+    set((s) => ({ repoDevRevision: s.repoDevRevision + 1 }))
   },
 
   setActiveArtboardId: (artboardId) => set({ activeArtboardId: artboardId }),

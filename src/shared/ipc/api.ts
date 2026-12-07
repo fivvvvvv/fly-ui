@@ -7,12 +7,15 @@ import type {
   ConfirmBriefInputSchema,
   CreateProjectInputSchema,
   DeleteModelRouteInputSchema,
+  EnsureGitignoreInputSchema,
   ExportTargetInputSchema,
   ForkVariantInputSchema,
+  GetRepoDevStatusInputSchema,
   GetSessionInputSchema,
   HasSecretInputSchema,
   ImportLocalSkillInputSchema,
   ImportProjectAssetInputSchema,
+  InspectRepoInputSchema,
   InstallSkillInputSchema,
   ListArtboardsInputSchema,
   ListProjectAssetsInputSchema,
@@ -34,6 +37,8 @@ import type {
   SetThemeInputSchema,
   SkillSlugInputSchema,
   StartBriefInputSchema,
+  StartRepoDevInputSchema,
+  StopRepoDevInputSchema,
   SwitchSkillInputSchema,
   TestConnectionInputSchema,
   UpdateArtboardPositionInputSchema,
@@ -48,12 +53,15 @@ import type {
   CdpAuditSummary,
   DesignBriefDraft,
   DesignSkillSummary,
+  EnsureGitignoreResult,
   McpServerSummary,
   ModelConnectionTestResult,
   ModelRouteConfig,
   PermissionDecision,
   ProjectAssetItem,
   ProjectMeta,
+  RepoDevServerStatus,
+  RepoInspectionResult,
   SkillHubSearchResult,
   SkillOperationResult,
 } from '../types/domain'
@@ -78,6 +86,11 @@ export interface FlyApi {
     create(input: z.infer<typeof CreateProjectInputSchema>): Promise<ProjectMeta>
     open(input: z.infer<typeof OpenProjectInputSchema>): Promise<ProjectMeta>
     mountRepo(input: z.infer<typeof MountRepoInputSchema>): Promise<ProjectMeta>
+    inspectRepo(input: z.infer<typeof InspectRepoInputSchema>): Promise<RepoInspectionResult>
+    ensureGitignore(input: z.infer<typeof EnsureGitignoreInputSchema>): Promise<EnsureGitignoreResult>
+    startRepoDev(input: z.infer<typeof StartRepoDevInputSchema>): Promise<RepoDevServerStatus>
+    stopRepoDev(input: z.infer<typeof StopRepoDevInputSchema>): Promise<RepoDevServerStatus>
+    getRepoDevStatus(input: z.infer<typeof GetRepoDevStatusInputSchema>): Promise<RepoDevServerStatus>
     listRecent(): Promise<ProjectMeta[]>
     getMeta(input: z.infer<typeof OpenProjectInputSchema>): Promise<ProjectMeta>
     updateTokens(input: z.infer<typeof UpdateTokensInputSchema>): Promise<ProjectMeta>

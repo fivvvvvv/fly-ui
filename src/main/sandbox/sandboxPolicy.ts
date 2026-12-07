@@ -33,6 +33,7 @@ export interface SanitizedEnvOptions {
   skillDir?: string | null
   sandboxTempDir?: string
   managedRuntimeBinDir?: string
+  extraBinDirs?: string[]
   platform?: string
   hostEnv?: NodeJS.ProcessEnv
   electronRunAsNode?: boolean
@@ -109,6 +110,14 @@ export function buildSanitizedEnv(options: SanitizedEnvOptions): NodeJS.ProcessE
   const pathEntries: string[] = []
   if (options.managedRuntimeBinDir) {
     pathEntries.push(resolveRealOrNormalizedPath(options.managedRuntimeBinDir))
+  }
+  if (options.extraBinDirs) {
+    for (const dir of options.extraBinDirs) {
+      const resolvedDir = resolveRealOrNormalizedPath(dir)
+      if (!pathEntries.includes(resolvedDir)) {
+        pathEntries.push(resolvedDir)
+      }
+    }
   }
   if (platform === 'win32') {
     const sysRoot = hostEnv.SYSTEMROOT || hostEnv.SystemRoot || 'C:\\Windows'

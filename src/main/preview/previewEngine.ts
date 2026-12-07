@@ -1,8 +1,11 @@
+import { lookup, type LookupAddress, type LookupOptions } from 'node:dns'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import type { AddressInfo, LookupFunction } from 'node:net'
 import { extname, join, posix, resolve } from 'node:path'
-import { DEFAULT_PROJECT_TOKENS } from '@shared/constants/workbench'
+import type { Duplex } from 'node:stream'
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
+import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import type { ArtifactTier } from '@shared/types/domain'
 import { sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
 import { resolveConfinedAssetFile } from '../assets/assetValidation'
@@ -105,6 +108,149 @@ function escapeHtmlText(text: string): string {
 function normalizePosixFsPath(fsPath: string): string {
   const normalized = fsPath.replace(/\\/g, '/')
   return normalized.startsWith('/') ? normalized : `/${normalized}`
+}
+
+const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'ws:'])
+const ALLOWED_PROXY_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+
+/**
+ * Strictly validates that an upstream Dev Server URL targets a local loopback
+ * address (`127.0.0.1`, `localhost`, or `[::1]`) using `http:` or `ws:`.
+ */
+export function assertLoopbackUpstreamUrl(rawUrl: string): URL {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) {
+    throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Empty upstream URL`)
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Invalid upstream URL "${rawUrl}"`)
+  }
+  if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol)) {
+    throw new Error(
+      `${ERROR_CODES.SECURITY_VIOLATION}: Unsupported proxy protocol "${parsed.protocol}"`,
+    )
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Credentials are not allowed in proxy URL`)
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (!ALLOWED_LOOPBACK_HOSTS.has(host)) {
+    throw new Error(
+      `${ERROR_CODES.SECURITY_VIOLATION}: Non-loopback proxy upstream blocked (${parsed.hostname})`,
+    )
+  }
+  if (parsed.port) {
+    const portNum = Number(parsed.port)
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Invalid upstream port "${parsed.port}"`)
+    }
+  }
+  return parsed
+}
+
+function isLoopbackIpAddress(addr: string): boolean {
+  return addr === '127.0.0.1' || addr === '::1'
+}
+
+const loopbackOnlyLookup: LookupFunction = (
+  hostname: string,
+  options: LookupOptions,
+  callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
+) => {
+  lookup(hostname, options, (err, address, family) => {
+    if (err) {
+      callback(err, address as string, family)
+      return
+    }
+    if (Array.isArray(address)) {
+      const invalid = address.find((entry) => !isLoopbackIpAddress(entry.address))
+      if (invalid) {
+        callback(
+          new Error(
+            `${ERROR_CODES.SECURITY_VIOLATION}: DNS resolution escaped loopback (${invalid.address})`,
+          ),
+          '',
+          4,
+        )
+        return
+      }
+      callback(null, address)
+      return
+    }
+    if (!isLoopbackIpAddress(address)) {
+      callback(
+        new Error(
+          `${ERROR_CODES.SECURITY_VIOLATION}: DNS resolution escaped loopback (${address})`,
+        ),
+        '',
+        4,
+      )
+      return
+    }
+    callback(null, address, family)
+  })
+}
+
+function stripFrameAncestorsDirective(cspValue: string): string | null {
+  const remaining = cspValue
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !/^frame-ancestors(?:\s|$)/i.test(part))
+  return remaining.length > 0 ? remaining.join('; ') : null
+}
+
+function sanitizeProxyResponseHeaders(
+  rawHeaders: http.IncomingHttpHeaders,
+  upstreamOrigin: string,
+  proxyBasePath: string,
+  stripBodyFraming: boolean,
+): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {}
+  for (const [rawKey, val] of Object.entries(rawHeaders)) {
+    if (val === undefined) continue
+    const key = rawKey.toLowerCase()
+    if (key === 'x-frame-options' || key === 'transfer-encoding' || key === 'connection') {
+      continue
+    }
+    if (stripBodyFraming && (key === 'content-length' || key === 'content-encoding')) {
+      continue
+    }
+    if (key === 'content-security-policy' || key === 'content-security-policy-report-only') {
+      const joined = Array.isArray(val) ? val.join('; ') : val
+      const cleaned = stripFrameAncestorsDirective(joined)
+      if (cleaned) {
+        out[rawKey] = cleaned
+      }
+      continue
+    }
+    if (key === 'location' && typeof val === 'string') {
+      try {
+        const locUrl = new URL(val, upstreamOrigin)
+        if (locUrl.origin === upstreamOrigin) {
+          out[rawKey] = `${proxyBasePath}${locUrl.pathname}${locUrl.search}${locUrl.hash}`
+          continue
+        }
+        assertLoopbackUpstreamUrl(locUrl.href)
+      } catch {
+        continue
+      }
+    }
+    out[rawKey] = val
+  }
+  return out
+}
+
+function decompressBodyIfNeeded(body: Buffer, contentEncoding: string | undefined): Buffer {
+  const enc = (contentEncoding ?? '').toLowerCase().trim()
+  if (!enc || enc === 'identity') return body
+  if (enc === 'gzip') return gunzipSync(body)
+  if (enc === 'deflate') return inflateSync(body)
+  if (enc === 'br') return brotliDecompressSync(body)
+  return body
 }
 
 function defaultTokens(): PlaceholderTokensInput {
@@ -234,6 +380,7 @@ export class PreviewEngine {
   private readonly pages = new Map<string, InternalArtboardRecord>()
   private readonly projectAssetsDirs = new Map<string, string>()
   private readonly dirToRecord = new Map<string, InternalArtboardRecord>()
+  private readonly repoProxies = new Map<string, URL>()
 
   private viteLoaded = false
   private viteProjectId: string | null = null
@@ -270,6 +417,14 @@ export class PreviewEngine {
       this.projectAssetsDirs.set(projectId, preservedAssetsDir)
     }
 
+    if (projectChanged) {
+      const nextProxy = this.repoProxies.get(projectId)
+      this.repoProxies.clear()
+      if (nextProxy) {
+        this.repoProxies.set(projectId, nextProxy)
+      }
+    }
+
     let hasAppRuntime = false
     for (const entry of entries) {
       const tier = entry.artifactTier ?? 'static'
@@ -299,6 +454,27 @@ export class PreviewEngine {
 
   setProjectAssetsDir(projectId: string, assetsDir: string): void {
     this.projectAssetsDirs.set(projectId, assetsDir)
+  }
+
+  registerRepoProxy(projectId: string, upstreamUrl: string): string {
+    const parsed = assertLoopbackUpstreamUrl(upstreamUrl)
+    const upstreamPort = Number(parsed.port || (parsed.protocol === 'ws:' ? 80 : 80))
+    if (this.port > 0 && upstreamPort === this.port) {
+      throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Upstream proxy port cannot target PreviewEngine itself`)
+    }
+    if (parsed.protocol === 'ws:') {
+      parsed.protocol = 'http:'
+    }
+    this.repoProxies.set(projectId, parsed)
+    return `/repo-preview/${projectId}/`
+  }
+
+  unregisterRepoProxy(projectId: string): void {
+    this.repoProxies.delete(projectId)
+  }
+
+  getRepoProxyUrl(projectId: string): string | null {
+    return this.repoProxies.get(projectId)?.origin ?? null
   }
 
   registerArtboard(entry: RegisteredArtboardHtml): void {
@@ -365,6 +541,10 @@ export class PreviewEngine {
       void this.handleRequest(req, res)
     })
 
+    this.server.on('upgrade', (req, socket, head) => {
+      this.handleUpgrade(req, socket, head)
+    })
+
     await new Promise<void>((resolveListen, rejectListen) => {
       if (!this.server) return rejectListen(new Error('Server not created'))
       this.server.once('error', rejectListen)
@@ -387,6 +567,7 @@ export class PreviewEngine {
   }
 
   async stop(): Promise<void> {
+    this.repoProxies.clear()
     await this.closeViteServer()
     if (!this.server) return
     await new Promise<void>((resolveClose, rejectClose) => {
@@ -394,6 +575,7 @@ export class PreviewEngine {
         if (err) rejectClose(err)
         else resolveClose()
       })
+      this.server?.closeAllConnections?.()
     })
     this.server = null
     this.port = 0
@@ -629,12 +811,6 @@ export class PreviewEngine {
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? 'GET').toUpperCase()
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
-      res.end('Method Not Allowed')
-      return
-    }
-
     const rawUrl = req.url ?? '/'
     const qIdx = rawUrl.indexOf('?')
     const rawPathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
@@ -651,6 +827,55 @@ export class PreviewEngine {
     if (pathname.includes('..') || rawPathname.includes('..') || pathname.includes('\\')) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Forbidden')
+      return
+    }
+
+    const proxyMatch = /^\/repo-preview\/([a-zA-Z0-9_-]+)(?:\/(.*))?$/.exec(pathname)
+    if (proxyMatch) {
+      const [, proxyProjectId, restRaw = ''] = proxyMatch
+      if (!ALLOWED_PROXY_METHODS.has(method)) {
+        res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Method Not Allowed')
+        return
+      }
+      if (this.activeProjectId !== null && proxyProjectId !== this.activeProjectId) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Repo Preview Not Found')
+        return
+      }
+      const upstream = this.repoProxies.get(proxyProjectId)
+      if (!upstream) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Repo Preview Not Found')
+        return
+      }
+      const upstreamPath = `/${restRaw}${rawQuery}`
+      await this.proxyHttpRequest(req, res, upstream, upstreamPath, proxyProjectId)
+      return
+    }
+
+    const isKnownLocalRoute =
+      pathname.startsWith('/assets/') ||
+      pathname.startsWith('/__fly_assets/') ||
+      pathname.startsWith('/artboard/')
+    if (!isKnownLocalRoute && this.activeProjectId) {
+      const activeProxy = this.repoProxies.get(this.activeProjectId)
+      const referer = typeof req.headers.referer === 'string' ? req.headers.referer : ''
+      const fromRepoProxy = referer.includes(`/repo-preview/${this.activeProjectId}`)
+      if (activeProxy && (fromRepoProxy || !this.viteServer)) {
+        if (!ALLOWED_PROXY_METHODS.has(method)) {
+          res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
+          res.end('Method Not Allowed')
+          return
+        }
+        await this.proxyHttpRequest(req, res, activeProxy, rawUrl, this.activeProjectId)
+        return
+      }
+    }
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Method Not Allowed')
       return
     }
 
@@ -912,6 +1137,236 @@ export class PreviewEngine {
       return
     }
     res.end(html)
+  }
+
+  private async proxyHttpRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    upstream: URL,
+    upstreamPath: string,
+    projectId: string,
+  ): Promise<void> {
+    const cleanHostname = upstream.hostname.replace(/^\[|\]$/g, '')
+    const targetPort = Number(upstream.port || 80)
+    const method = (req.method ?? 'GET').toUpperCase()
+    const proxyBasePath = `/repo-preview/${projectId}`
+
+    const reqHeaders: http.OutgoingHttpHeaders = {}
+    for (const [key, val] of Object.entries(req.headers)) {
+      if (val === undefined) continue
+      const lower = key.toLowerCase()
+      if (lower === 'host' || lower === 'connection' || lower === 'accept-encoding') {
+        continue
+      }
+      reqHeaders[key] = val
+    }
+    reqHeaders.host = upstream.host
+    reqHeaders['accept-encoding'] = 'identity'
+    reqHeaders.connection = 'close'
+
+    await new Promise<void>((resolveProxy) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        resolveProxy()
+      }
+
+      const proxyReq = http.request(
+        {
+          hostname: cleanHostname,
+          port: targetPort,
+          path: upstreamPath.startsWith('/') ? upstreamPath : `/${upstreamPath}`,
+          method,
+          headers: reqHeaders,
+          lookup: loopbackOnlyLookup,
+        },
+        (proxyRes) => {
+          const contentType = String(proxyRes.headers['content-type'] ?? '').toLowerCase()
+          const isHtml = contentType.includes('text/html') && method !== 'HEAD'
+          const headers = sanitizeProxyResponseHeaders(
+            proxyRes.headers,
+            upstream.origin,
+            proxyBasePath,
+            isHtml,
+          )
+
+          if (!isHtml) {
+            res.writeHead(proxyRes.statusCode ?? 200, headers)
+            if (method === 'HEAD') {
+              proxyRes.resume()
+              res.end()
+              done()
+              return
+            }
+            proxyRes.pipe(res)
+            proxyRes.on('end', done)
+            proxyRes.on('error', done)
+            return
+          }
+
+          const chunks: Buffer[] = []
+          proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk))
+          proxyRes.on('end', () => {
+            try {
+              const rawBuf = Buffer.concat(chunks)
+              const decompressed = decompressBodyIfNeeded(
+                rawBuf,
+                typeof proxyRes.headers['content-encoding'] === 'string'
+                  ? proxyRes.headers['content-encoding']
+                  : undefined,
+              )
+              const htmlWithBridge = injectPreviewBridge(
+                decompressed.toString('utf8'),
+                `repo-baseline-${projectId}`,
+              )
+              res.writeHead(proxyRes.statusCode ?? 200, {
+                ...headers,
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+              })
+              res.end(htmlWithBridge)
+            } catch (err) {
+              if (!res.headersSent) {
+                res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+                res.end(err instanceof Error ? err.message : 'Bad Gateway')
+              }
+            }
+            done()
+          })
+          proxyRes.on('error', (err) => {
+            if (!res.headersSent) {
+              res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+              res.end(err.message)
+            }
+            done()
+          })
+        },
+      )
+
+      proxyReq.on('error', (err) => {
+        const isSec = err.message.includes(ERROR_CODES.SECURITY_VIOLATION)
+        if (!res.headersSent) {
+          res.writeHead(isSec ? 403 : 502, { 'Content-Type': 'text/plain; charset=utf-8' })
+          res.end(err.message)
+        }
+        done()
+      })
+
+      req.on('aborted', () => {
+        proxyReq.destroy()
+        done()
+      })
+
+      if (method === 'GET' || method === 'HEAD') {
+        proxyReq.end()
+      } else {
+        req.pipe(proxyReq)
+      }
+    })
+  }
+
+  private handleUpgrade(req: IncomingMessage, clientSocket: Duplex, head: Buffer): void {
+    const rawUrl = req.url ?? '/'
+    const qIdx = rawUrl.indexOf('?')
+    const rawPathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
+    const rawQuery = qIdx === -1 ? '' : rawUrl.slice(qIdx)
+    const proxyMatch = /^\/repo-preview\/([a-zA-Z0-9_-]+)(?:\/(.*))?$/.exec(rawPathname)
+
+    let targetProjectId: string | null = null
+    let upstreamPath = rawUrl
+
+    if (proxyMatch) {
+      targetProjectId = proxyMatch[1]
+      upstreamPath = `/${proxyMatch[2] ?? ''}${rawQuery}`
+    } else if (this.activeProjectId && this.repoProxies.has(this.activeProjectId)) {
+      const referer = typeof req.headers.referer === 'string' ? req.headers.referer : ''
+      const fromRepoProxy = referer.includes(`/repo-preview/${this.activeProjectId}`)
+      if (!this.viteServer || fromRepoProxy) {
+        targetProjectId = this.activeProjectId
+        upstreamPath = rawUrl
+      }
+    }
+
+    if (!targetProjectId) {
+      return
+    }
+
+    if (this.activeProjectId !== null && targetProjectId !== this.activeProjectId) {
+      clientSocket.write('HTTP/1.1 404 Not Found\r\n\r\n')
+      clientSocket.destroy()
+      return
+    }
+
+    const upstream = this.repoProxies.get(targetProjectId)
+    if (!upstream) {
+      clientSocket.write('HTTP/1.1 404 Not Found\r\n\r\n')
+      clientSocket.destroy()
+      return
+    }
+
+    const cleanHostname = upstream.hostname.replace(/^\[|\]$/g, '')
+    const targetPort = Number(upstream.port || 80)
+    const headers: http.OutgoingHttpHeaders = { ...req.headers, host: upstream.host }
+
+    const proxyReq = http.request({
+      hostname: cleanHostname,
+      port: targetPort,
+      path: upstreamPath.startsWith('/') ? upstreamPath : `/${upstreamPath}`,
+      method: 'GET',
+      headers,
+      lookup: loopbackOnlyLookup,
+    })
+
+    proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
+      const statusCode = proxyRes.statusCode ?? 101
+      const statusMessage = proxyRes.statusMessage || 'Switching Protocols'
+      let rawResponse = `HTTP/1.1 ${statusCode} ${statusMessage}\r\n`
+      for (const [k, v] of Object.entries(proxyRes.headers)) {
+        if (v === undefined) continue
+        if (Array.isArray(v)) {
+          for (const item of v) {
+            rawResponse += `${k}: ${item}\r\n`
+          }
+        } else {
+          rawResponse += `${k}: ${v}\r\n`
+        }
+      }
+      rawResponse += '\r\n'
+      clientSocket.write(rawResponse)
+      if (proxyHead.length > 0) {
+        clientSocket.write(proxyHead)
+      }
+      if (head.length > 0) {
+        proxySocket.write(head)
+      }
+      proxySocket.pipe(clientSocket)
+      clientSocket.pipe(proxySocket)
+
+      const teardown = () => {
+        proxySocket.destroy()
+        clientSocket.destroy()
+      }
+      proxySocket.on('error', teardown)
+      clientSocket.on('error', teardown)
+      proxySocket.on('end', () => clientSocket.destroy())
+      clientSocket.on('end', () => proxySocket.destroy())
+      proxySocket.on('close', () => clientSocket.destroy())
+      clientSocket.on('close', () => proxySocket.destroy())
+    })
+
+    proxyReq.on('response', (proxyRes) => {
+      proxyRes.resume()
+      clientSocket.write(`HTTP/1.1 ${proxyRes.statusCode ?? 502} Bad Gateway\r\n\r\n`)
+      clientSocket.destroy()
+    })
+
+    proxyReq.on('error', () => {
+      clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+      clientSocket.destroy()
+    })
+
+    proxyReq.end()
   }
 }
 

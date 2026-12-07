@@ -295,7 +295,7 @@ export class ProjectWorkspaceStore {
       updatedAt: now,
     }
 
-    const bundles = createDemoArtboards(id)
+    const bundles = input.mode === 'repo' ? [] : createDemoArtboards(id)
     this.materializeWorkspace(meta, bundles)
     return this.database.upsertProjectIndex(meta)
   }
@@ -418,6 +418,10 @@ export class ProjectWorkspaceStore {
 
     const diskMeta = readJsonFile<DiskArtboardsJson>(this.artboardsJsonPath(meta.rootPath))
     if (!diskMeta) {
+      if (meta.mode === 'repo') {
+        this.writeArtboardsJson(meta.rootPath, [])
+        return []
+      }
       const legacy = this.database.readLegacyArtboards(projectId)
       const bundles = legacy.length > 0 ? legacy : createDemoArtboards(projectId)
       this.materializeArtboards(meta.rootPath, meta.mode, bundles)

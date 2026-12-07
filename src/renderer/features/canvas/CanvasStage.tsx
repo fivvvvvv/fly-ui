@@ -43,6 +43,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const setArtboardLocalPosition = useProjectStore((s) => s.setArtboardLocalPosition)
   const commitArtboardPosition = useProjectStore((s) => s.commitArtboardPosition)
   const reloadArtboardPreview = useProjectStore((s) => s.reloadArtboardPreview)
+  const repoDevStatus = useProjectStore((s) => s.repoDevStatus)
+  const repoDevRevision = useProjectStore((s) => s.repoDevRevision)
+  const startRepoDev = useProjectStore((s) => s.startRepoDev)
+  const stopRepoDev = useProjectStore((s) => s.stopRepoDev)
+  const reloadRepoDevPreview = useProjectStore((s) => s.reloadRepoDevPreview)
 
   const zoom = useCanvasStore((s) => s.zoom)
   const panX = useCanvasStore((s) => s.panX)
@@ -92,6 +97,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const vpSpec = VIEWPORT_SPECS[viewportPreset]
   const hasConfiguredKey = modelRoutes.some((r) => r.hasSecret)
+  const repoBaselineId = currentProject ? `repo-baseline-${currentProject.id}` : 'repo-baseline'
+  const repoBaselineRunning =
+    currentProject?.mode === 'repo' &&
+    repoDevStatus?.status === 'running' &&
+    Boolean(repoDevStatus.proxyPath) &&
+    Boolean(previewBaseUrl)
+  const repoBaselinePos = useMemo(() => {
+    if (artboards.length === 0) return { x: 64, y: 40 }
+    const maxRight = Math.max(...artboards.map((a) => a.x + vpSpec.width + 64))
+    return { x: maxRight, y: 40 }
+  }, [artboards, vpSpec.width])
 
   const processWheelGesture = useCallback(
     (
@@ -543,6 +559,94 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           )
         })}
 
+        {repoBaselineRunning && repoDevStatus?.proxyPath && (
+          <section
+            key={repoBaselineId}
+            className={`artboard-node ${interactArtboardId === repoBaselineId ? 'interact-mode' : ''}`}
+            style={{ left: repoBaselinePos.x, top: repoBaselinePos.y }}
+            data-testid="repo-baseline-artboard"
+            data-iframe-loads={iframeLoadCounts[repoBaselineId] ?? 0}
+          >
+            <div className="artboard-chrome">
+              <div className="artboard-meta">
+                <span>{t('repo_baseline_title')}</span>
+                <span className="artboard-tier-badge">{t('repo_baseline_badge')}</span>
+                <span className="artboard-dim tabular">
+                  {vpSpec.width} × {vpSpec.height}
+                </span>
+              </div>
+
+              <div className="artboard-toolbar">
+                <button
+                  type="button"
+                  className="ab-btn"
+                  title={t('title_reload_preview')}
+                  onClick={() => reloadRepoDevPreview()}
+                  data-testid="repo-baseline-reload-btn"
+                >
+                  <RotateCw size={10} />
+                  <span>{t('btn_reload_preview')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ab-btn ${interactArtboardId === repoBaselineId ? 'live-active' : ''}`}
+                  onClick={() => {
+                    const entering = interactArtboardId !== repoBaselineId
+                    toggleInteractMode(repoBaselineId)
+                    if (entering) {
+                      showToast(t('toast_enter_interact'))
+                    }
+                  }}
+                  data-testid="repo-baseline-interact-btn"
+                >
+                  {interactArtboardId === repoBaselineId ? <Square size={10} /> : <Play size={10} />}
+                  <span>
+                    {interactArtboardId === repoBaselineId
+                      ? t('btn_exit_interact')
+                      : t('btn_interact')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="ab-btn"
+                  onClick={() => {
+                    stopRepoDev()
+                      .then(() => showToast(t('toast_repo_dev_stopped')))
+                      .catch(() => {})
+                  }}
+                  data-testid="repo-baseline-stop-btn"
+                >
+                  <Square size={10} />
+                  <span>{t('repo_dev_stop_btn')}</span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="artboard-frame"
+              style={{ width: vpSpec.width, height: vpSpec.height }}
+            >
+              {interactArtboardId === repoBaselineId && (
+                <div className="interact-banner">
+                  ● <span>{t('interact_hint')}</span>
+                </div>
+              )}
+              <iframe
+                ref={(el) => registerArtboardIframe(repoBaselineId, el)}
+                src={`${previewBaseUrl}${repoDevStatus.proxyPath}${repoDevRevision > 0 ? `?v=${repoDevRevision}` : ''}`}
+                title={t('repo_baseline_title')}
+                className="artboard-iframe"
+                sandbox="allow-scripts allow-same-origin"
+                style={{
+                  pointerEvents: spacePressed || isPanning ? 'none' : 'auto',
+                }}
+                onLoad={() => recordIframeLoad(repoBaselineId)}
+                data-testid="repo-baseline-iframe"
+              />
+            </div>
+          </section>
+        )}
+
         {/* Floating In-Place Action Bar */}
         {selectedElement && selectedArtboard && (
           <div
@@ -613,6 +717,68 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           </div>
         )}
       </div>
+
+      {currentProject?.mode === 'repo' && artboards.length === 0 && !repoBaselineRunning && (
+        <div className="repo-empty-stage-card" data-testid="repo-empty-stage-card">
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+            {t('repo_stage_empty_title')}
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+            {t('repo_stage_empty_desc')}
+          </div>
+          {repoDevStatus?.status === 'denied' && (
+            <div style={{ fontSize: 11, color: 'var(--status-warn)' }}>
+              {t('repo_dev_denied')}
+            </div>
+          )}
+          {repoDevStatus?.status === 'error' && repoDevStatus.error && (
+            <div style={{ fontSize: 11, color: 'var(--status-danger)' }}>
+              {t('repo_dev_error', { reason: repoDevStatus.error })}
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
+            {repoDevStatus?.status === 'awaiting-approval' ||
+            repoDevStatus?.status === 'starting' ? (
+              <button
+                type="button"
+                className="outline-btn"
+                onClick={() => {
+                  stopRepoDev()
+                    .then(() => showToast(t('toast_repo_dev_stopped')))
+                    .catch(() => {})
+                }}
+                data-testid="repo-stage-stop-dev-btn"
+              >
+                <Square size={12} />
+                <span>{t('repo_dev_starting')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  startRepoDev()
+                    .then((res) => {
+                      if (!res) return
+                      if (res.status === 'running') {
+                        showToast(t('toast_repo_dev_started'))
+                      } else if (res.status === 'denied') {
+                        showToast(t('toast_repo_dev_denied'))
+                      } else if (res.status === 'error') {
+                        showToast(t('repo_dev_error', { reason: res.error ?? t('err_unknown') }))
+                      }
+                    })
+                    .catch(() => {})
+                }}
+                data-testid="repo-stage-start-dev-btn"
+              >
+                <Play size={12} />
+                <span>{t('repo_dev_start_btn')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Bottom On-Demand Snapshot Filmstrip */}
       {filmstripArtboard && (

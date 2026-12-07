@@ -4,7 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } 
 import { APP_THEME_METADATA, type AppTheme } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type { AgentStreamEvent } from '@shared/types/domain'
-import { registerIpcHandlers } from './ipc/registerHandlers'
+import { registerIpcHandlers, type RegisteredIpcRuntime } from './ipc/registerHandlers'
 import { StaticPreviewServer } from './preview/staticPreviewServer'
 import { AppDatabase } from './storage/database'
 import { createSafeStorageCipher, SafeStorageSecretStore } from './storage/secretStore'
@@ -18,6 +18,7 @@ if (process.env.FLY_UI_USER_DATA_DIR) {
 let mainWindow: BrowserWindow | null = null
 let database: AppDatabase | null = null
 let previewServer: StaticPreviewServer | null = null
+let ipcRuntime: RegisteredIpcRuntime | null = null
 
 function getSystemDefaultTheme(): AppTheme {
   return nativeTheme.shouldUseDarkColors ? 'obsidian' : 'crystal'
@@ -134,7 +135,7 @@ async function bootstrap(): Promise<void> {
     documentsPath = undefined
   }
 
-  registerIpcHandlers({
+  ipcRuntime = registerIpcHandlers({
     ipcMain,
     database,
     secretStore,
@@ -252,6 +253,11 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  ipcRuntime?.repoDevManager.stopAll()
   previewServer?.stop().catch(() => {})
   database?.close()
+})
+
+app.on('will-quit', () => {
+  ipcRuntime?.repoDevManager.stopAll()
 })

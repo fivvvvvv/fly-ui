@@ -85,6 +85,29 @@ export const OpenProjectInputSchema = z.object({
 export const MountRepoInputSchema = z.object({
   repoPath: z.string().trim().min(1),
   name: z.string().trim().min(1).max(120).optional(),
+  activeSkillSlug: z.string().trim().min(1).default('superdesign'),
+  addToGitignore: z.boolean().default(false),
+})
+
+export const InspectRepoInputSchema = z.object({
+  repoPath: z.string().trim().min(1),
+})
+
+export const EnsureGitignoreInputSchema = z.object({
+  repoPath: z.string().trim().min(1),
+})
+
+export const StartRepoDevInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  scriptName: z.string().trim().min(1).max(120).optional(),
+})
+
+export const StopRepoDevInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+})
+
+export const GetRepoDevStatusInputSchema = z.object({
+  projectId: z.string().trim().min(1),
 })
 
 export const UpdateTokensInputSchema = z.object({

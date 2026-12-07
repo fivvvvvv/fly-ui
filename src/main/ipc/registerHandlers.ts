@@ -1,3 +1,4 @@
+import { RepoDevServerManager } from '../sandbox/repoDevServerManager'
 import { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import { registerAgentHandlers } from './agentHandlers'
 import { registerCanvasHandlers } from './canvasHandlers'
@@ -16,7 +17,11 @@ import { registerSkillHandlers } from './skillHandlers'
 
 export type { IpcRegistrar, MainIpcDependencies, ResolvedIpcDependencies }
 
-export function registerIpcHandlers(deps: MainIpcDependencies): void {
+export interface RegisteredIpcRuntime {
+  repoDevManager: RepoDevServerManager
+}
+
+export function registerIpcHandlers(deps: MainIpcDependencies): RegisteredIpcRuntime {
   const workspaceStore =
     deps.workspaceStore ??
     new ProjectWorkspaceStore({
@@ -37,12 +42,25 @@ export function registerIpcHandlers(deps: MainIpcDependencies): void {
     workspaceStore,
   }
 
-  registerProjectHandlers(resolvedDeps)
-  registerSkillHandlers(resolvedDeps)
   const agentCtrl = registerAgentHandlers(resolvedDeps)
+  const repoDevManager = new RepoDevServerManager({
+    workspaceStore,
+    previewServer: deps.previewServer,
+    approvalManager: agentCtrl.approvalManager,
+    database: deps.database,
+    userDataPath: deps.userDataPath,
+    platform: deps.platform,
+    systemDefaultTheme: deps.systemDefaultTheme,
+    hostEnv: deps.env,
+  })
+
+  registerProjectHandlers(resolvedDeps, repoDevManager)
+  registerSkillHandlers(resolvedDeps)
   registerCanvasHandlers(resolvedDeps, agentCtrl)
   registerCdpHandlers(resolvedDeps)
   registerMcpHandlers(resolvedDeps)
   registerExportHandlers(resolvedDeps)
   registerSettingsHandlers(resolvedDeps)
+
+  return { repoDevManager }
 }
