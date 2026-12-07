@@ -2,9 +2,12 @@ import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   CreateProjectInputSchema,
+  ImportProjectAssetInputSchema,
+  ListProjectAssetsInputSchema,
   MountRepoInputSchema,
   OpenProjectInputSchema,
   PickDirectoryInputSchema,
+  PickImageInputSchema,
   UpdateTokensInputSchema,
 } from '@shared/ipc/schemas'
 import {
@@ -71,5 +74,28 @@ export function registerProjectHandlers(deps: ResolvedIpcDependencies): void {
       return { canceled: true, path: null }
     }
     return deps.pickDirectory(input ?? undefined)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PROJECT_PICK_IMAGE, async (_e, raw) => {
+    const input = parseOrThrow(PickImageInputSchema, raw)
+    if (!deps.pickImage) {
+      return { canceled: true, path: null }
+    }
+    return deps.pickImage(input ?? undefined)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PROJECT_IMPORT_ASSET, (_e, raw) => {
+    const input = parseOrThrow(ImportProjectAssetInputSchema, raw)
+    const imported = workspaceStore.importProjectAsset(input)
+    previewServer.setProjectAssetsDir(
+      input.projectId,
+      workspaceStore.getProjectAssetsDir(input.projectId),
+    )
+    return imported
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PROJECT_LIST_ASSETS, (_e, raw) => {
+    const input = parseOrThrow(ListProjectAssetsInputSchema, raw)
+    return workspaceStore.listProjectAssets(input.projectId)
   })
 }

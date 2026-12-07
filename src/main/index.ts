@@ -158,6 +158,27 @@ async function bootstrap(): Promise<void> {
         path: res.filePaths[0] ?? null,
       }
     },
+    pickImage: async (opts) => {
+      const dialogOpts = {
+        properties: ['openFile'] as Array<'openFile'>,
+        filters: [
+          {
+            name: 'Images',
+            extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'],
+          },
+        ],
+        defaultPath: opts?.defaultPath ?? documentsPath ?? userDataPath,
+        title: opts?.title,
+      }
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, dialogOpts)
+          : await dialog.showOpenDialog(dialogOpts)
+      return {
+        canceled: res.canceled || res.filePaths.length === 0,
+        path: res.filePaths[0] ?? null,
+      }
+    },
     pickSkillImportSource: async (opts) => {
       const mode = opts?.mode ?? 'auto'
       const properties: Array<'openFile' | 'openDirectory'> =

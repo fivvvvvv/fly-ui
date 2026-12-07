@@ -1,24 +1,36 @@
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import type {
   AgentSessionMessage,
   AgentSessionSnapshot,
   Artboard,
+  ProjectAssetItem,
   ProjectMeta,
   ProjectTokens,
   ProjectTokensPatch,
   Snapshot,
 } from '@shared/types/domain'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
+import {
+  getAllowedImageMimeType,
+  hasTraversalSegment,
+  isRealPathWithin,
+  MAX_PROJECT_ASSET_BYTES,
+  resolveConfinedAssetFile,
+} from '../assets/assetValidation'
 import { createDemoArtboards, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
 import type { AppDatabase } from './database'
 
@@ -48,11 +60,15 @@ interface DiskArtboardsJson {
 export type DiskSessionMessage = AgentSessionMessage
 export type DiskSessionJson = AgentSessionSnapshot
 
-function writeFileAtomic(targetPath: string, content: string): void {
+function writeFileAtomic(targetPath: string, content: string | Buffer): void {
   mkdirSync(dirname(targetPath), { recursive: true })
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 6)}`
   try {
-    writeFileSync(tempPath, content, 'utf8')
+    if (typeof content === 'string') {
+      writeFileSync(tempPath, content, 'utf8')
+    } else {
+      writeFileSync(tempPath, content)
+    }
     renameSync(tempPath, targetPath)
   } catch (err) {
     try {
@@ -737,6 +753,156 @@ export class ProjectWorkspaceStore {
     writeFileAtomic(htmlPath, html)
     this.touchUpdatedAt(meta)
     return true
+  }
+
+  getProjectAssetsDir(projectId: string): string {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    return this.resolveAssetsDirForMeta(meta)
+  }
+
+  importProjectAsset(input: {
+    projectId: string
+    sourcePath: string
+    targetName?: string
+  }): ProjectAssetItem {
+    const meta = this.getProjectMeta(input.projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${input.projectId} not found`)
+    }
+
+    const rawSource = input.sourcePath.trim()
+    if (!rawSource || isVirtualScheme(rawSource) || hasTraversalSegment(rawSource)) {
+      throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: Invalid asset source path`)
+    }
+
+    if (input.targetName !== undefined) {
+      assertSafePathSegment(input.targetName, 'targetName')
+    }
+
+    const resolvedSource = resolve(rawSource)
+    let sourceLstat: ReturnType<typeof lstatSync>
+    try {
+      sourceLstat = lstatSync(resolvedSource)
+    } catch {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Source image file does not exist`)
+    }
+
+    let realSource: string
+    try {
+      realSource = realpathSync(resolvedSource)
+    } catch {
+      throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Unresolvable asset path`)
+    }
+
+    if (sourceLstat.isSymbolicLink()) {
+      const parentRealDir = realpathSync(dirname(resolvedSource))
+      if (!isRealPathWithin(realSource, parentRealDir)) {
+        throw new Error(
+          `${ERROR_CODES.SECURITY_VIOLATION}: Symlink asset source escapes containing directory`,
+        )
+      }
+    }
+
+    const sourceStat = statSync(realSource)
+    if (!sourceStat.isFile()) {
+      throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: Asset source must be a regular file`)
+    }
+
+    const sourceMime = getAllowedImageMimeType(resolvedSource)
+    const realMime = getAllowedImageMimeType(realSource)
+    if (!sourceMime || !realMime) {
+      throw new Error(
+        `${ERROR_CODES.INVALID_PAYLOAD}: Unsupported image format (allowed: png, jpg, jpeg, webp, gif, svg)`,
+      )
+    }
+
+    if (sourceStat.size > MAX_PROJECT_ASSET_BYTES) {
+      throw new Error(
+        `${ERROR_CODES.INVALID_PAYLOAD}: Image exceeds ${MAX_PROJECT_ASSET_BYTES} bytes limit`,
+      )
+    }
+
+    const assetsDir = this.resolveAssetsDirForMeta(meta)
+    mkdirSync(assetsDir, { recursive: true })
+    const realAssetsDir = realpathSync(assetsDir)
+
+    const sourceExt = extname(realSource).toLowerCase()
+    const baseInput = input.targetName ? input.targetName.trim() : basename(resolvedSource)
+    const rawExt = extname(baseInput).toLowerCase()
+    const rawStem = rawExt ? baseInput.slice(0, -rawExt.length) : baseInput
+    const safeStem =
+      rawStem
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64) || 'asset'
+    const finalExt = getAllowedImageMimeType(`a${rawExt}`) ? rawExt : sourceExt
+    let fileName = `${safeStem}${finalExt}`
+    if (existsSync(join(assetsDir, fileName))) {
+      fileName = `${safeStem}-${randomUUID().slice(0, 4)}${finalExt}`
+    }
+    assertSafePathSegment(fileName, 'asset fileName')
+
+    const destPath = join(assetsDir, fileName)
+    if (!isRealPathWithin(resolve(realAssetsDir, fileName), realAssetsDir)) {
+      throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Destination path escapes assets directory`)
+    }
+
+    const bytes = readFileSync(realSource)
+    writeFileAtomic(destPath, bytes)
+    this.touchUpdatedAt(meta)
+
+    const relPrefix = meta.mode === 'repo' ? '.fly-ui/assets' : 'assets'
+    return {
+      fileName,
+      relativePath: `${relPrefix}/${fileName}`,
+      previewUrl: `/assets/${meta.id}/${fileName}`,
+      mimeType: realMime,
+      sizeBytes: bytes.byteLength,
+      createdAt: new Date().toISOString(),
+    }
+  }
+
+  listProjectAssets(projectId: string): ProjectAssetItem[] {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const assetsDir = this.resolveAssetsDirForMeta(meta)
+    if (!existsSync(assetsDir)) return []
+
+    const relPrefix = meta.mode === 'repo' ? '.fly-ui/assets' : 'assets'
+    const entries = readdirSync(assetsDir)
+    const items: ProjectAssetItem[] = []
+
+    for (const name of entries) {
+      const checked = resolveConfinedAssetFile(assetsDir, name)
+      if (!checked.ok) continue
+      try {
+        const st = statSync(checked.realPath)
+        if (!st.isFile()) continue
+        items.push({
+          fileName: name,
+          relativePath: `${relPrefix}/${name}`,
+          previewUrl: `/assets/${meta.id}/${name}`,
+          mimeType: checked.mimeType,
+          sizeBytes: st.size,
+          createdAt: st.mtime.toISOString(),
+        })
+      } catch {
+        // skip unreadable entries
+      }
+    }
+
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  }
+
+  private resolveAssetsDirForMeta(meta: Pick<ProjectMeta, 'mode' | 'rootPath'>): string {
+    return meta.mode === 'repo'
+      ? join(this.flyUiDir(meta.rootPath), 'assets')
+      : join(meta.rootPath, 'assets')
   }
 
   getSession(projectId: string): DiskSessionJson | null {

@@ -1,6 +1,20 @@
+import { readFileSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { resolveConfinedAssetFile } from '../assets/assetValidation'
+import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideIconResolver'
 import { injectPreviewBridge } from './flyPreviewBridge'
+
+const STATIC_PREVIEW_CSP = [
+  "default-src 'self' data: blob:",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ')
 
 export interface RegisteredArtboardHtml {
   projectId: string
@@ -84,6 +98,7 @@ export class StaticPreviewServer {
   private port = 0
   private activeProjectId: string | null = null
   private readonly pages = new Map<string, string>()
+  private readonly projectAssetsDirs = new Map<string, string>()
 
   private key(projectId: string, artboardId: string): string {
     return `${projectId}/${artboardId}`
@@ -92,12 +107,24 @@ export class StaticPreviewServer {
   activateProject(
     projectId: string,
     entries: Array<{ artboardId: string; html: string }>,
+    options?: { assetsDir?: string },
   ): void {
     this.activeProjectId = projectId
     this.pages.clear()
+    const preservedAssetsDir = this.projectAssetsDirs.get(projectId)
+    this.projectAssetsDirs.clear()
+    if (options?.assetsDir) {
+      this.projectAssetsDirs.set(projectId, options.assetsDir)
+    } else if (preservedAssetsDir) {
+      this.projectAssetsDirs.set(projectId, preservedAssetsDir)
+    }
     for (const entry of entries) {
       this.pages.set(this.key(projectId, entry.artboardId), entry.html)
     }
+  }
+
+  setProjectAssetsDir(projectId: string, assetsDir: string): void {
+    this.projectAssetsDirs.set(projectId, assetsDir)
   }
 
   registerArtboard(entry: RegisteredArtboardHtml): void {
@@ -190,10 +217,73 @@ export class StaticPreviewServer {
     }
 
     const rawUrl = req.url ?? '/'
-    const pathname = rawUrl.split('?')[0] ?? '/'
-    if (pathname.includes('..')) {
+    const rawPathname = rawUrl.split('?')[0] ?? '/'
+    let pathname = rawPathname
+    try {
+      pathname = decodeURIComponent(rawPathname)
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Bad Request')
+      return
+    }
+    if (pathname.includes('..') || rawPathname.includes('..') || pathname.includes('\\')) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Forbidden')
+      return
+    }
+
+    const assetMatch = /^\/assets\/([a-zA-Z0-9_-]+)\/([^/]+)$/.exec(pathname)
+    if (assetMatch) {
+      const [, assetProjectId, fileName] = assetMatch
+      if (this.activeProjectId !== null && assetProjectId !== this.activeProjectId) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Asset Not Found')
+        return
+      }
+      const assetsDir = this.projectAssetsDirs.get(assetProjectId)
+      if (!assetsDir) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Asset Not Found')
+        return
+      }
+      const resolved = resolveConfinedAssetFile(assetsDir, fileName)
+      if (!resolved.ok) {
+        const status = resolved.reason === 'forbidden' ? 403 : 404
+        res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end(status === 403 ? 'Forbidden' : 'Asset Not Found')
+        return
+      }
+      const headers: Record<string, string> = {
+        'Content-Type': resolved.mimeType,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      }
+      if (resolved.mimeType.startsWith('image/svg+xml')) {
+        headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'"
+      }
+      res.writeHead(200, headers)
+      if (method === 'HEAD') {
+        res.end()
+        return
+      }
+      res.end(readFileSync(resolved.realPath))
+      return
+    }
+
+    const lucideMatch = /^\/__fly_assets\/lucide\/([a-zA-Z0-9_-]+)\.svg$/.exec(pathname)
+    if (lucideMatch) {
+      const resolved = resolveLucideIconSvg(lucideMatch[1])
+      res.writeHead(200, {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+      })
+      if (method === 'HEAD') {
+        res.end()
+        return
+      }
+      res.end(resolved.svg)
       return
     }
 
@@ -219,11 +309,13 @@ export class StaticPreviewServer {
       return
     }
 
-    const instrumented = injectPreviewBridge(rawHtml, artboardId)
+    const withOfflineIcons = inlineLucideIconsInHtml(rawHtml)
+    const instrumented = injectPreviewBridge(withOfflineIcons, artboardId)
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': STATIC_PREVIEW_CSP,
     })
 
     if (method === 'HEAD') {

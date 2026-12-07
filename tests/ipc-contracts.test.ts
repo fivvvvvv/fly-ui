@@ -65,12 +65,14 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   let docsDir: string
   let pickedDir: string
   let pickedSkillZip: string
+  let pickedImageFile: string
 
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-'))
     docsDir = join(tempDir, 'host-docs')
     pickedDir = join(tempDir, 'custom-picked-project')
     pickedSkillZip = join(tempDir, 'picked-skill.zip')
+    pickedImageFile = join(tempDir, 'picked-image.png')
     dbPath = join(tempDir, 'app.db')
     ipc = new MockIpcRegistrar()
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
@@ -90,6 +92,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
       pickDirectory: async () => ({ canceled: false, path: pickedDir }),
       pickSkillImportSource: async () => ({ canceled: false, path: pickedSkillZip }),
+      pickImage: async () => ({ canceled: false, path: pickedImageFile }),
       encryptionAvailable: true,
       emitAgentEvent: (ev) => events.push(ev),
     })
@@ -1073,5 +1076,49 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       { pythonMirrorUrl: '' },
     )
     expect(cleared.pythonMirrorUrl).toBeUndefined()
+  })
+
+  it('picks, imports, lists, and serves local project assets over same-origin /assets/<projectId>/<file>', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01])
+    writeFileSync(pickedImageFile, pngBytes)
+
+    const picked = await ipc.invoke<{ canceled: boolean; path: string | null }>(
+      IPC_CHANNELS.PROJECT_PICK_IMAGE,
+    )
+    expect(picked).toEqual({ canceled: false, path: pickedImageFile })
+
+    const imported = await ipc.invoke<{
+      fileName: string
+      relativePath: string
+      previewUrl: string
+      mimeType: string
+      sizeBytes: number
+    }>(IPC_CHANNELS.PROJECT_IMPORT_ASSET, {
+      projectId: DEMO_PROJECT_ID,
+      sourcePath: picked.path,
+    })
+    expect(imported.fileName).toBe('picked-image.png')
+    expect(imported.relativePath).toBe('assets/picked-image.png')
+    expect(imported.previewUrl).toBe(`/assets/${DEMO_PROJECT_ID}/picked-image.png`)
+    expect(imported.mimeType).toBe('image/png')
+    expect(imported.sizeBytes).toBe(pngBytes.length)
+
+    const listed = await ipc.invoke<Array<{ fileName: string }>>(
+      IPC_CHANNELS.PROJECT_LIST_ASSETS,
+      { projectId: DEMO_PROJECT_ID },
+    )
+    expect(listed.map((a) => a.fileName)).toContain('picked-image.png')
+
+    const httpRes = await fetch(`${server.getBaseUrl()}${imported.previewUrl}`)
+    expect(httpRes.status).toBe(200)
+    expect(httpRes.headers.get('content-type')).toBe('image/png')
+    expect(Buffer.from(await httpRes.arrayBuffer()).equals(pngBytes)).toBe(true)
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.PROJECT_IMPORT_ASSET, {
+        projectId: DEMO_PROJECT_ID,
+        sourcePath: join(tempDir, '..', 'escape.png'),
+      }),
+    ).rejects.toThrow()
   })
 })

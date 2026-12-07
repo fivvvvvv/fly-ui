@@ -569,8 +569,12 @@ export class DesignFlowOrchestrator {
 
     const previewTokens = {
       accent: effectiveAccent,
-      radius: project.tokens.radius,
+      radius: isReset ? (skillDefaults.radius ?? project.tokens.radius) : project.tokens.radius,
       fontFamily: project.tokens.fontFamily,
+      colors: {
+        ...(isReset ? skillDefaults.colors : project.tokens.colors),
+        accent: effectiveAccent,
+      },
     }
 
     const phaseMessage = targetLoc
@@ -797,6 +801,7 @@ export class DesignFlowOrchestrator {
         artboardId: b.artboard.id,
         html: b.html,
       })),
+      { assetsDir: this.deps.workspaceStore.getProjectAssetsDir(params.projectId) },
     )
 
     const doneMessage =

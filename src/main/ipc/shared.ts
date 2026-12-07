@@ -39,6 +39,7 @@ export interface MainIpcDependencies {
   bundledSkillsDir?: string
   env?: NodeJS.ProcessEnv
   pickDirectory?: (opts?: { defaultPath?: string; title?: string }) => Promise<DirectoryPickerResult>
+  pickImage?: (opts?: { defaultPath?: string; title?: string }) => Promise<DirectoryPickerResult>
   pickSkillImportSource?: (opts?: {
     mode?: 'auto' | 'file' | 'directory'
     title?: string
@@ -93,5 +94,6 @@ export function syncPreviewForProject(
       artboardId: item.artboard.id,
       html: item.html,
     })),
+    { assetsDir: workspaceStore.getProjectAssetsDir(projectId) },
   )
 }

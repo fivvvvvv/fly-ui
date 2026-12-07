@@ -99,6 +99,23 @@ export const PickDirectoryInputSchema = z
   })
   .optional()
 
+export const PickImageInputSchema = z
+  .object({
+    defaultPath: z.string().trim().min(1).optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .optional()
+
+export const ImportProjectAssetInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  sourcePath: z.string().trim().min(1).max(2000),
+  targetName: z.string().trim().min(1).max(120).optional(),
+})
+
+export const ListProjectAssetsInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+})
+
 export const SwitchSkillInputSchema = z.object({
   projectId: z.string().trim().min(1),
   skillSlug: z.string().trim().min(1),

@@ -12,12 +12,15 @@ import type {
   GetSessionInputSchema,
   HasSecretInputSchema,
   ImportLocalSkillInputSchema,
+  ImportProjectAssetInputSchema,
   InstallSkillInputSchema,
   ListArtboardsInputSchema,
+  ListProjectAssetsInputSchema,
   MountRepoInputSchema,
   OpenProjectInputSchema,
   PatchElementInputSchema,
   PickDirectoryInputSchema,
+  PickImageInputSchema,
   PickSkillImportSourceInputSchema,
   ResolvePermissionInputSchema,
   RollbackSnapshotInputSchema,
@@ -49,6 +52,7 @@ import type {
   ModelConnectionTestResult,
   ModelRouteConfig,
   PermissionDecision,
+  ProjectAssetItem,
   ProjectMeta,
   SkillHubSearchResult,
   SkillOperationResult,
@@ -80,6 +84,11 @@ export interface FlyApi {
     pickDirectory(
       input?: z.infer<typeof PickDirectoryInputSchema>,
     ): Promise<{ canceled: boolean; path: string | null }>
+    pickImage(
+      input?: z.infer<typeof PickImageInputSchema>,
+    ): Promise<{ canceled: boolean; path: string | null }>
+    importAsset(input: z.infer<typeof ImportProjectAssetInputSchema>): Promise<ProjectAssetItem>
+    listAssets(input: z.infer<typeof ListProjectAssetsInputSchema>): Promise<ProjectAssetItem[]>
   }
   skill: {
     listInstalled(): Promise<DesignSkillSummary[]>

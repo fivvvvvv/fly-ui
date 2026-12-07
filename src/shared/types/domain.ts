@@ -81,6 +81,15 @@ export interface ProjectMeta {
   updatedAt: string
 }
 
+export interface ProjectAssetItem {
+  fileName: string
+  relativePath: string
+  previewUrl: string
+  mimeType: string
+  sizeBytes: number
+  createdAt: string
+}
+
 export interface Snapshot {
   id: string
   artboardId: string

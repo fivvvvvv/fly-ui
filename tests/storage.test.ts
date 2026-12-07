@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -348,5 +356,93 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
       shouldReEncrypt: false,
       result: 'k2',
     })
+  })
+
+  it('imports valid local images into mode-isolated assets/ directory and blocks traversal, oversized files, and symlink escapes', () => {
+    const standalone = workspaceStore.createProject({
+      name: 'Asset Standalone',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    const repoDir = join(tempDir, 'mounted-repo-fixture')
+    mkdirSync(repoDir, { recursive: true })
+    const repoProj = workspaceStore.createProject({
+      name: 'Asset Repo',
+      mode: 'repo',
+      rootPath: repoDir,
+      activeSkillSlug: 'superdesign',
+    })
+
+    const srcDir = join(tempDir, 'image-sources')
+    mkdirSync(srcDir, { recursive: true })
+    const pngPath = join(srcDir, 'hero-banner.png')
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+    writeFileSync(pngPath, pngBytes)
+
+    const importedStandalone = workspaceStore.importProjectAsset({
+      projectId: standalone.id,
+      sourcePath: pngPath,
+    })
+    expect(importedStandalone.fileName).toBe('hero-banner.png')
+    expect(importedStandalone.relativePath).toBe('assets/hero-banner.png')
+    expect(importedStandalone.previewUrl).toBe(`/assets/${standalone.id}/hero-banner.png`)
+    expect(importedStandalone.mimeType).toBe('image/png')
+    expect(existsSync(join(standalone.rootPath, 'assets', 'hero-banner.png'))).toBe(true)
+
+    const importedRepo = workspaceStore.importProjectAsset({
+      projectId: repoProj.id,
+      sourcePath: pngPath,
+    })
+    expect(importedRepo.relativePath).toBe('.fly-ui/assets/hero-banner.png')
+    expect(existsSync(join(repoDir, '.fly-ui', 'assets', 'hero-banner.png'))).toBe(true)
+    expect(existsSync(join(repoDir, 'assets', 'hero-banner.png'))).toBe(false)
+
+    // Listing reflects imported items
+    expect(workspaceStore.listProjectAssets(standalone.id).map((a) => a.fileName)).toContain(
+      'hero-banner.png',
+    )
+
+    // Reject unsupported extension (.html / .txt)
+    const htmlPath = join(srcDir, 'evil.html')
+    writeFileSync(htmlPath, '<script>alert(1)</script>')
+    expect(() =>
+      workspaceStore.importProjectAsset({ projectId: standalone.id, sourcePath: htmlPath }),
+    ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    // Reject oversized file (> 10 MiB)
+    const hugePath = join(srcDir, 'huge.png')
+    writeFileSync(hugePath, Buffer.alloc(10 * 1024 * 1024 + 10))
+    expect(() =>
+      workspaceStore.importProjectAsset({ projectId: standalone.id, sourcePath: hugePath }),
+    ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    // Reject .. path traversal in sourcePath or targetName
+    expect(() =>
+      workspaceStore.importProjectAsset({
+        projectId: standalone.id,
+        sourcePath: `${srcDir}/../image-sources/hero-banner.png`,
+      }),
+    ).toThrow()
+    expect(() =>
+      workspaceStore.importProjectAsset({
+        projectId: standalone.id,
+        sourcePath: pngPath,
+        targetName: '../escape.png',
+      }),
+    ).toThrow()
+
+    // Reject symlink escaping its directory
+    const outsideDir = join(tempDir, 'outside-secret')
+    mkdirSync(outsideDir, { recursive: true })
+    const secretFile = join(outsideDir, 'secret.png')
+    writeFileSync(secretFile, pngBytes)
+    const escapingSymlink = join(srcDir, 'link-escape.png')
+    symlinkSync(secretFile, escapingSymlink)
+    expect(() =>
+      workspaceStore.importProjectAsset({
+        projectId: standalone.id,
+        sourcePath: escapingSymlink,
+      }),
+    ).toThrow(ERROR_CODES.SECURITY_VIOLATION)
   })
 })

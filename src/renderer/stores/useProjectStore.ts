@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import type { Artboard, ProjectMeta, ProjectTokens, ProjectTokensPatch } from '@shared/types/domain'
+import type {
+  Artboard,
+  ProjectAssetItem,
+  ProjectMeta,
+  ProjectTokens,
+  ProjectTokensPatch,
+} from '@shared/types/domain'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
 import { useAgentStore } from './useAgentStore'
@@ -10,6 +16,7 @@ interface ProjectState {
   currentProject: ProjectMeta | null
   recentProjects: ProjectMeta[]
   artboards: Artboard[]
+  assets: ProjectAssetItem[]
   activeArtboardId: string | null
   artboardRevisions: Record<string, number>
   loading: boolean
@@ -36,6 +43,8 @@ interface ProjectState {
   }) => void
   setArtboardLocalPosition: (artboardId: string, x: number, y: number) => void
   commitArtboardPosition: (artboardId: string, x: number, y: number) => Promise<void>
+  refreshProjectAssets: () => Promise<void>
+  importProjectAsset: (sourcePath: string) => Promise<ProjectAssetItem | null>
 }
 
 function applyProjectTokensCss(tokens: ProjectTokens): void {
@@ -57,6 +66,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   currentProject: null,
   recentProjects: [],
   artboards: [],
+  assets: [],
   activeArtboardId: null,
   artboardRevisions: {},
   loading: false,
@@ -66,15 +76,19 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const recent = await window.flyApi.project.listRecent()
     const first = recent[0]
     if (!first) {
-      set({ recentProjects: [], loading: false })
+      set({ recentProjects: [], assets: [], loading: false })
       return
     }
-    const artboards = await window.flyApi.canvas.listArtboards({ projectId: first.id })
+    const [artboards, assets] = await Promise.all([
+      window.flyApi.canvas.listArtboards({ projectId: first.id }),
+      window.flyApi.project.listAssets({ projectId: first.id }).catch(() => []),
+    ])
     applyProjectTokensCss(first.tokens)
     set({
       currentProject: first,
       recentProjects: recent,
       artboards,
+      assets,
       activeArtboardId: artboards[0]?.id ?? null,
       loading: false,
     })
@@ -90,9 +104,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         rootPath: input.rootPath,
         activeSkillSlug: input.activeSkillSlug ?? 'superdesign',
       })
-      const [recent, artboards] = await Promise.all([
+      const [recent, artboards, assets] = await Promise.all([
         window.flyApi.project.listRecent(),
         window.flyApi.canvas.listArtboards({ projectId: created.id }),
+        window.flyApi.project.listAssets({ projectId: created.id }).catch(() => []),
       ])
       const canvasState = useCanvasStore.getState()
       canvasState.exitInteractMode()
@@ -104,6 +119,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         currentProject: created,
         recentProjects: recent,
         artboards,
+        assets,
         activeArtboardId: artboards[0]?.id ?? null,
         loading: false,
       })
@@ -118,10 +134,11 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   openProject: async (projectId) => {
     set({ loading: true })
     try {
-      const [proj, artboards, recent] = await Promise.all([
+      const [proj, artboards, recent, assets] = await Promise.all([
         window.flyApi.project.open({ projectId }),
         window.flyApi.canvas.listArtboards({ projectId }),
         window.flyApi.project.listRecent(),
+        window.flyApi.project.listAssets({ projectId }).catch(() => []),
       ])
       const canvasState = useCanvasStore.getState()
       canvasState.exitInteractMode()
@@ -133,6 +150,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         currentProject: proj,
         recentProjects: recent,
         artboards,
+        assets,
         activeArtboardId: artboards[0]?.id ?? null,
         loading: false,
       })
@@ -286,5 +304,24 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const cur = get().currentProject
     if (!cur) return
     await window.flyApi.canvas.updatePosition({ projectId: cur.id, artboardId, x, y })
+  },
+
+  refreshProjectAssets: async () => {
+    const cur = get().currentProject
+    if (!cur) return
+    const assets = await window.flyApi.project.listAssets({ projectId: cur.id })
+    set({ assets })
+  },
+
+  importProjectAsset: async (sourcePath) => {
+    const cur = get().currentProject
+    if (!cur) return null
+    const imported = await window.flyApi.project.importAsset({
+      projectId: cur.id,
+      sourcePath,
+    })
+    const assets = await window.flyApi.project.listAssets({ projectId: cur.id })
+    set({ assets })
+    return imported
   },
 }))

@@ -128,10 +128,14 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
     ).toBe(false)
   })
 
-  it('maintains 100% zh/en translation key parity', () => {
+  it('maintains 100% zh/en translation key parity including Asset Pipeline keys', () => {
     const zhKeys = Object.keys(resources.zh.translation).sort()
     const enKeys = Object.keys(resources.en.translation).sort()
     expect(zhKeys).toEqual(enKeys)
+    expect(resources.zh.translation.assets_import_btn).toBeTruthy()
+    expect(resources.en.translation.assets_import_btn).toBeTruthy()
+    expect(resources.zh.translation.assets_copy_path).toBeTruthy()
+    expect(resources.en.translation.assets_copy_path).toBeTruthy()
   })
 
   it('never produces ProjectTokens mutation patch in Design Brief reset mode for both quickControls and fallback palette', () => {
