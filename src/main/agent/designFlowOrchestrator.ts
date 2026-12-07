@@ -800,6 +800,9 @@ export class DesignFlowOrchestrator {
       committed.bundles.map((b) => ({
         artboardId: b.artboard.id,
         html: b.html,
+        artifactTier: b.artboard.artifactTier,
+        artboardDir: this.deps.workspaceStore.getArtboardDir(params.projectId, b.artboard.id),
+        tokens: committed.meta.tokens,
       })),
       { assetsDir: this.deps.workspaceStore.getProjectAssetsDir(params.projectId) },
     )

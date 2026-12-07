@@ -1502,6 +1502,18 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+.artboard-tier-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
 .artboard-dim {
   font-size: 11px;
   color: var(--text-muted);

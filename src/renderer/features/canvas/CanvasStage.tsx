@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, GitFork, Play, Sparkles, Square, X } from 'lucide-react'
+import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
@@ -42,6 +42,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const rollbackSnapshot = useProjectStore((s) => s.rollbackSnapshot)
   const setArtboardLocalPosition = useProjectStore((s) => s.setArtboardLocalPosition)
   const commitArtboardPosition = useProjectStore((s) => s.commitArtboardPosition)
+  const reloadArtboardPreview = useProjectStore((s) => s.reloadArtboardPreview)
 
   const zoom = useCanvasStore((s) => s.zoom)
   const panX = useCanvasStore((s) => s.panX)
@@ -380,6 +381,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             ? `${previewBaseUrl}${ab.previewPath}${rev > 0 ? `?v=${rev}` : ''}`
             : undefined
           const originDisplay = isZh ? ab.originLabel : (ab.originLabelEn ?? ab.originLabel)
+          const tier = ab.artifactTier ?? 'static'
+          const tierLabel =
+            tier === 'app-runtime'
+              ? t('tier_app_runtime')
+              : tier === 'source-tree'
+                ? t('tier_source_tree')
+                : t('tier_static')
+          const tierTitle =
+            tier === 'app-runtime'
+              ? t('tier_badge_title_app_runtime')
+              : tier === 'source-tree'
+                ? t('tier_badge_title_source_tree')
+                : t('tier_badge_title_static')
 
           return (
             <section
@@ -412,6 +426,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   <span style={{ color: isActive ? 'var(--accent)' : undefined }}>
                     {isZh ? ab.title : ab.titleEn}
                   </span>
+                  <span
+                    className="artboard-tier-badge"
+                    title={tierTitle}
+                    data-testid={`artboard-tier-badge-${ab.id}`}
+                  >
+                    {tierLabel}
+                  </span>
                   {originDisplay && (
                     <span className="artboard-origin" title={originDisplay}>
                       {originDisplay}
@@ -423,6 +444,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 </div>
 
                 <div className="artboard-toolbar">
+                  {tier === 'app-runtime' && (
+                    <button
+                      type="button"
+                      className="ab-btn"
+                      title={t('title_reload_preview')}
+                      onClick={() => {
+                        reloadArtboardPreview(ab.id)
+                        showToast(
+                          t('toast_preview_reloaded', {
+                            name: isZh ? ab.title : ab.titleEn,
+                          }),
+                        )
+                      }}
+                      data-testid={`reload-preview-btn-${ab.id}`}
+                    >
+                      <RotateCw size={10} />
+                      <span>{t('btn_reload_preview')}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`ab-btn ${isInteract ? 'live-active' : ''}`}

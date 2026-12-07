@@ -1,0 +1,22 @@
+@import "tailwindcss" source("../");
+
+:root {
+  --proj-accent: #3b82f6;
+  --proj-radius: 10px;
+  --proj-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --proj-bg: #f8fafc;
+  --proj-surface: #ffffff;
+  --proj-text: #0f172a;
+  --proj-muted: #64748b;
+  --proj-border: rgba(15, 23, 42, 0.1);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  font-family: var(--proj-font);
+  background-color: var(--proj-bg);
+  color: var(--proj-text);
+}

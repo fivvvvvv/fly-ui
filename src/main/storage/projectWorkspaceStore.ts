@@ -31,6 +31,7 @@ import {
   resolveConfinedAssetFile,
 } from '../assets/assetValidation'
 import { createDemoArtboards, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from '../demo/demoProject'
+import { collectArtboardRelativeFiles, detectArtifactTier } from '../preview/artifactDetector'
 import {
   assertWithinDirectory,
   CasSnapshotStore,
@@ -406,7 +407,7 @@ export class ProjectWorkspaceStore {
     }
   }
 
-  listArtboards(projectId: string): Array<{ artboard: Artboard; html: string }> {
+  listArtboards(projectId: string): Array<{ artboard: Artboard; html: string; artboardDir?: string }> {
     const meta = this.getProjectMeta(projectId)
     if (!meta) {
       throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
@@ -420,26 +421,47 @@ export class ProjectWorkspaceStore {
       const legacy = this.database.readLegacyArtboards(projectId)
       const bundles = legacy.length > 0 ? legacy : createDemoArtboards(projectId)
       this.materializeArtboards(meta.rootPath, meta.mode, bundles)
-      return bundles.map((b) => ({
-        artboard: {
-          ...b.artboard,
-          artifactTier: b.artboard.artifactTier ?? 'static',
-        },
-        html: b.html,
-      }))
+      return bundles.map((b) => {
+        const abDir = this.artboardDirPath(meta.rootPath, meta.mode, b.artboard.id)
+        return {
+          artboard: {
+            ...b.artboard,
+            artifactTier: b.artboard.artifactTier ?? 'static',
+          },
+          html: b.html,
+          artboardDir: abDir,
+        }
+      })
     }
 
-    return diskMeta.artboards.map((ab) => {
+    let tierDirty = false
+    const syncedArtboards: Artboard[] = []
+    const result = diskMeta.artboards.map((ab) => {
+      const abDir = this.artboardDirPath(meta.rootPath, meta.mode, ab.id)
       const htmlPath = this.artboardHtmlPath(meta.rootPath, meta.mode, ab.id)
       const html = existsSync(htmlPath) ? readFileSync(htmlPath, 'utf8') : ''
+      const hasDiskFiles = collectArtboardRelativeFiles(abDir).length > 0
+      const resolvedTier = hasDiskFiles ? detectArtifactTier(abDir) : (ab.artifactTier ?? 'static')
+      if (ab.artifactTier !== resolvedTier) {
+        tierDirty = true
+      }
+      const nextAb: Artboard = {
+        ...ab,
+        artifactTier: resolvedTier,
+      }
+      syncedArtboards.push(nextAb)
       return {
-        artboard: {
-          ...ab,
-          artifactTier: ab.artifactTier ?? 'static',
-        },
+        artboard: nextAb,
         html,
+        artboardDir: abDir,
       }
     })
+
+    if (tierDirty) {
+      this.writeArtboardsJson(meta.rootPath, syncedArtboards)
+    }
+
+    return result
   }
 
   forkVariant(

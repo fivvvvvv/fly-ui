@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "templateDir": "template",
+  "cacheDir": ".vite-cache",
+  "packages": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "lucide-react": "1.87.0",
+    "vite": "8.4.1",
+    "@vitejs/plugin-react": "6.3.1",
+    "@tailwindcss/vite": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

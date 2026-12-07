@@ -43,6 +43,7 @@ interface ProjectState {
   }) => void
   setArtboardLocalPosition: (artboardId: string, x: number, y: number) => void
   commitArtboardPosition: (artboardId: string, x: number, y: number) => Promise<void>
+  reloadArtboardPreview: (artboardId: string) => void
   refreshProjectAssets: () => Promise<void>
   importProjectAsset: (sourcePath: string) => Promise<ProjectAssetItem | null>
 }
@@ -305,6 +306,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const cur = get().currentProject
     if (!cur) return
     await window.flyApi.canvas.updatePosition({ projectId: cur.id, artboardId, x, y })
+  },
+
+  reloadArtboardPreview: (artboardId) => {
+    set((s) => ({
+      artboardRevisions: {
+        ...s.artboardRevisions,
+        [artboardId]: (s.artboardRevisions[artboardId] ?? 0) + 1,
+      },
+    }))
   },
 
   refreshProjectAssets: async () => {
