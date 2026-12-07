@@ -718,4 +718,96 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
     ).toThrow()
     expect(workspaceStore.readArtboardFiles(proj.id, primary.id)['src/Aborted.tsx']).toBeUndefined()
   })
+
+  it('includes imported project assets/ in CAS snapshots and restores them on rollback and historical fork without harming sibling Variants', () => {
+    const proj = workspaceStore.createProject({
+      name: 'Asset Snapshot Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+
+    const srcDir = join(tempDir, 'snap-asset-src')
+    mkdirSync(srcDir, { recursive: true })
+    const heroV1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xaa, 0xbb, 0xcc, 0x01])
+    const logoV1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x11, 0x22, 0x33, 0x02])
+    const siblingAsset = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x44, 0x55, 0x66, 0x03])
+
+    const heroSrc = join(srcDir, 'hero.png')
+    const logoSrc = join(srcDir, 'logo.png')
+    const siblingSrc = join(srcDir, 'sibling-extra.png')
+    writeFileSync(heroSrc, heroV1)
+    writeFileSync(logoSrc, logoV1)
+    writeFileSync(siblingSrc, siblingAsset)
+
+    const importedHero = workspaceStore.importProjectAsset({
+      projectId: proj.id,
+      sourcePath: heroSrc,
+    })
+    const importedLogo = workspaceStore.importProjectAsset({
+      projectId: proj.id,
+      sourcePath: logoSrc,
+    })
+
+    const gen = workspaceStore.commitGeneratedArtboards({
+      projectId: proj.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '主画板',
+          titleEn: 'Primary Asset Board',
+          themeMode: 'light',
+          artifactTier: 'app-runtime',
+          html: '<html><body>Primary</body></html>',
+          files: {
+            'index.html': '<html><body>Primary</body></html>',
+            'src/App.tsx': `<img src="${importedHero.previewUrl}" />`,
+            'assets/local-only.png': Buffer.from([0x01, 0x02, 0x03]),
+          },
+        },
+        {
+          title: '并排 Variant',
+          titleEn: 'Parallel Variant',
+          themeMode: 'dark',
+          artifactTier: 'app-runtime',
+          html: '<html><body>Sibling</body></html>',
+          files: {
+            'index.html': '<html><body>Sibling</body></html>',
+            'src/Sibling.tsx': 'export const siblingKeep = true',
+          },
+        },
+      ],
+    })
+    const primary = gen.artboards.find((a) => a.titleEn === 'Primary Asset Board')!
+    const sibling = gen.artboards.find((a) => a.titleEn === 'Parallel Variant')!
+    const snapV1Id = primary.activeSnapshotId
+
+    const heroSha = createHash('sha256').update(heroV1).digest('hex')
+    expect(existsSync(join(proj.rootPath, '.fly-ui', 'snapshots', 'blobs', heroSha))).toBe(true)
+
+    // Import an extra asset for sibling and mutate/delete primary's snapshot assets
+    const importedSibling = workspaceStore.importProjectAsset({
+      projectId: proj.id,
+      sourcePath: siblingSrc,
+    })
+    const assetsDir = workspaceStore.getProjectAssetsDir(proj.id)
+    rmSync(join(assetsDir, importedHero.fileName), { force: true })
+    writeFileSync(join(assetsDir, importedLogo.fileName), Buffer.from('CORRUPTED_LOGO'))
+
+    // Rollback primary to snapV1Id -> restores deleted hero.png and mutated logo.png, preserves sibling files & sibling asset
+    workspaceStore.rollbackSnapshot(proj.id, primary.id, snapV1Id)
+    expect(readFileSync(join(assetsDir, importedHero.fileName)).equals(heroV1)).toBe(true)
+    expect(readFileSync(join(assetsDir, importedLogo.fileName)).equals(logoV1)).toBe(true)
+    expect(readFileSync(join(assetsDir, importedSibling.fileName)).equals(siblingAsset)).toBe(true)
+
+    const siblingFiles = workspaceStore.readArtboardFiles(proj.id, sibling.id)
+    expect(siblingFiles['src/Sibling.tsx'].toString('utf8')).toBe('export const siblingKeep = true')
+
+    // Delete hero.png again, then fork from historical snapV1Id -> restores hero.png and keeps forked artboard tree clean
+    rmSync(join(assetsDir, importedHero.fileName), { force: true })
+    const forked = workspaceStore.forkVariant(proj.id, primary.id, 'Asset Fork', snapV1Id)
+    expect(readFileSync(join(assetsDir, importedHero.fileName)).equals(heroV1)).toBe(true)
+    const forkedFiles = workspaceStore.readArtboardFiles(proj.id, forked.artboard.id)
+    expect(forkedFiles['assets/local-only.png']).toBeDefined()
+    expect(Object.keys(forkedFiles).some((k) => k.includes('__fly_project_assets__'))).toBe(false)
+  })
 })

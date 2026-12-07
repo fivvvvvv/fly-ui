@@ -10,8 +10,15 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { ERROR_CODES } from '@shared/constants/workbench'
+import {
+  assertWithinDirectory,
+  isPathWithin,
+  resolveRealOrNormalizedPath,
+} from '../utils/pathConfinement'
+
+export { assertWithinDirectory, isPathWithin, resolveRealOrNormalizedPath }
 
 export interface CasSnapshotEntry {
   snapshotId: string
@@ -64,42 +71,6 @@ export function normalizeSafeRelativePath(rawPath: string): string {
   return parts.join('/')
 }
 
-export function resolveRealOrNormalizedPath(targetPath: string): string {
-  const abs = resolve(targetPath)
-  const trailing: string[] = []
-  let probe = abs
-  while (!existsSync(probe)) {
-    const parent = dirname(probe)
-    if (parent === probe) break
-    trailing.unshift(probe.slice(parent.length).replace(/^[/\\]+/, ''))
-    probe = parent
-  }
-  let base = probe
-  try {
-    base = realpathSync(probe)
-  } catch {
-    base = resolve(probe)
-  }
-  return trailing.length > 0 ? join(base, ...trailing) : base
-}
-
-export function isPathWithin(baseDir: string, candidatePath: string): boolean {
-  const normBase = process.platform === 'win32' ? baseDir.toLowerCase() : baseDir
-  const normCand = process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath
-  return (
-    normCand === normBase ||
-    normCand.startsWith(normBase.endsWith(sep) ? normBase : `${normBase}${sep}`)
-  )
-}
-
-export function assertWithinDirectory(baseDir: string, targetPath: string): void {
-  const realBase = resolveRealOrNormalizedPath(baseDir)
-  const realTarget = resolveRealOrNormalizedPath(targetPath)
-  if (!isPathWithin(realBase, realTarget)) {
-    throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Path escapes workspace boundary`)
-  }
-}
-
 export function readDirectoryTreeMap(baseDir: string): Record<string, Buffer> {
   if (!existsSync(baseDir)) return {}
   const realBase = resolveRealOrNormalizedPath(baseDir)
@@ -118,7 +89,7 @@ export function readDirectoryTreeMap(baseDir: string): Record<string, Buffer> {
         } catch {
           throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Broken or escaping symlink "${rel}"`)
         }
-        if (!isPathWithin(realBase, linkReal)) {
+        if (!isPathWithin(linkReal, realBase)) {
           throw new Error(
             `${ERROR_CODES.SECURITY_VIOLATION}: Symlink "${rel}" escapes directory boundary`,
           )
@@ -164,7 +135,7 @@ export function replaceDirectoryTree(baseDir: string, files: Record<string, Buff
 
   for (const { rel, buf } of entries) {
     const full = join(baseDir, rel)
-    assertWithinDirectory(baseDir, full)
+    assertWithinDirectory(full, baseDir)
     writeBufferAtomic(full, buf)
   }
 }
@@ -199,6 +170,60 @@ function assertSafeSha256(hash: string): void {
 
 function snapshotCompositeKey(artboardId: string, snapshotId: string): string {
   return `${artboardId}:${snapshotId}`
+}
+
+export const PROJECT_ASSET_SNAPSHOT_PREFIX = '__fly_project_assets__/'
+
+export function splitSnapshotTree(files: Record<string, Buffer>): {
+  artboardFiles: Record<string, Buffer>
+  projectAssets: Record<string, Buffer>
+} {
+  const artboardFiles: Record<string, Buffer> = {}
+  const projectAssets: Record<string, Buffer> = {}
+  for (const [rawRel, buf] of Object.entries(files)) {
+    const rel = normalizeSafeRelativePath(rawRel)
+    if (rel.startsWith(PROJECT_ASSET_SNAPSHOT_PREFIX)) {
+      const assetRel = normalizeSafeRelativePath(rel.slice(PROJECT_ASSET_SNAPSHOT_PREFIX.length))
+      projectAssets[assetRel] = buf
+    } else {
+      artboardFiles[rel] = buf
+    }
+  }
+  return { artboardFiles, projectAssets }
+}
+
+export function combineSnapshotTree(
+  artboardFiles: Record<string, Buffer>,
+  projectAssets: Record<string, Buffer>,
+): Record<string, Buffer> {
+  const combined: Record<string, Buffer> = {}
+  for (const [rawRel, buf] of Object.entries(artboardFiles)) {
+    combined[normalizeSafeRelativePath(rawRel)] = buf
+  }
+  for (const [rawAssetRel, buf] of Object.entries(projectAssets)) {
+    const assetRel = normalizeSafeRelativePath(rawAssetRel)
+    combined[`${PROJECT_ASSET_SNAPSHOT_PREFIX}${assetRel}`] = buf
+  }
+  return combined
+}
+
+export function restoreProjectAssetsToDir(
+  assetsDir: string,
+  projectAssets: Record<string, Buffer>,
+  options?: { overwrite?: boolean },
+): void {
+  const entries = Object.entries(projectAssets)
+  if (entries.length === 0) return
+  mkdirSync(assetsDir, { recursive: true })
+  const overwrite = options?.overwrite !== false
+  for (const [rawRel, buf] of entries) {
+    const rel = normalizeSafeRelativePath(rawRel)
+    const dest = join(assetsDir, rel)
+    assertWithinDirectory(dest, assetsDir)
+    if (overwrite || !existsSync(dest)) {
+      writeBufferAtomic(dest, buf)
+    }
+  }
 }
 
 /**
@@ -292,11 +317,22 @@ export class CasSnapshotStore {
     return index.snapshots[snapshotCompositeKey(artboardId, snapshotId)] ?? null
   }
 
-  restoreSnapshotToDir(artboardId: string, snapshotId: string, targetDir: string): boolean {
+  restoreSnapshotToDir(
+    artboardId: string,
+    snapshotId: string,
+    targetDir: string,
+    options?: { projectAssetsDir?: string; overwriteExistingProjectAssets?: boolean },
+  ): boolean {
     const entry = this.getSnapshotEntry(artboardId, snapshotId)
     if (!entry) return false
     const files = this.materializeTreeFromHashes(entry.files)
-    replaceDirectoryTree(targetDir, files)
+    const { artboardFiles, projectAssets } = splitSnapshotTree(files)
+    replaceDirectoryTree(targetDir, artboardFiles)
+    if (options?.projectAssetsDir) {
+      restoreProjectAssetsToDir(options.projectAssetsDir, projectAssets, {
+        overwrite: options.overwriteExistingProjectAssets,
+      })
+    }
     return true
   }
 

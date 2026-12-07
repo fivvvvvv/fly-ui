@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
+import { buildProjectTokenDeclarations, escapeHtml } from '../utils/cssTokenStyles'
 import { collectArtboardRelativeFiles } from './artifactDetector'
 import { injectPreviewBridge } from './flyPreviewBridge'
 
@@ -55,15 +56,6 @@ interface RenderedSourceFile {
   highlightedHtml: string
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
 function highlightCodeLine(rawLine: string): string {
   const tokenRegex =
     /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g
@@ -107,8 +99,8 @@ function renderCodeLinesHtml(source: string): string {
 function renderInlineMarkdown(text: string): string {
   const escaped = escapeHtml(text)
   return escaped
-    .replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, (_m, code: string) => `<code class="md-inline-code">${code}</code>`)
+    .replace(/\*\*([^*]+)\*\*/g, (_m, bold: string) => `<strong>${bold}</strong>`)
 }
 
 function renderMarkdownHtml(source: string): string {
@@ -222,9 +214,7 @@ export function renderSourceTreeHtml(params: {
   <title>Source Tree Preview</title>
   <style>
     :root {
-      --proj-accent: ${params.tokens.accent};
-      --proj-radius: ${params.tokens.radius}px;
-      --proj-font: ${params.tokens.fontFamily};
+${buildProjectTokenDeclarations(params.tokens, '      ')}
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: #0d1117; color: #e6edf3; font-family: var(--proj-font), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; }

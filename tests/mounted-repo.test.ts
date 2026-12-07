@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -16,6 +16,7 @@ import type {
   RepoDevServerStatus,
   RepoInspectionResult,
 } from '@shared/types/domain'
+import { type AgentRuntimeOverlayState, reduceSandboxStreamOverlay } from '@shared/utils/agentPermissions'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { assertLoopbackUpstreamUrl, PreviewEngine } from '@main/preview/previewEngine'
 import { ensureGitignoreHasFlyUi, inspectLocalRepo } from '@main/project/repoInspector'
@@ -238,6 +239,18 @@ describe('Read-only Mounted Repo Inspector & .gitignore Protection', () => {
     expect(second.alreadyIgnored).toBe(true)
     expect(readFileSync(gitignorePath, 'utf8')).toBe('node_modules/\r\n# keep comment\r\ndist/\r\n.fly-ui/\r\n')
   })
+
+  it('rejects .gitignore symlinks escaping outside the repository boundary', () => {
+    const outerRoot = makeTempDir('fly-ui-gitignore-symlink-')
+    const repoDir = join(outerRoot, 'repo')
+    const outsideFile = join(outerRoot, 'outside-secret.txt')
+    mkdirSync(repoDir, { recursive: true })
+    writeFileSync(outsideFile, 'DO_NOT_MODIFY\n', 'utf8')
+    symlinkSync(outsideFile, join(repoDir, '.gitignore'))
+
+    expect(() => ensureGitignoreHasFlyUi(repoDir)).toThrow(ERROR_CODES.SECURITY_VIOLATION)
+    expect(readFileSync(outsideFile, 'utf8')).toBe('DO_NOT_MODIFY\n')
+  })
 })
 
 describe('Zero-Pollution project:mountRepo IPC & .fly-ui/ Isolation', () => {
@@ -329,10 +342,11 @@ describe('Zero-Pollution project:mountRepo IPC & .fly-ui/ Isolation', () => {
 function probeWsProxyUpgrade(
   baseUrl: string,
   path: string,
+  expectEcho = true,
 ): Promise<{ statusCode: number; acceptHeader: string | undefined; wsKey: string; echoText: string }> {
   return new Promise((resolve, reject) => {
     const url = new URL(baseUrl)
-    const wsKey = Buffer.from('fly-repo-proxy-ws').toString('base64')
+    const wsKey = Buffer.from('fly-repo-ws-key1').toString('base64')
     const req = http.request({
       host: url.hostname,
       port: Number(url.port),
@@ -349,6 +363,11 @@ function probeWsProxyUpgrade(
     req.on('upgrade', (res, socket, head) => {
       const acceptHeader = res.headers['sec-websocket-accept']
       const statusCode = res.statusCode ?? 0
+      if (!expectEcho) {
+        socket.destroy()
+        resolve({ statusCode, acceptHeader, wsKey, echoText: '' })
+        return
+      }
       const chunks: Buffer[] = head.length > 0 ? [head] : []
       socket.on('data', (d) => {
         chunks.push(d)
@@ -498,6 +517,100 @@ describe('PreviewEngine Strict Loopback Reverse Proxy (HTTP + WS + Anti-SSRF)', 
       })
     }
   })
+
+  it('coexists cleanly with active app-runtime Vite server and forwards Repo WS upgrades even without Referer', async () => {
+    const appDir = makeTempDir('fly-ui-coexist-app-')
+    mkdirSync(join(appDir, 'src'), { recursive: true })
+    writeFileSync(
+      join(appDir, 'index.html'),
+      '<!doctype html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+    )
+    writeFileSync(
+      join(appDir, 'src', 'main.tsx'),
+      'import App from "./App"; console.log(App);',
+    )
+    writeFileSync(
+      join(appDir, 'src', 'App.tsx'),
+      'export default function App() { return <div>Coexist</div> }',
+    )
+
+    const upstream = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><html><body>Repo Live</body></html>')
+    })
+    upstream.on('upgrade', (req, socket) => {
+      const key = req.headers['sec-websocket-key'] ?? ''
+      const accept = createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64')
+      socket.write(
+        `${[
+          'HTTP/1.1 101 Switching Protocols',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Accept: ${accept}`,
+          'Sec-WebSocket-Protocol: vite-hmr',
+          '',
+        ].join('\r\n')}\r\n`,
+      )
+      socket.on('end', () => socket.destroy())
+      socket.on('data', (buf) => {
+        if (buf.toString('utf8').includes('HMR_PING')) {
+          socket.write('HMR_PONG')
+        }
+      })
+    })
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()))
+    const upstreamPort = (upstream.address() as AddressInfo).port
+    const upstreamUrl = `http://127.0.0.1:${upstreamPort}`
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+      engine.activateProject('coexist-proj', [
+        {
+          artboardId: 'ab-app',
+          artifactTier: 'app-runtime',
+          artboardDir: appDir,
+          html: readFileSync(join(appDir, 'index.html'), 'utf8'),
+        },
+      ])
+      engine.registerRepoProxy('coexist-proj', upstreamUrl)
+
+      // Trigger app-runtime Vite server initialization so this.viteServer is active
+      const appRes = await fetch(`${baseUrl}/artboard/coexist-proj/ab-app/src/App.tsx`)
+      expect(appRes.status).toBe(200)
+      expect(engine.getViteRuntimeStatus().instanceCount).toBe(1)
+
+      // 1) /repo-preview/:id/... WS upgrade without Referer
+      const wsPrefixed = await probeWsProxyUpgrade(baseUrl, '/repo-preview/coexist-proj/__hmr')
+      expect(wsPrefixed.statusCode).toBe(101)
+      expect(wsPrefixed.echoText).toContain('HMR_PONG')
+
+      // 2) Non-prefixed Repo WS paths (e.g. /__hmr, /_next/webpack-hmr) without Referer while Vite is active!
+      const wsRootHmr = await probeWsProxyUpgrade(baseUrl, '/__hmr')
+      expect(wsRootHmr.statusCode).toBe(101)
+      expect(wsRootHmr.echoText).toContain('HMR_PONG')
+
+      const wsNextHmr = await probeWsProxyUpgrade(baseUrl, '/_next/webpack-hmr')
+      expect(wsNextHmr.statusCode).toBe(101)
+      expect(wsNextHmr.echoText).toContain('HMR_PONG')
+
+      // 3) app-runtime Vite's own HMR WS still upgrades cleanly
+      const viteClientText = await (await fetch(`${baseUrl}/@vite/client`)).text()
+      const tokenMatch = /wsToken\s*=\s*["']([^"']+)["']/.exec(viteClientText)
+      const viteWsPath = tokenMatch ? `/?token=${encodeURIComponent(tokenMatch[1])}` : '/'
+      const viteWs = await probeWsProxyUpgrade(baseUrl, viteWsPath, false)
+      expect(viteWs.statusCode).toBe(101)
+    } finally {
+      await engine.stop()
+      await new Promise<void>((resolve) => {
+        upstream.close(() => resolve())
+        upstream.closeAllConnections?.()
+      })
+    }
+  }, 15000)
 })
 
 function isProcessAlive(pid: number): boolean {
@@ -709,4 +822,154 @@ setInterval(() => {}, 60000);
       db.close()
     }
   }, 15000)
+
+  it('resolves startDevServer promptly when stopDevServer is called during waitForLoopbackTcpReady', async () => {
+    const userDataDir = makeTempDir('fly-ui-earlystop-ud-')
+    const repoDir = makeTempDir('fly-ui-earlystop-repo-')
+    // Reserve an unused loopback port so TCP readiness check has to poll
+    const tempProbe = http.createServer()
+    await new Promise<void>((r) => tempProbe.listen(0, '127.0.0.1', () => r()))
+    const unusedPort = (tempProbe.address() as AddressInfo).port
+    await new Promise<void>((r) => tempProbe.close(() => r()))
+
+    const markerFile = join(repoDir, '.url-printed')
+    writeFileSync(
+      join(repoDir, 'dev-slow-tcp.cjs'),
+      `const fs = require('node:fs');\nconsole.log('  Local: http://127.0.0.1:${unusedPort}/');\nfs.writeFileSync(${JSON.stringify(markerFile)}, '1');\nsetInterval(() => {}, 60000);\n`,
+    )
+    writeFileSync(
+      join(repoDir, 'package.json'),
+      JSON.stringify({
+        name: 'early-stop-repo',
+        scripts: { dev: 'node dev-slow-tcp.cjs' },
+      }),
+    )
+
+    const db = new AppDatabase({ dbPath: join(userDataDir, 'app.db'), defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockCipher)
+    const previewServer = new PreviewEngine()
+    await previewServer.start()
+    const ipc = new MockIpcRegistrar()
+
+    const runtime = registerIpcHandlers({
+      ipcMain: ipc,
+      database: db,
+      secretStore,
+      previewServer,
+      platform: process.platform,
+      userDataPath: userDataDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: userDataDir },
+      encryptionAvailable: true,
+    })
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, { trustMode: true })
+      const mounted = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_MOUNT_REPO, {
+        repoPath: repoDir,
+      })
+
+      const startPromise = ipc.invoke<RepoDevServerStatus>(IPC_CHANNELS.PROJECT_START_REPO_DEV, {
+        projectId: mounted.id,
+      })
+
+      // Wait until the child actually printed the loopback URL and entered waitForLoopbackTcpReady
+      const deadline = Date.now() + 2000
+      while (!existsSync(markerFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      expect(existsSync(markerFile)).toBe(true)
+      await new Promise((r) => setTimeout(r, 40))
+
+      const stopRes = await ipc.invoke<RepoDevServerStatus>(IPC_CHANNELS.PROJECT_STOP_REPO_DEV, {
+        projectId: mounted.id,
+      })
+      expect(stopRes.status).toBe('stopped')
+
+      // startDevServer MUST resolve (not hang indefinitely)
+      const raceResult = await Promise.race([
+        startPromise.then((st) => ({ resolved: true as const, status: st })),
+        new Promise<{ resolved: false }>((r) => setTimeout(() => r({ resolved: false }), 1000)),
+      ])
+      expect(raceResult.resolved).toBe(true)
+      if (raceResult.resolved) {
+        expect(raceResult.status.status).toBe('stopped')
+      }
+    } finally {
+      runtime?.repoDevManager?.stopAll?.()
+      await previewServer.stop()
+      db.close()
+    }
+  }, 10000)
+
+  it('cancels pending L2 Repo Dev approval cleanly via stopDevServer, emitting cancelled event and clearing pendingPermissions', async () => {
+    const userDataDir = makeTempDir('fly-ui-cancel-l2-ud-')
+    const repoDir = makeTempDir('fly-ui-cancel-l2-repo-')
+    writeFileSync(
+      join(repoDir, 'package.json'),
+      JSON.stringify({
+        name: 'cancel-l2-repo',
+        scripts: { dev: 'node -e "setInterval(()=>{},60000)"' },
+      }),
+    )
+
+    const db = new AppDatabase({ dbPath: join(userDataDir, 'app.db'), defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockCipher)
+    const previewServer = new PreviewEngine()
+    await previewServer.start()
+    const ipc = new MockIpcRegistrar()
+    const events: AgentStreamEvent[] = []
+
+    let overlayState: AgentRuntimeOverlayState = {
+      pendingPermissions: [],
+      runtimeProgress: null,
+    }
+
+    const runtime = registerIpcHandlers({
+      ipcMain: ipc,
+      database: db,
+      secretStore,
+      previewServer,
+      platform: process.platform,
+      userDataPath: userDataDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: userDataDir },
+      encryptionAvailable: true,
+      emitAgentEvent: (ev) => {
+        events.push(ev)
+        overlayState = reduceSandboxStreamOverlay(overlayState, ev)
+      },
+    })
+
+    try {
+      const mounted = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_MOUNT_REPO, {
+        repoPath: repoDir,
+      })
+
+      const startPromise = ipc.invoke<RepoDevServerStatus>(IPC_CHANNELS.PROJECT_START_REPO_DEV, {
+        projectId: mounted.id,
+      })
+      await new Promise((r) => setTimeout(r, 40))
+
+      const permEv = events.find((e) => e.type === 'permission_request')?.permissionRequest
+      expect(permEv).toBeDefined()
+      expect(overlayState.pendingPermissions).toHaveLength(1)
+
+      const stopRes = await ipc.invoke<RepoDevServerStatus>(IPC_CHANNELS.PROJECT_STOP_REPO_DEV, {
+        projectId: mounted.id,
+      })
+      expect(stopRes.status).toBe('stopped')
+
+      const startRes = await startPromise
+      expect(startRes.status).toBe('stopped')
+
+      const cancelEv = events.find(
+        (e) => e.type === 'cancelled' && e.runId === permEv!.runId,
+      )
+      expect(cancelEv).toBeDefined()
+      expect(overlayState.pendingPermissions).toHaveLength(0)
+    } finally {
+      runtime?.repoDevManager?.stopAll?.()
+      await previewServer.stop()
+      db.close()
+    }
+  }, 10000)
 })

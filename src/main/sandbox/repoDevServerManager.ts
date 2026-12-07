@@ -36,6 +36,8 @@ interface ManagedDevServerEntry {
   sandboxTempDir?: string
   abortController?: AbortController
   manualStop?: boolean
+  pendingRunId?: string
+  resolveEarlyStop?: (status: RepoDevServerStatus) => void
 }
 
 const ANSI_ESCAPE_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g')
@@ -104,11 +106,16 @@ function readPackageScript(repoRoot: string, scriptName: string): string | null 
   }
 }
 
-async function waitForLoopbackTcpReady(targetUrl: URL, timeoutMs = 4000): Promise<void> {
+async function waitForLoopbackTcpReady(
+  targetUrl: URL,
+  timeoutMs = 4000,
+  signal?: AbortSignal,
+): Promise<void> {
   const host = targetUrl.hostname.replace(/^\[|\]$/g, '')
   const port = Number(targetUrl.port || 80)
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (signal?.aborted) return
     const connected = await new Promise<boolean>((resolve) => {
       const sock = net.connect({ host, port })
       sock.once('connect', () => {
@@ -120,8 +127,17 @@ async function waitForLoopbackTcpReady(targetUrl: URL, timeoutMs = 4000): Promis
         resolve(false)
       })
     })
-    if (connected) return
-    await new Promise((r) => setTimeout(r, 40))
+    if (connected || signal?.aborted) return
+    await new Promise<void>((r) => {
+      const timer = setTimeout(r, 40)
+      if (signal) {
+        const onAbort = () => {
+          clearTimeout(timer)
+          r()
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    })
   }
 }
 
@@ -227,14 +243,17 @@ export class RepoDevServerManager {
         scriptName: chosenName,
         command: cmdLine,
       }
-      this.entries.set(input.projectId, {
+      const requestRunId = `repo-dev-${randomUUID().slice(0, 8)}`
+      const awaitingEntry: ManagedDevServerEntry = {
         status: awaitingStatus,
         abortController,
-      })
+        pendingRunId: requestRunId,
+      }
+      this.entries.set(input.projectId, awaitingEntry)
 
       const request: PermissionPromptRequest = {
         requestId: `perm-${randomUUID().slice(0, 8)}`,
-        runId: `repo-dev-${randomUUID().slice(0, 8)}`,
+        runId: requestRunId,
         tier: 'L2',
         operationKind: cmdEval.operationKind,
         target: meta.rootPath,
@@ -246,6 +265,10 @@ export class RepoDevServerManager {
       }
 
       const decision = await approvalManager.requestPermission(request, abortController.signal)
+      awaitingEntry.pendingRunId = undefined
+      if (awaitingEntry.manualStop || this.entries.get(input.projectId) !== awaitingEntry) {
+        return awaitingEntry.status
+      }
       if (decision === 'deny' || abortController.signal.aborted) {
         const deniedStatus: RepoDevServerStatus = {
           projectId: input.projectId,
@@ -296,8 +319,17 @@ export class RepoDevServerManager {
 
     return await new Promise<RepoDevServerStatus>((resolveStart) => {
       let settled = false
+      let startResolved = false
       let outputBuffer = ''
       let stderrTail = ''
+
+      const finishStart = (status: RepoDevServerStatus) => {
+        if (startResolved) return
+        startResolved = true
+        entry.resolveEarlyStop = undefined
+        resolveStart(status)
+      }
+      entry.resolveEarlyStop = finishStart
 
       const startupTimer = setTimeout(() => {
         if (settled) return
@@ -313,7 +345,7 @@ export class RepoDevServerManager {
           error: `Dev server timed out after ${this.startupTimeoutMs}ms without reporting a loopback URL`,
         }
         entry.status = timeoutStatus
-        resolveStart(timeoutStatus)
+        finishStart(timeoutStatus)
       }, this.startupTimeoutMs)
 
       const onOutputChunk = (chunk: Buffer, isStderr: boolean) => {
@@ -345,15 +377,21 @@ export class RepoDevServerManager {
             errorCode: ERROR_CODES.SECURITY_VIOLATION,
           }
           entry.status = errStatus
-          resolveStart(errStatus)
+          finishStart(errStatus)
           return
         }
 
         settled = true
         clearTimeout(startupTimer)
-        void waitForLoopbackTcpReady(validatedUrl)
+        void waitForLoopbackTcpReady(validatedUrl, 4000, abortController.signal)
           .then(() => {
             if (entry.manualStop || this.entries.get(input.projectId) !== entry) {
+              finishStart({
+                projectId: input.projectId,
+                status: 'stopped',
+                scriptName: chosenName,
+                command: cmdLine,
+              })
               return
             }
             const proxyPath = previewServer.registerRepoProxy(input.projectId, validatedUrl.origin)
@@ -367,9 +405,18 @@ export class RepoDevServerManager {
               pid: child.pid,
             }
             entry.status = runningStatus
-            resolveStart(runningStatus)
+            finishStart(runningStatus)
           })
           .catch((err) => {
+            if (entry.manualStop || this.entries.get(input.projectId) !== entry) {
+              finishStart({
+                projectId: input.projectId,
+                status: 'stopped',
+                scriptName: chosenName,
+                command: cmdLine,
+              })
+              return
+            }
             const errStatus: RepoDevServerStatus = {
               projectId: input.projectId,
               status: 'error',
@@ -378,7 +425,7 @@ export class RepoDevServerManager {
               error: err instanceof Error ? err.message : String(err),
             }
             entry.status = errStatus
-            resolveStart(errStatus)
+            finishStart(errStatus)
           })
       }
 
@@ -399,7 +446,7 @@ export class RepoDevServerManager {
         entry.status = errStatus
         if (!settled) {
           settled = true
-          resolveStart(errStatus)
+          finishStart(errStatus)
         }
       })
 
@@ -424,7 +471,7 @@ export class RepoDevServerManager {
                 error: stderrTail.trim() || `Dev server exited prematurely with code ${code ?? 'null'}`,
               }
           entry.status = exitStatus
-          resolveStart(exitStatus)
+          finishStart(exitStatus)
           return
         }
         if (entry.manualStop) {
@@ -447,6 +494,18 @@ export class RepoDevServerManager {
     })
   }
 
+  private cancelPendingApprovalIfAny(entry: ManagedDevServerEntry): void {
+    const pendingRunId = entry.pendingRunId
+    if (!pendingRunId) return
+    entry.pendingRunId = undefined
+    this.options.approvalManager.cancelRunPermissions(pendingRunId)
+    this.options.approvalManager.emitCancelled(
+      pendingRunId,
+      '已取消仓库开发服务 L2 审批',
+      'Cancelled repository dev server L2 approval',
+    )
+  }
+
   async stopDevServer(projectId: string): Promise<RepoDevServerStatus> {
     const entry = this.entries.get(projectId)
     this.options.previewServer.unregisterRepoProxy(projectId)
@@ -455,6 +514,7 @@ export class RepoDevServerManager {
     }
 
     entry.manualStop = true
+    this.cancelPendingApprovalIfAny(entry)
     entry.abortController?.abort()
 
     const child = entry.child
@@ -478,6 +538,7 @@ export class RepoDevServerManager {
     }
     entry.status = stoppedStatus
     entry.child = undefined
+    entry.resolveEarlyStop?.(stoppedStatus)
     return stoppedStatus
   }
 
@@ -500,18 +561,21 @@ export class RepoDevServerManager {
     this.options.previewServer.unregisterRepoProxy(projectId)
     if (!entry) return
     entry.manualStop = true
+    this.cancelPendingApprovalIfAny(entry)
     entry.abortController?.abort()
     if (entry.child) {
       killProcessTree(entry.child, this.options.platform)
       entry.child = undefined
     }
     this.cleanupEntryResources(entry)
-    entry.status = {
+    const stoppedStatus: RepoDevServerStatus = {
       projectId,
       status: 'stopped',
       scriptName: entry.status.scriptName,
       command: entry.status.command,
     }
+    entry.status = stoppedStatus
+    entry.resolveEarlyStop?.(stoppedStatus)
   }
 
   private cleanupEntryResources(entry: ManagedDevServerEntry): void {

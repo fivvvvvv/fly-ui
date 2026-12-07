@@ -1,5 +1,5 @@
 import { lookup, type LookupAddress, type LookupOptions } from 'node:dns'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, LookupFunction } from 'node:net'
 import { extname, join, posix, resolve } from 'node:path'
@@ -11,6 +11,8 @@ import { sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
 import { resolveConfinedAssetFile } from '../assets/assetValidation'
 import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideIconResolver'
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
+import { escapeHtmlText, injectProjectTokenStyleIntoHtml } from '../utils/cssTokenStyles'
+import { isPathWithin, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
 import { injectPreviewBridge } from './flyPreviewBridge'
 import { resolvePreviewRuntimeBase, resolveRuntimePackageAliases } from './previewRuntimeBase'
 import { renderSourceTreeHtml } from './sourceTreeRenderer'
@@ -74,6 +76,7 @@ interface ViteServerLike {
   transformIndexHtml: (url: string, html: string, originalUrl?: string) => Promise<string>
   close: () => Promise<void>
   config?: {
+    webSocketToken?: string
     server?: {
       fs?: {
         allow?: string[]
@@ -100,10 +103,6 @@ const VOID_HTML_TAGS = new Set([
 ])
 
 const SCRIPT_EXTS = ['.tsx', '.ts', '.jsx', '.js', '.mts', '.mjs']
-
-function escapeHtmlText(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
 
 function normalizePosixFsPath(fsPath: string): string {
   const normalized = fsPath.replace(/\\/g, '/')
@@ -385,7 +384,16 @@ export class PreviewEngine {
   private viteLoaded = false
   private viteProjectId: string | null = null
   private viteServer: ViteServerLike | null = null
-  private viteInitPromise: Promise<ViteServerLike> | null = null
+  private viteOpQueue: Promise<void> = Promise.resolve()
+
+  private enqueueViteOp<T>(op: () => Promise<T>): Promise<T> {
+    const next = this.viteOpQueue.then(op, op)
+    this.viteOpQueue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
 
   private key(projectId: string, artboardId: string): string {
     return `${projectId}/${artboardId}`
@@ -441,13 +449,13 @@ export class PreviewEngine {
       }
       this.pages.set(this.key(projectId, entry.artboardId), record)
       if (entry.artboardDir) {
-        this.dirToRecord.set(resolve(entry.artboardDir), record)
+        this.dirToRecord.set(resolveRealOrNormalizedPath(entry.artboardDir), record)
       }
     }
 
     if (projectChanged || !hasAppRuntime) {
       void this.closeViteServer()
-    } else if (this.viteServer) {
+    } else if (this.viteServer && this.viteProjectId === projectId) {
       this.syncViteFsAllowList()
     }
   }
@@ -490,7 +498,7 @@ export class PreviewEngine {
     }
     this.pages.set(k, record)
     if (record.artboardDir) {
-      this.dirToRecord.set(resolve(record.artboardDir), record)
+      this.dirToRecord.set(resolveRealOrNormalizedPath(record.artboardDir), record)
       if (this.viteServer) {
         this.syncViteFsAllowList()
       }
@@ -581,30 +589,19 @@ export class PreviewEngine {
     this.port = 0
   }
 
-  private async closeViteServer(): Promise<void> {
-    const pendingInit = this.viteInitPromise
-    const activeVite = this.viteServer
-    this.viteServer = null
-    this.viteInitPromise = null
-    this.viteProjectId = null
-
-    if (pendingInit && !activeVite) {
-      try {
-        const created = await pendingInit
-        await created.close()
-      } catch {
-        // ignore startup failure during teardown
+  private closeViteServer(): Promise<void> {
+    return this.enqueueViteOp(async () => {
+      const activeVite = this.viteServer
+      this.viteServer = null
+      this.viteProjectId = null
+      if (activeVite) {
+        try {
+          await activeVite.close()
+        } catch {
+          // ignore close error on teardown
+        }
       }
-      return
-    }
-
-    if (activeVite) {
-      try {
-        await activeVite.close()
-      } catch {
-        // ignore close error on teardown
-      }
-    }
+    })
   }
 
   private syncViteFsAllowList(): void {
@@ -612,7 +609,7 @@ export class PreviewEngine {
     if (!allowList) return
     for (const record of this.pages.values()) {
       if (record.artboardDir) {
-        const resolvedDir = resolve(record.artboardDir)
+        const resolvedDir = resolveRealOrNormalizedPath(record.artboardDir)
         if (!allowList.includes(resolvedDir)) {
           allowList.push(resolvedDir)
         }
@@ -620,44 +617,54 @@ export class PreviewEngine {
     }
   }
 
-  private async ensureViteServer(projectId: string): Promise<ViteServerLike> {
+  private ensureViteServer(projectId: string): Promise<ViteServerLike> {
     if (this.viteServer && this.viteProjectId === projectId) {
-      return this.viteServer
-    }
-    if (this.viteInitPromise && this.viteProjectId === projectId) {
-      return this.viteInitPromise
+      return Promise.resolve(this.viteServer)
     }
 
-    if (this.viteServer || this.viteInitPromise) {
-      await this.closeViteServer()
-    }
-
-    this.viteProjectId = projectId
-    const initPromise = this.createViteServerForProject(projectId)
-    this.viteInitPromise = initPromise
-
-    try {
-      const server = await initPromise
-      if (this.viteInitPromise !== initPromise || this.activeProjectId !== projectId) {
-        await server.close()
-        throw new Error('Preview project switched while Vite server was initializing')
+    return this.enqueueViteOp(async () => {
+      if (this.viteServer && this.viteProjectId === projectId) {
+        return this.viteServer
       }
-      this.viteServer = server
-      this.viteInitPromise = null
-      return server
-    } catch (err) {
-      if (this.viteInitPromise === initPromise) {
-        this.viteInitPromise = null
+
+      if (this.viteServer) {
+        const prevVite = this.viteServer
+        this.viteServer = null
         this.viteProjectId = null
+        try {
+          await prevVite.close()
+        } catch {
+          // ignore close error before switching Vite project
+        }
       }
-      throw err
-    }
+
+      if (this.activeProjectId !== projectId) {
+        throw new Error('Preview project switched before Vite server initialization')
+      }
+
+      this.viteProjectId = projectId
+      try {
+        const server = await this.createViteServerForProject(projectId)
+        if (this.activeProjectId !== projectId) {
+          await server.close()
+          this.viteProjectId = null
+          throw new Error('Preview project switched while Vite server was initializing')
+        }
+        this.viteServer = server
+        return server
+      } catch (err) {
+        if (this.viteProjectId === projectId && !this.viteServer) {
+          this.viteProjectId = null
+        }
+        throw err
+      }
+    })
   }
 
   private findRecordForFile(filePath: string): InternalArtboardRecord | null {
-    const cleanPath = resolve(filePath.split('?')[0] ?? filePath)
+    const cleanPath = resolveRealOrNormalizedPath(filePath.split('?')[0] ?? filePath)
     for (const [dirPath, record] of this.dirToRecord.entries()) {
-      if (cleanPath === dirPath || cleanPath.startsWith(`${dirPath}/`) || cleanPath.startsWith(`${dirPath}\\`)) {
+      if (isPathWithin(cleanPath, dirPath)) {
         return record
       }
     }
@@ -676,7 +683,7 @@ export class PreviewEngine {
     const artboardAllowDirs = new Set<string>(allowDirs)
     for (const record of this.pages.values()) {
       if (record.projectId === projectId && record.artboardDir) {
-        artboardAllowDirs.add(resolve(record.artboardDir))
+        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir))
       }
     }
 
@@ -702,23 +709,7 @@ export class PreviewEngine {
           server.middlewares.use((err, req, res, _next) => {
             if (!err || res.headersSent) return
             const msg = err instanceof Error ? err.message : String(err)
-            const reqPath = (req.url ?? '').split('?')[0] ?? ''
-            const ext = extname(reqPath).toLowerCase()
-            if (ext === '.css') {
-              res.writeHead(200, {
-                'Content-Type': 'text/css; charset=utf-8',
-                'Cache-Control': 'no-store',
-                'X-Fly-Compile-Error': '1',
-              })
-              res.end(`/* Fly-UI CSS compile error: ${msg.replace(/\*\//g, '* /')} */`)
-              return
-            }
-            res.writeHead(200, {
-              'Content-Type': 'application/javascript; charset=utf-8',
-              'Cache-Control': 'no-store',
-              'X-Fly-Compile-Error': '1',
-            })
-            res.end(buildCompileErrorOverlayModule(msg))
+            this.sendCompileErrorResponse(res, req.url ?? '', msg)
           })
         }
       },
@@ -740,11 +731,8 @@ export class PreviewEngine {
         const record = m ? this.pages.get(this.key(m[1], m[2])) : undefined
 
         let out = inlineLucideIconsInHtml(html)
-        if (record && !out.includes('--proj-accent')) {
-          const tokenStyle = `<style id="fly-proj-tokens">:root{--proj-accent:${record.tokens.accent};--proj-radius:${record.tokens.radius}px;--proj-font:${record.tokens.fontFamily};}</style>`
-          out = /<\/head>/i.test(out)
-            ? out.replace(/<\/head>/i, `${tokenStyle}</head>`)
-            : `${tokenStyle}\n${out}`
+        if (record) {
+          out = injectProjectTokenStyleIntoHtml(out, record.tokens)
         }
         return injectPreviewBridge(out, artboardId)
       },
@@ -788,22 +776,36 @@ export class PreviewEngine {
     if (!cleanSub || cleanSub.includes('..') || cleanSub.includes('\\')) {
       return null
     }
-    const baseDir = resolve(artboardDir)
-    const direct = resolve(baseDir, cleanSub)
-    if (
-      direct !== baseDir &&
-      !direct.startsWith(`${baseDir}/`) &&
-      !direct.startsWith(`${baseDir}\\`)
-    ) {
+    let realBase: string
+    try {
+      realBase = realpathSync(artboardDir)
+    } catch {
       return null
     }
-    if (existsSync(direct) && statSync(direct).isFile()) {
-      return direct
+    const baseDir = resolve(artboardDir)
+    const direct = resolve(baseDir, cleanSub)
+    if (!isPathWithin(direct, realBase)) {
+      return null
+    }
+    const resolveConfinedFile = (candidate: string): string | null => {
+      try {
+        const realCandidate = realpathSync(candidate)
+        if (!isPathWithin(realCandidate, realBase)) {
+          return null
+        }
+        return statSync(realCandidate).isFile() ? realCandidate : null
+      } catch {
+        return null
+      }
+    }
+    const directReal = resolveConfinedFile(direct)
+    if (directReal) {
+      return directReal
     }
     for (const ext of SCRIPT_EXTS) {
-      const candidate = `${direct}${ext}`
-      if (existsSync(candidate) && statSync(candidate).isFile()) {
-        return candidate
+      const candidateReal = resolveConfinedFile(`${direct}${ext}`)
+      if (candidateReal) {
+        return candidateReal
       }
     }
     return null
@@ -854,6 +856,10 @@ export class PreviewEngine {
       return
     }
 
+    const hasActiveAppVite = Boolean(
+      this.viteServer && this.viteProjectId === this.activeProjectId,
+    )
+
     const isKnownLocalRoute =
       pathname.startsWith('/assets/') ||
       pathname.startsWith('/__fly_assets/') ||
@@ -862,7 +868,7 @@ export class PreviewEngine {
       const activeProxy = this.repoProxies.get(this.activeProjectId)
       const referer = typeof req.headers.referer === 'string' ? req.headers.referer : ''
       const fromRepoProxy = referer.includes(`/repo-preview/${this.activeProjectId}`)
-      if (activeProxy && (fromRepoProxy || !this.viteServer)) {
+      if (activeProxy && (fromRepoProxy || !hasActiveAppVite)) {
         if (!ALLOWED_PROXY_METHODS.has(method)) {
           res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
           res.end('Method Not Allowed')
@@ -933,7 +939,7 @@ export class PreviewEngine {
     }
 
     // Vite internal endpoints (/@vite/client, /@react-refresh, /@fs/*, /@id/*, /node_modules/*, etc.)
-    if (this.viteServer && this.activeProjectId) {
+    if (hasActiveAppVite && this.activeProjectId) {
       await this.delegateToViteMiddleware(req, res, this.activeProjectId, pathname)
       return
     }
@@ -1068,6 +1074,27 @@ export class PreviewEngine {
     }
   }
 
+  private sendCompileErrorResponse(res: ServerResponse, rawPath: string, message: string): void {
+    if (res.headersSent) return
+    const reqPath = rawPath.split('?')[0] ?? ''
+    const ext = extname(reqPath).toLowerCase()
+    if (ext === '.css') {
+      res.writeHead(200, {
+        'Content-Type': 'text/css; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Fly-Compile-Error': '1',
+      })
+      res.end(`/* Fly-UI CSS compile error: ${message.replace(/\*\//g, () => '* /')} */`)
+      return
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Fly-Compile-Error': '1',
+    })
+    res.end(buildCompileErrorOverlayModule(message))
+  }
+
   private async delegateToViteMiddleware(
     req: IncomingMessage,
     res: ServerResponse,
@@ -1080,22 +1107,7 @@ export class PreviewEngine {
         vite.middlewares(req, res, (err?: unknown) => {
           if (err && !res.headersSent) {
             const msg = err instanceof Error ? err.message : String(err)
-            const ext = extname(subpath.split('?')[0] ?? '').toLowerCase()
-            if (ext === '.css') {
-              res.writeHead(200, {
-                'Content-Type': 'text/css; charset=utf-8',
-                'Cache-Control': 'no-store',
-                'X-Fly-Compile-Error': '1',
-              })
-              res.end(`/* Fly-UI CSS compile error: ${msg.replace(/\*\//g, '* /')} */`)
-            } else {
-              res.writeHead(200, {
-                'Content-Type': 'application/javascript; charset=utf-8',
-                'Cache-Control': 'no-store',
-                'X-Fly-Compile-Error': '1',
-              })
-              res.end(buildCompileErrorOverlayModule(msg))
-            }
+            this.sendCompileErrorResponse(res, subpath, msg)
           } else if (!res.headersSent) {
             res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
             res.end('Not Found')
@@ -1104,15 +1116,8 @@ export class PreviewEngine {
         })
       })
     } catch (err) {
-      if (!res.headersSent) {
-        const msg = err instanceof Error ? err.message : String(err)
-        res.writeHead(200, {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Fly-Compile-Error': '1',
-        })
-        res.end(buildCompileErrorOverlayModule(msg))
-      }
+      const msg = err instanceof Error ? err.message : String(err)
+      this.sendCompileErrorResponse(res, subpath, msg)
     }
   }
 
@@ -1282,7 +1287,20 @@ export class PreviewEngine {
     } else if (this.activeProjectId && this.repoProxies.has(this.activeProjectId)) {
       const referer = typeof req.headers.referer === 'string' ? req.headers.referer : ''
       const fromRepoProxy = referer.includes(`/repo-preview/${this.activeProjectId}`)
-      if (!this.viteServer || fromRepoProxy) {
+      const hasActiveAppVite = Boolean(
+        this.viteServer && this.viteProjectId === this.activeProjectId,
+      )
+      const protocol = String(req.headers['sec-websocket-protocol'] ?? '')
+      const isViteHmrPath =
+        hasActiveAppVite &&
+        rawPathname === '/' &&
+        (protocol === 'vite-hmr' || protocol === 'vite-ping')
+      const reqToken = new URLSearchParams(rawQuery.replace(/^\?/, '')).get('token')
+      const appViteToken = this.viteServer?.config?.webSocketToken
+      const matchesAppVite =
+        isViteHmrPath && (!appViteToken || !reqToken || reqToken === appViteToken)
+
+      if (fromRepoProxy || !hasActiveAppVite || !matchesAppVite) {
         targetProjectId = this.activeProjectId
         upstreamPath = rawUrl
       }

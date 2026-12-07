@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { extname, resolve, sep } from 'node:path'
+import { extname, resolve } from 'node:path'
+import { isPathWithin } from '../utils/pathConfinement'
 
 export const MAX_PROJECT_ASSET_BYTES = 10 * 1024 * 1024 // 10 MiB
 
@@ -27,10 +28,7 @@ export function isRealPathWithin(
   baseRealDir: string,
   platform = process.platform,
 ): boolean {
-  const normCandidate = platform === 'win32' ? candidateRealPath.toLowerCase() : candidateRealPath
-  const normBase = platform === 'win32' ? baseRealDir.toLowerCase() : baseRealDir
-  const prefix = normBase.endsWith(sep) ? normBase : `${normBase}${sep}`
-  return normCandidate.startsWith(prefix)
+  return isPathWithin(candidateRealPath, baseRealDir, { platform, strict: true })
 }
 
 /**

@@ -2,34 +2,15 @@ import type {
   ArtifactEngineChoice,
   DesignBriefDraft,
   ProjectTokensPatch,
-  RepoFrameworkId,
   SkillPresetQuickControl,
 } from '@shared/types/domain'
+import { resolveDefaultArtifactEngine } from '@shared/utils/workbenchMath'
+
+export { resolveDefaultArtifactEngine }
 
 export interface BriefControlUpdateResult {
   briefPatch: Partial<DesignBriefDraft>
   tokenPatch: ProjectTokensPatch | null
-}
-
-const APP_RUNTIME_REPO_FRAMEWORKS = new Set<RepoFrameworkId>([
-  'vite-react',
-  'react',
-  'nextjs',
-])
-
-/**
- * Resolve default artifact engine for Design Brief.
- * Mounted React/Next/Vite repositories default to `app-runtime` to match repo stack;
- * standalone projects default to `auto`.
- */
-export function resolveDefaultArtifactEngine(
-  projectMode: 'standalone' | 'repo' | undefined,
-  repoFramework?: RepoFrameworkId,
-): ArtifactEngineChoice {
-  if (projectMode === 'repo' && repoFramework && APP_RUNTIME_REPO_FRAMEWORKS.has(repoFramework)) {
-    return 'app-runtime'
-  }
-  return 'auto'
 }
 
 /**

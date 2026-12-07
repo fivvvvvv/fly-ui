@@ -5,6 +5,10 @@ import type { ArtifactEngineChoice, ArtifactTier, ProjectTokens } from '@shared/
 import { resolvePreviewRuntimeBase } from '../preview/previewRuntimeBase'
 import { normalizeSafeRelativePath } from '../storage/casSnapshotStore'
 import {
+  buildProjectTokenRootCssBlock,
+  replaceProjectTokenCssDeclarations,
+} from '../utils/cssTokenStyles'
+import {
   sanitizeAppRuntimeHtml,
   sanitizeSelfContainedHtml,
   sanitizeSourceAssetReferences,
@@ -88,43 +92,20 @@ function readRuntimeTemplateFile(relPath: string, fallback: string): string {
   return fallback
 }
 
-function buildCssTokenVariablesBlock(tokens: ProjectTokens): string {
-  return [
-    ':root {',
-    `  --proj-accent: ${tokens.accent};`,
-    `  --proj-radius: ${tokens.radius}px;`,
-    `  --proj-font: ${tokens.fontFamily};`,
-    `  --proj-bg: ${tokens.colors.background};`,
-    `  --proj-surface: ${tokens.colors.surface};`,
-    `  --proj-text: ${tokens.colors.text};`,
-    `  --proj-muted: ${tokens.colors.muted};`,
-    `  --proj-border: ${tokens.colors.border};`,
-    '}',
-  ].join('\n')
-}
-
 function normalizeEntryCss(rawCss: string, tokens: ProjectTokens): string {
   let css = rawCss
   if (/@import\s+["']tailwindcss["']\s*;/i.test(css)) {
     css = css.replace(
       /@import\s+["']tailwindcss["']\s*;/gi,
-      '@import "tailwindcss" source("../");',
+      () => '@import "tailwindcss" source("../");',
     )
   } else if (!css.includes('@import "tailwindcss"')) {
     css = `@import "tailwindcss" source("../");\n\n${css}`
   }
 
-  const tokenBlock = buildCssTokenVariablesBlock(tokens)
+  const tokenBlock = buildProjectTokenRootCssBlock(tokens)
   if (/--proj-accent\s*:/.test(css)) {
-    css = css
-      .replace(/(--proj-accent\s*:\s*)[^;]+;/g, `$1${tokens.accent};`)
-      .replace(/(--proj-radius\s*:\s*)[^;]+;/g, `$1${tokens.radius}px;`)
-      .replace(/(--proj-font\s*:\s*)[^;]+;/g, `$1${tokens.fontFamily};`)
-      .replace(/(--proj-bg\s*:\s*)[^;]+;/g, `$1${tokens.colors.background};`)
-      .replace(/(--proj-surface\s*:\s*)[^;]+;/g, `$1${tokens.colors.surface};`)
-      .replace(/(--proj-text\s*:\s*)[^;]+;/g, `$1${tokens.colors.text};`)
-      .replace(/(--proj-muted\s*:\s*)[^;]+;/g, `$1${tokens.colors.muted};`)
-      .replace(/(--proj-border\s*:\s*)[^;]+;/g, `$1${tokens.colors.border};`)
+    css = replaceProjectTokenCssDeclarations(css, tokens)
   } else {
     css = `${css.trimEnd()}\n\n${tokenBlock}\n`
   }

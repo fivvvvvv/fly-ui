@@ -19,7 +19,7 @@ import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
 
-const FRAMEWORK_LABELS: Record<RepoFrameworkId, string> = {
+const FRAMEWORK_LABELS: Record<Exclude<RepoFrameworkId, 'unknown'>, string> = {
   nextjs: 'Next.js',
   'vite-react': 'Vite + React',
   react: 'React',
@@ -29,7 +29,6 @@ const FRAMEWORK_LABELS: Record<RepoFrameworkId, string> = {
   nuxt: 'Nuxt',
   angular: 'Angular',
   vite: 'Vite',
-  unknown: 'Custom / Web',
 }
 
 export const NewProjectModal: React.FC = () => {
@@ -371,7 +370,10 @@ export const NewProjectModal: React.FC = () => {
 
                   <div className="repo-probe-badges">
                     <span className="tag" data-testid="repo-probe-framework">
-                      {t('repo_inspect_framework')}: {FRAMEWORK_LABELS[inspection.framework]}
+                      {t('repo_inspect_framework')}:{' '}
+                      {inspection.framework === 'unknown'
+                        ? t('repo_framework_unknown')
+                        : FRAMEWORK_LABELS[inspection.framework]}
                     </span>
                     <span className="tag" data-testid="repo-probe-pm">
                       {t('repo_inspect_pm')}: {inspection.packageManager}

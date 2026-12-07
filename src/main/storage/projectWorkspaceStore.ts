@@ -35,10 +35,13 @@ import { collectArtboardRelativeFiles, detectArtifactTier } from '../preview/art
 import {
   assertWithinDirectory,
   CasSnapshotStore,
+  combineSnapshotTree,
   computeTreeHashes,
   normalizeSafeRelativePath,
   readDirectoryTreeMap,
   replaceDirectoryTree,
+  restoreProjectAssetsToDir,
+  splitSnapshotTree,
   treesEqual,
   writeBufferAtomic,
   writeFileAtomic,
@@ -392,7 +395,7 @@ export class ProjectWorkspaceStore {
     for (const [rawRel, content] of Object.entries(files)) {
       const rel = normalizeSafeRelativePath(rawRel)
       const full = join(dir, rel)
-      assertWithinDirectory(dir, full)
+      assertWithinDirectory(full, dir)
       normalized[rel] = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
     }
     if (opts?.replace) {
@@ -401,7 +404,7 @@ export class ProjectWorkspaceStore {
       mkdirSync(dir, { recursive: true })
       for (const [rel, buf] of Object.entries(normalized)) {
         const full = join(dir, rel)
-        assertWithinDirectory(dir, full)
+        assertWithinDirectory(full, dir)
         writeBufferAtomic(full, buf)
       }
     }
@@ -492,6 +495,7 @@ export class ProjectWorkspaceStore {
     let sourceSnap: Snapshot | undefined
     let forkFiles: Record<string, Buffer>
     const sourceDir = this.artboardDirPath(meta.rootPath, meta.mode, source.id)
+    const assetsDir = this.assetsBaseDir(meta.rootPath, meta.mode)
 
     if (snapshotId) {
       sourceSnap = source.snapshots.find((s) => s.id === snapshotId)
@@ -500,7 +504,10 @@ export class ProjectWorkspaceStore {
       }
       const casEntry = cas.getSnapshotEntry(source.id, snapshotId)
       if (casEntry) {
-        forkFiles = cas.materializeTreeFromHashes(casEntry.files)
+        const materialized = cas.materializeTreeFromHashes(casEntry.files)
+        const split = splitSnapshotTree(materialized)
+        forkFiles = split.artboardFiles
+        restoreProjectAssetsToDir(assetsDir, split.projectAssets, { overwrite: false })
       } else {
         const diskFiles = readDirectoryTreeMap(sourceDir)
         forkFiles =
@@ -574,7 +581,11 @@ export class ProjectWorkspaceStore {
 
     const newAbDir = this.artboardDirPath(meta.rootPath, meta.mode, newId)
     replaceDirectoryTree(newAbDir, forkFiles)
-    cas.saveSnapshot(newId, forkSnapId, forkFiles)
+    cas.saveSnapshot(
+      newId,
+      forkSnapId,
+      combineSnapshotTree(forkFiles, this.readProjectAssetsTreeMap(meta)),
+    )
 
     const nextList = [...items.map((item) => item.artboard), forked]
     this.writeArtboardsJson(meta.rootPath, nextList)
@@ -608,6 +619,58 @@ export class ProjectWorkspaceStore {
     return true
   }
 
+  createSnapshot(
+    projectId: string,
+    artboardId: string,
+    options?: { label?: string; labelEn?: string; reason?: string },
+  ): Snapshot {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const items = this.listArtboards(projectId)
+    const target = items.find((item) => item.artboard.id === artboardId)
+    if (!target) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Artboard ${artboardId} not found`)
+    }
+
+    const cas = new CasSnapshotStore(meta.rootPath)
+    cas.migrateLegacyPhase2Snapshots()
+
+    const abDir = this.artboardDirPath(meta.rootPath, meta.mode, artboardId)
+    const abTree = readDirectoryTreeMap(abDir)
+    const snapshotTree = combineSnapshotTree(
+      Object.keys(abTree).length > 0 ? abTree : { 'index.html': Buffer.from(target.html, 'utf8') },
+      this.readProjectAssetsTreeMap(meta),
+    )
+
+    const snapId = `snap-${randomUUID().slice(0, 6)}`
+    const idxNum = target.artboard.snapshots.length + 1
+    const snap: Snapshot = {
+      id: snapId,
+      artboardId,
+      label: options?.label ?? `#${idxNum} 手动存档`,
+      labelEn: options?.labelEn ?? `#${idxNum} Snapshot`,
+      reason: options?.reason ?? 'Manual Snapshot',
+      timestamp: new Date().toTimeString().slice(0, 5),
+      accentHex: meta.tokens.accent,
+      radiusPx: meta.tokens.radius,
+    }
+
+    cas.saveSnapshot(artboardId, snapId, snapshotTree)
+    const updatedArtboard: Artboard = {
+      ...target.artboard,
+      snapshots: [...target.artboard.snapshots, snap],
+      activeSnapshotId: snapId,
+    }
+    const next = items.map((item) =>
+      item.artboard.id === artboardId ? updatedArtboard : item.artboard,
+    )
+    this.writeArtboardsJson(meta.rootPath, next)
+    this.touchUpdatedAt(meta)
+    return snap
+  }
+
   rollbackSnapshot(projectId: string, artboardId: string, snapshotId: string): Artboard {
     const meta = this.getProjectMeta(projectId)
     if (!meta) {
@@ -627,7 +690,9 @@ export class ProjectWorkspaceStore {
     cas.migrateLegacyPhase2Snapshots()
 
     const abDir = this.artboardDirPath(meta.rootPath, meta.mode, artboardId)
-    const currentTree = readDirectoryTreeMap(abDir)
+    const assetsDir = this.assetsBaseDir(meta.rootPath, meta.mode)
+    const currentAbTree = readDirectoryTreeMap(abDir)
+    const currentTree = combineSnapshotTree(currentAbTree, this.readProjectAssetsTreeMap(meta))
     const currentHashes = computeTreeHashes(currentTree)
     const activeEntry = cas.getSnapshotEntry(artboardId, target.artboard.activeSnapshotId)
     const targetEntry = cas.getSnapshotEntry(artboardId, snapshotId)
@@ -659,7 +724,10 @@ export class ProjectWorkspaceStore {
     }
 
     if (targetEntry) {
-      cas.restoreSnapshotToDir(artboardId, snapshotId, abDir)
+      cas.restoreSnapshotToDir(artboardId, snapshotId, abDir, {
+        projectAssetsDir: assetsDir,
+        overwriteExistingProjectAssets: true,
+      })
     }
 
     const updatedArtboard: Artboard = {
@@ -854,10 +922,11 @@ export class ProjectWorkspaceStore {
             ? prevDirFiles
             : { 'index.html': Buffer.from(targetEntry.html, 'utf8') }
         const nextTree = normalizeInputFiles(item.files, item.html)
+        const projectAssets = this.readProjectAssetsTreeMap(meta)
 
         if (input.signal?.aborted) throw new Error('Aborted before writing snapshot')
-        cas.saveSnapshot(targetAb.id, preSnapId, preTree)
-        cas.saveSnapshot(targetAb.id, postSnapId, nextTree)
+        cas.saveSnapshot(targetAb.id, preSnapId, combineSnapshotTree(preTree, projectAssets))
+        cas.saveSnapshot(targetAb.id, postSnapId, combineSnapshotTree(nextTree, projectAssets))
 
         if (input.signal?.aborted) throw new Error('Aborted before writing artboard files')
         replaceDirectoryTree(abDir, nextTree)
@@ -932,7 +1001,11 @@ export class ProjectWorkspaceStore {
           const abDir = this.artboardDirPath(meta.rootPath, meta.mode, newId)
           tx.trackCreatedArtboardDir(newId)
           replaceDirectoryTree(abDir, itemFiles)
-          cas.saveSnapshot(newId, snapId, itemFiles)
+          cas.saveSnapshot(
+            newId,
+            snapId,
+            combineSnapshotTree(itemFiles, this.readProjectAssetsTreeMap(meta)),
+          )
 
           created.push(newAb)
           updatedBundles.push({ artboard: newAb, html: item.html })
@@ -1287,18 +1360,42 @@ export class ProjectWorkspaceStore {
     return mergeProjectTokens(parsed ?? fallback, undefined, skillSlug)
   }
 
+  private readProjectAssetsTreeMap(meta: Pick<ProjectMeta, 'rootPath' | 'mode'>): Record<string, Buffer> {
+    const assetsDir = this.assetsBaseDir(meta.rootPath, meta.mode)
+    if (!existsSync(assetsDir)) return {}
+    const out: Record<string, Buffer> = {}
+    for (const name of readdirSync(assetsDir)) {
+      const checked = resolveConfinedAssetFile(assetsDir, name)
+      if (!checked.ok) continue
+      try {
+        if (statSync(checked.realPath).isFile()) {
+          out[name] = readFileSync(checked.realPath)
+        }
+      } catch {
+        // skip unreadable asset entry
+      }
+    }
+    return out
+  }
+
   private materializeArtboards(
     projectRoot: string,
     mode: 'standalone' | 'repo',
     bundles: Array<{ artboard: Artboard; html: string }>,
   ): void {
     const cas = new CasSnapshotStore(projectRoot)
+    const projectAssets = this.readProjectAssetsTreeMap({ rootPath: projectRoot, mode })
     for (const bundle of bundles) {
       writeFileAtomic(this.artboardHtmlPath(projectRoot, mode, bundle.artboard.id), bundle.html)
       if (bundle.artboard.activeSnapshotId) {
-        cas.saveSnapshot(bundle.artboard.id, bundle.artboard.activeSnapshotId, {
-          'index.html': Buffer.from(bundle.html, 'utf8'),
-        })
+        cas.saveSnapshot(
+          bundle.artboard.id,
+          bundle.artboard.activeSnapshotId,
+          combineSnapshotTree(
+            { 'index.html': Buffer.from(bundle.html, 'utf8') },
+            projectAssets,
+          ),
+        )
       }
     }
     this.writeArtboardsJson(

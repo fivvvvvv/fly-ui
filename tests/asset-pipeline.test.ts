@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROJECT_TOKENS } from '@shared/constants/workbench'
 import { mergeProjectTokens } from '@shared/utils/workbenchMath'
+import { assembleArtboardItem } from '@main/agent/artifactAssembler'
 import {
+  sanitizeAppRuntimeHtml,
   sanitizeSelfContainedHtml,
   sanitizeSourceAssetReferences,
 } from '@main/agent/htmlSanitizer'
+import { renderSourceTreeHtml } from '@main/preview/sourceTreeRenderer'
 import {
   inlineLucideIconsInHtml,
   resolveLucideIconSvg,
@@ -178,5 +181,93 @@ describe('Asset Pipeline — Offline Lucide Icon Resolver & Sanitization', () =>
     expect(cleanCss).not.toContain('https://cdn.example.com')
     expect(cleanCss).toContain('url(/assets/proj-1/pattern.svg)')
     expect(cleanCss).toContain('data:image/svg+xml;charset=utf-8,')
+  })
+
+  it('sanitizes JSX image prop attributes and image-extension URL literals while preserving xmlns and href links', () => {
+    const tokens = mergeProjectTokens(DEFAULT_PROJECT_TOKENS, {
+      accent: '#0D9488',
+      radius: 12,
+    })
+
+    const jsxInput = `
+      const gallery = [
+        { title: 'Cover', url: 'https://cdn.example.com/cover.webp?size=lg' },
+        { title: 'Photo', path: "https://cdn.example.com/shot.JPG" },
+        { title: 'Icon', icon: \`https://cdn.example.com/badge.svg#main\` },
+      ]
+      export function ProfileCard() {
+        return (
+          <div data-api="https://api.example.com/v1/users">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /></svg>
+            <Avatar avatar="https://cdn.example.com/u/42" />
+            <Media imageUrl={"https://cdn.example.com/media/item?id=9"} />
+            <video poster={'https://cdn.example.com/poster-frame'} />
+            <Card coverUrl={\`https://cdn.example.com/banner-image\`} />
+            <img src="/assets/proj-1/local.png" alt="Local" />
+            <a href="https://docs.example.com/guide">Docs</a>
+          </div>
+        )
+      }
+    `
+
+    const clean = sanitizeSourceAssetReferences(jsxInput, tokens)
+    expect(clean).not.toContain('https://cdn.example.com')
+    expect(clean).toContain('xmlns="http://www.w3.org/2000/svg"')
+    expect(clean).toContain('href="https://docs.example.com/guide"')
+    expect(clean).toContain('data-api="https://api.example.com/v1/users"')
+    expect(clean).toContain('src="/assets/proj-1/local.png"')
+    expect(clean).toContain('avatar="data:image/svg+xml;charset=utf-8,')
+    expect(clean).toContain('imageUrl={"data:image/svg+xml;charset=utf-8,')
+    expect(clean).toContain("poster={'data:image/svg+xml;charset=utf-8,")
+    expect(clean).toContain('coverUrl={`data:image/svg+xml;charset=utf-8,')
+    expect(clean).toContain(encodeURIComponent('#0D9488'))
+  })
+
+  it('prevents </style> breakout and $ replacement-pattern injection across HTML/CSS token injection and source-tree rendering', () => {
+    const evilTokens = mergeProjectTokens(DEFAULT_PROJECT_TOKENS, {
+      accent: '#2563EB',
+      radius: 10,
+      fontFamily: "Inter$' $1; } </style><script>window.__pwn=1</script><style>",
+    })
+
+    const staticHtml = sanitizeSelfContainedHtml(
+      '<html><head><title>Test</title></head><body><h1>Hi</h1></body></html>',
+      evilTokens,
+    )
+    expect(staticHtml).not.toContain('<script>window.__pwn=1</script>')
+    expect(staticHtml).not.toContain('</style><script>')
+    expect(staticHtml).not.toContain('<title>Test</title></head><body><h1>Hi</h1></body></html></head>')
+
+    const runtimeHtml = sanitizeAppRuntimeHtml(
+      '<html><head><title>App</title></head><body><div id="root"></div></body></html>',
+      evilTokens,
+    )
+    expect(runtimeHtml).not.toContain('<script>window.__pwn=1</script>')
+    expect(runtimeHtml).not.toContain('</style><script>')
+
+    const assembled = assembleArtboardItem(
+      {
+        title: 'Runtime',
+        artifactTier: 'app-runtime',
+        files: {
+          'index.html': '<html><head><title>App</title></head><body><div id="root"></div></body></html>',
+          'src/index.css':
+            ':root { --proj-accent: #000000; --proj-font: sans-serif; }\nbody { color: #111; }',
+          'src/App.tsx': 'export default function App() { return <div>Safe</div> }',
+        },
+      },
+      0,
+      evilTokens,
+    )
+    expect(assembled.files?.['src/index.css']).not.toContain('body { color: #111; }body { color: #111; }')
+    expect(assembled.files?.['src/index.css']).not.toContain('</style>')
+    expect(assembled.files?.['src/index.css']).not.toContain('<script>')
+
+    const sourceTreeHtml = renderSourceTreeHtml({
+      artboardId: 'ab-src',
+      tokens: evilTokens,
+    })
+    expect(sourceTreeHtml).not.toContain('<script>window.__pwn=1</script>')
+    expect(sourceTreeHtml).not.toContain('</style><script>')
   })
 })

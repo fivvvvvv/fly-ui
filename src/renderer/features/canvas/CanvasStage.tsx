@@ -20,6 +20,98 @@ import {
 } from './iframeRegistry'
 import { buildVariantTreeLinks } from './variantTreeGeometry'
 
+interface ArtboardCardShellProps {
+  artboardId: string
+  x: number
+  y: number
+  width: number
+  height: number
+  title: string
+  isActive?: boolean
+  isInteract: boolean
+  iframeSrc?: string
+  iframeLoadCount: number
+  pointerBlocked: boolean
+  interactHint: string
+  cardTestId: string
+  iframeTestId: string
+  tierBadge: React.ReactNode
+  originBadge?: React.ReactNode
+  toolbarButtons: React.ReactNode
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
+  onChromeMouseDown?: (e: React.MouseEvent<HTMLDivElement>) => void
+  onIframeLoad: () => void
+}
+
+const ArtboardCardShell: React.FC<ArtboardCardShellProps> = ({
+  artboardId,
+  x,
+  y,
+  width,
+  height,
+  title,
+  isActive,
+  isInteract,
+  iframeSrc,
+  iframeLoadCount,
+  pointerBlocked,
+  interactHint,
+  cardTestId,
+  iframeTestId,
+  tierBadge,
+  originBadge,
+  toolbarButtons,
+  onMouseEnter,
+  onMouseLeave,
+  onChromeMouseDown,
+  onIframeLoad,
+}) => (
+  <section
+    className={`artboard-node ${isInteract ? 'interact-mode' : ''}`}
+    style={{ left: x, top: y }}
+    data-testid={cardTestId}
+    data-iframe-loads={iframeLoadCount}
+    onMouseEnter={onMouseEnter}
+    onMouseLeave={onMouseLeave}
+  >
+    <div className="artboard-chrome" onMouseDown={onChromeMouseDown}>
+      <div className="artboard-meta">
+        <span style={{ color: isActive ? 'var(--accent)' : undefined }}>{title}</span>
+        {tierBadge}
+        {originBadge}
+        <span className="artboard-dim tabular">
+          {width} × {height}
+        </span>
+      </div>
+      <div className="artboard-toolbar">{toolbarButtons}</div>
+    </div>
+
+    <div className="artboard-frame" style={{ width, height }}>
+      {isInteract && (
+        <div className="interact-banner">
+          ● <span>{interactHint}</span>
+        </div>
+      )}
+
+      {iframeSrc && (
+        <iframe
+          ref={(el) => registerArtboardIframe(artboardId, el)}
+          src={iframeSrc}
+          title={title}
+          className="artboard-iframe"
+          sandbox="allow-scripts allow-same-origin"
+          style={{
+            pointerEvents: pointerBlocked ? 'none' : 'auto',
+          }}
+          onLoad={onIframeLoad}
+          data-testid={iframeTestId}
+        />
+      )}
+    </div>
+  </section>
+)
+
 interface CanvasStageProps {
   stageViewportRef: React.RefObject<HTMLElement | null>
   onFitStage: () => void
@@ -410,56 +502,60 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               : tier === 'source-tree'
                 ? t('tier_badge_title_source_tree')
                 : t('tier_badge_title_static')
+          const abTitle = isZh ? ab.title : ab.titleEn
 
           return (
-            <section
+            <ArtboardCardShell
               key={ab.id}
-              className={`artboard-node ${isInteract ? 'interact-mode' : ''}`}
-              style={{ left: ab.x, top: ab.y }}
-              data-testid={`artboard-node-${ab.id}`}
-              data-iframe-loads={iframeLoadCounts[ab.id] ?? 0}
+              artboardId={ab.id}
+              x={ab.x}
+              y={ab.y}
+              width={vpSpec.width}
+              height={vpSpec.height}
+              title={abTitle}
+              isActive={isActive}
+              isInteract={isInteract}
+              iframeSrc={iframeSrc}
+              iframeLoadCount={iframeLoadCounts[ab.id] ?? 0}
+              pointerBlocked={spacePressed || isPanning}
+              interactHint={t('interact_hint')}
+              cardTestId={`artboard-node-${ab.id}`}
+              iframeTestId={`artboard-iframe-${ab.id}`}
               onMouseEnter={() => setHoveredArtboardId(ab.id)}
               onMouseLeave={() => setHoveredArtboardId((cur) => (cur === ab.id ? null : cur))}
-            >
-              <div
-                className="artboard-chrome"
-                onMouseDown={(e) => {
-                  if ((e.target as HTMLElement).closest('button')) return
-                  e.stopPropagation()
-                  setActiveArtboardId(ab.id)
-                  dragArtboardRef.current = {
-                    id: ab.id,
-                    startX: e.clientX,
-                    startY: e.clientY,
-                    abX: ab.x,
-                    abY: ab.y,
-                    curX: ab.x,
-                    curY: ab.y,
-                  }
-                }}
-              >
-                <div className="artboard-meta">
-                  <span style={{ color: isActive ? 'var(--accent)' : undefined }}>
-                    {isZh ? ab.title : ab.titleEn}
+              onChromeMouseDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return
+                e.stopPropagation()
+                setActiveArtboardId(ab.id)
+                dragArtboardRef.current = {
+                  id: ab.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  abX: ab.x,
+                  abY: ab.y,
+                  curX: ab.x,
+                  curY: ab.y,
+                }
+              }}
+              onIframeLoad={() => recordIframeLoad(ab.id)}
+              tierBadge={
+                <span
+                  className="artboard-tier-badge"
+                  title={tierTitle}
+                  data-testid={`artboard-tier-badge-${ab.id}`}
+                >
+                  {tierLabel}
+                </span>
+              }
+              originBadge={
+                originDisplay ? (
+                  <span className="artboard-origin" title={originDisplay}>
+                    {originDisplay}
                   </span>
-                  <span
-                    className="artboard-tier-badge"
-                    title={tierTitle}
-                    data-testid={`artboard-tier-badge-${ab.id}`}
-                  >
-                    {tierLabel}
-                  </span>
-                  {originDisplay && (
-                    <span className="artboard-origin" title={originDisplay}>
-                      {originDisplay}
-                    </span>
-                  )}
-                  <span className="artboard-dim tabular">
-                    {vpSpec.width} × {vpSpec.height}
-                  </span>
-                </div>
-
-                <div className="artboard-toolbar">
+                ) : undefined
+              }
+              toolbarButtons={
+                <>
                   {tier === 'app-runtime' && (
                     <button
                       type="button"
@@ -467,11 +563,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       title={t('title_reload_preview')}
                       onClick={() => {
                         reloadArtboardPreview(ab.id)
-                        showToast(
-                          t('toast_preview_reloaded', {
-                            name: isZh ? ab.title : ab.titleEn,
-                          }),
-                        )
+                        showToast(t('toast_preview_reloaded', { name: abTitle }))
                       }}
                       data-testid={`reload-preview-btn-${ab.id}`}
                     >
@@ -527,56 +619,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     <GitFork size={10} />
                     <span>Fork</span>
                   </button>
-                </div>
-              </div>
-
-              <div
-                className="artboard-frame"
-                style={{ width: vpSpec.width, height: vpSpec.height }}
-              >
-                {isInteract && (
-                  <div className="interact-banner">
-                    ● <span>{t('interact_hint')}</span>
-                  </div>
-                )}
-
-                {iframeSrc && (
-                  <iframe
-                    ref={(el) => registerArtboardIframe(ab.id, el)}
-                    src={iframeSrc}
-                    title={isZh ? ab.title : ab.titleEn}
-                    className="artboard-iframe"
-                    sandbox="allow-scripts allow-same-origin"
-                    style={{
-                      pointerEvents: spacePressed || isPanning ? 'none' : 'auto',
-                    }}
-                    onLoad={() => recordIframeLoad(ab.id)}
-                    data-testid={`artboard-iframe-${ab.id}`}
-                  />
-                )}
-              </div>
-            </section>
+                </>
+              }
+            />
           )
         })}
 
         {repoBaselineRunning && repoDevStatus?.proxyPath && (
-          <section
+          <ArtboardCardShell
             key={repoBaselineId}
-            className={`artboard-node ${interactArtboardId === repoBaselineId ? 'interact-mode' : ''}`}
-            style={{ left: repoBaselinePos.x, top: repoBaselinePos.y }}
-            data-testid="repo-baseline-artboard"
-            data-iframe-loads={iframeLoadCounts[repoBaselineId] ?? 0}
-          >
-            <div className="artboard-chrome">
-              <div className="artboard-meta">
-                <span>{t('repo_baseline_title')}</span>
-                <span className="artboard-tier-badge">{t('repo_baseline_badge')}</span>
-                <span className="artboard-dim tabular">
-                  {vpSpec.width} × {vpSpec.height}
-                </span>
-              </div>
-
-              <div className="artboard-toolbar">
+            artboardId={repoBaselineId}
+            x={repoBaselinePos.x}
+            y={repoBaselinePos.y}
+            width={vpSpec.width}
+            height={vpSpec.height}
+            title={t('repo_baseline_title')}
+            isInteract={interactArtboardId === repoBaselineId}
+            iframeSrc={`${previewBaseUrl}${repoDevStatus.proxyPath}${repoDevRevision > 0 ? `?v=${repoDevRevision}` : ''}`}
+            iframeLoadCount={iframeLoadCounts[repoBaselineId] ?? 0}
+            pointerBlocked={spacePressed || isPanning}
+            interactHint={t('interact_hint')}
+            cardTestId="repo-baseline-artboard"
+            iframeTestId="repo-baseline-iframe"
+            onIframeLoad={() => recordIframeLoad(repoBaselineId)}
+            tierBadge={<span className="artboard-tier-badge">{t('repo_baseline_badge')}</span>}
+            toolbarButtons={
+              <>
                 <button
                   type="button"
                   className="ab-btn"
@@ -619,32 +687,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   <Square size={10} />
                   <span>{t('repo_dev_stop_btn')}</span>
                 </button>
-              </div>
-            </div>
-
-            <div
-              className="artboard-frame"
-              style={{ width: vpSpec.width, height: vpSpec.height }}
-            >
-              {interactArtboardId === repoBaselineId && (
-                <div className="interact-banner">
-                  ● <span>{t('interact_hint')}</span>
-                </div>
-              )}
-              <iframe
-                ref={(el) => registerArtboardIframe(repoBaselineId, el)}
-                src={`${previewBaseUrl}${repoDevStatus.proxyPath}${repoDevRevision > 0 ? `?v=${repoDevRevision}` : ''}`}
-                title={t('repo_baseline_title')}
-                className="artboard-iframe"
-                sandbox="allow-scripts allow-same-origin"
-                style={{
-                  pointerEvents: spacePressed || isPanning ? 'none' : 'auto',
-                }}
-                onLoad={() => recordIframeLoad(repoBaselineId)}
-                data-testid="repo-baseline-iframe"
-              />
-            </div>
-          </section>
+              </>
+            }
+          />
         )}
 
         {/* Floating In-Place Action Bar */}

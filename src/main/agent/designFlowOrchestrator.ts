@@ -10,10 +10,11 @@ import type {
   ProjectMeta,
   PromptAttachmentInput,
 } from '@shared/types/domain'
-import { mergeProjectTokens } from '@shared/utils/workbenchMath'
+import { mergeProjectTokens, resolveDefaultArtifactEngine } from '@shared/utils/workbenchMath'
 import { ModelAdapterError } from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { LlmContentPart } from '../model/types'
+import { syncPreviewForProject } from '../preview/previewSync'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
 import { inspectLocalRepo } from '../project/repoInspector'
 import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
@@ -454,13 +455,7 @@ export class DesignFlowOrchestrator {
     if (defaultEngine === 'auto' && project.mode === 'repo') {
       try {
         const repoInfo = inspectLocalRepo(project.rootPath)
-        if (
-          repoInfo.framework === 'vite-react' ||
-          repoInfo.framework === 'react' ||
-          repoInfo.framework === 'nextjs'
-        ) {
-          defaultEngine = 'app-runtime'
-        }
+        defaultEngine = resolveDefaultArtifactEngine(project.mode, repoInfo.framework)
       } catch {
         // fallback to auto if repo directory is temporarily unavailable
       }
@@ -895,17 +890,7 @@ export class DesignFlowOrchestrator {
       signal: params.signal,
     })
 
-    this.deps.previewServer.activateProject(
-      params.projectId,
-      committed.bundles.map((b) => ({
-        artboardId: b.artboard.id,
-        html: b.html,
-        artifactTier: b.artboard.artifactTier,
-        artboardDir: this.deps.workspaceStore.getArtboardDir(params.projectId, b.artboard.id),
-        tokens: committed.meta.tokens,
-      })),
-      { assetsDir: this.deps.workspaceStore.getProjectAssetsDir(params.projectId) },
-    )
+    syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
 
     const doneMessage =
       summaryZh ??

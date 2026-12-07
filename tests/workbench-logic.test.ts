@@ -4,7 +4,6 @@ import {
   computeBriefControlUpdate,
   computeBriefEngineUpdate,
   computeBriefPaletteUpdate,
-  resolveDefaultArtifactEngine,
 } from '@renderer/features/design-flow/briefControls'
 import { dispatchGlobalShortcut, formatShortcut } from '@renderer/utils/shortcuts'
 import {
@@ -18,6 +17,7 @@ import {
   computeMcpQuotaStats,
   mergeProjectTokens,
   normalizeCompleteHexColor,
+  resolveDefaultArtifactEngine,
 } from '@shared/utils/workbenchMath'
 
 describe('Workbench Shortcuts & Pure UI Helpers', () => {
@@ -322,5 +322,7 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
     expect(resources.en.translation.brief_engine_label).toBeTruthy()
     expect(resources.zh.translation.brief_engine_app_runtime).toBeTruthy()
     expect(resources.en.translation.brief_engine_app_runtime).toBeTruthy()
+    expect(resources.zh.translation.repo_framework_unknown).toBeTruthy()
+    expect(resources.en.translation.repo_framework_unknown).toBeTruthy()
   })
 })

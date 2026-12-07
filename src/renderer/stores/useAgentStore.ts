@@ -494,8 +494,9 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
     if (ev.type === 'cancelled' || ev.type === 'error') {
       set((s) => ({
-        isGenerating: false,
-        activeRunId: null,
+        ...(s.activeRunId === null || s.activeRunId === ev.runId
+          ? { isGenerating: false, activeRunId: null }
+          : {}),
         ...reduceSandboxStreamOverlay(
           { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
           ev,

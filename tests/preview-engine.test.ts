@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -493,4 +493,120 @@ describe('PreviewEngine Unified Single-Origin Loopback Gateway', () => {
       await engine.stop()
     }
   })
+
+  it('blocks symlink escapes in app-runtime artboard subpaths from reaching /@fs', async () => {
+    const root = makeTempDir('fly-ui-symlink-subpath-')
+    const abDir = join(root, 'ab-app')
+    const outsideSecret = join(root, 'host-secret.tsx')
+    writeExternalReactArtboard(abDir, { title: 'Safe', twClass: 'bg-blue-500' })
+    writeFileSync(outsideSecret, 'export const SECRET = "LEAKED_SECRET";', 'utf8')
+    symlinkSync(outsideSecret, join(abDir, 'src', 'Leak.tsx'))
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+      engine.activateProject('proj-sym', [
+        {
+          artboardId: 'ab-app',
+          artifactTier: 'app-runtime',
+          artboardDir: abDir,
+          html: readFileSync(join(abDir, 'index.html'), 'utf8'),
+        },
+      ])
+
+      const leakRes = await fetch(`${baseUrl}/artboard/proj-sym/ab-app/src/Leak.tsx`)
+      expect(leakRes.status).toBe(404)
+      expect(await leakRes.text()).not.toContain('LEAKED_SECRET')
+    } finally {
+      await engine.stop()
+    }
+  })
+
+  it('normalizes symlinked artboardDir (e.g. macOS /var -> /private/var) so flyMpaPlugin.transform always sanitizes external assets', async () => {
+    const root = makeTempDir('fly-ui-symdir-')
+    const realParent = join(root, 'real-parent')
+    const symParent = join(root, 'sym-parent')
+    const realAbDir = join(realParent, 'ab-1')
+    mkdirSync(realParent, { recursive: true })
+    symlinkSync(realParent, symParent)
+
+    writeExternalReactArtboard(realAbDir, {
+      title: 'Symlink Dir App',
+      twClass: 'bg-indigo-600',
+      externalImgUrl: 'https://cdn.example.com/symlink-leak.png',
+    })
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+      const symAbDir = join(symParent, 'ab-1')
+      engine.activateProject('proj-symdir', [
+        {
+          artboardId: 'ab-1',
+          artifactTier: 'app-runtime',
+          artboardDir: symAbDir,
+          html: readFileSync(join(symAbDir, 'index.html'), 'utf8'),
+        },
+      ])
+
+      const res = await fetch(`${baseUrl}/artboard/proj-symdir/ab-1/src/App.tsx`)
+      expect(res.status).toBe(200)
+      const js = await res.text()
+      expect(js).not.toContain('https://cdn.example.com/symlink-leak.png')
+      expect(js).toContain('data:image/svg+xml')
+    } finally {
+      await engine.stop()
+    }
+  }, 15000)
+
+  it('serializes closeViteServer and ensureViteServer across rapid project switches without racing or leaking Vite instances', async () => {
+    const root = makeTempDir('fly-ui-vite-race-')
+    const dirA = join(root, 'proj-a')
+    const dirB = join(root, 'proj-b')
+    writeExternalReactArtboard(dirA, { title: 'Project A', twClass: 'bg-amber-500' })
+    writeExternalReactArtboard(dirB, { title: 'Project B', twClass: 'bg-cyan-500' })
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+
+      // 1) Warm up Project A Vite instance
+      engine.activateProject('proj-a', [
+        {
+          artboardId: 'ab-a',
+          artifactTier: 'app-runtime',
+          artboardDir: dirA,
+          html: readFileSync(join(dirA, 'index.html'), 'utf8'),
+        },
+      ])
+      const resA = await fetch(`${baseUrl}/artboard/proj-a/ab-a/src/App.tsx`)
+      expect(resA.status).toBe(200)
+      expect(await resA.text()).toContain('Project A')
+
+      // 2) Immediately switch to Project B and fire concurrent requests before close settles
+      engine.activateProject('proj-b', [
+        {
+          artboardId: 'ab-b',
+          artifactTier: 'app-runtime',
+          artboardDir: dirB,
+          html: readFileSync(join(dirB, 'index.html'), 'utf8'),
+        },
+      ])
+      const [resB1, resB2] = await Promise.all([
+        fetch(`${baseUrl}/artboard/proj-b/ab-b/src/App.tsx`),
+        fetch(`${baseUrl}/artboard/proj-b/ab-b/src/App.tsx`),
+      ])
+      expect(resB1.status).toBe(200)
+      expect(resB2.status).toBe(200)
+      expect(await resB1.text()).toContain('Project B')
+      expect(await resB2.text()).toContain('Project B')
+
+      const status = engine.getViteRuntimeStatus()
+      expect(status.instanceCount).toBe(1)
+      expect(status.activeProjectId).toBe('proj-b')
+    } finally {
+      await engine.stop()
+      expect(engine.getViteRuntimeStatus().instanceCount).toBe(0)
+    }
+  }, 15000)
 })

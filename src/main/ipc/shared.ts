@@ -3,11 +3,14 @@ import { ERROR_CODES, type AppTheme } from '@shared/constants/workbench'
 import type { PhasePlaceholderResult } from '@shared/ipc/api'
 import type { AgentStreamEvent } from '@shared/types/domain'
 import type { IAgentExecutionProvider } from '../agent/types'
+import { syncPreviewForProject } from '../preview/previewSync'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
 import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import type { SafeStorageSecretStore } from '../storage/secretStore'
+
+export { syncPreviewForProject }
 
 export interface IpcRegistrar {
   handle(
@@ -80,24 +83,4 @@ export function makePhaseStub(
     message,
     messageEn,
   }
-}
-
-export function syncPreviewForProject(
-  workspaceStore: ProjectWorkspaceStore,
-  previewServer: StaticPreviewServer,
-  projectId: string,
-): void {
-  const meta = workspaceStore.getProjectMeta(projectId)
-  const items = workspaceStore.listArtboards(projectId)
-  previewServer.activateProject(
-    projectId,
-    items.map((item) => ({
-      artboardId: item.artboard.id,
-      html: item.html,
-      artifactTier: item.artboard.artifactTier,
-      artboardDir: item.artboardDir ?? workspaceStore.getArtboardDir(projectId, item.artboard.id),
-      tokens: meta?.tokens,
-    })),
-    { assetsDir: workspaceStore.getProjectAssetsDir(projectId) },
-  )
 }

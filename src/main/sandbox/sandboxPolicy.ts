@@ -1,8 +1,10 @@
-import { existsSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import type { PermissionOperationKind, SandboxTier } from '@shared/types/domain'
+import { isPathWithin, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
+
+export { isPathWithin, resolveRealOrNormalizedPath }
 
 export type PolicyDecisionKind = 'allow' | 'prompt' | 'hard-block'
 
@@ -55,45 +57,6 @@ const SENSITIVE_COMMAND_MARKERS = [
   'keyrings',
   'app.db',
 ]
-
-/**
- * Resolve symlinks safely even when the target leaf file does not exist yet.
- */
-export function resolveRealOrNormalizedPath(rawPath: string): string {
-  const abs = resolve(rawPath)
-  const pendingSegments: string[] = []
-  let current = abs
-
-  while (!existsSync(current)) {
-    const parent = dirname(current)
-    if (parent === current) {
-      return abs
-    }
-    pendingSegments.unshift(basename(current))
-    current = parent
-  }
-
-  let realBase: string
-  try {
-    realBase = realpathSync(current)
-  } catch {
-    realBase = current
-  }
-  return pendingSegments.length > 0 ? join(realBase, ...pendingSegments) : realBase
-}
-
-export function isPathWithin(
-  targetPath: string,
-  parentDir: string,
-  platform: string = process.platform,
-): boolean {
-  const resolvedTarget = resolveRealOrNormalizedPath(targetPath)
-  const resolvedParent = resolveRealOrNormalizedPath(parentDir)
-  const cmpTarget = platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget
-  const cmpParent = platform === 'win32' ? resolvedParent.toLowerCase() : resolvedParent
-  const rel = relative(cmpParent, cmpTarget)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
 
 /**
  * Construct a strict minimal allowlist environment for child processes.

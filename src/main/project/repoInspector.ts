@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import type {
@@ -11,8 +11,9 @@ import type {
   RepoPackageManager,
 } from '@shared/types/domain'
 import { mergeProjectTokens, normalizeCompleteHexColor } from '@shared/utils/workbenchMath'
-import { isPathWithin } from '../sandbox/sandboxPolicy'
 import { writeFileAtomic } from '../storage/casSnapshotStore'
+import { PROJ_CSS_VAR_KEYS } from '../utils/cssTokenStyles'
+import { checkSymlinkConfinement } from '../utils/pathConfinement'
 
 const MAX_READABLE_CONFIG_BYTES = 512 * 1024
 
@@ -59,19 +60,13 @@ function validateRepoDir(rawRepoPath: string): string {
 
 function readSafeRepoFile(repoRoot: string, relPath: string): string | null {
   const full = join(repoRoot, relPath)
-  if (!existsSync(full)) return null
+  const linkCheck = checkSymlinkConfinement(full, repoRoot)
+  if (!linkCheck.exists) return null
+  if (linkCheck.isSymlink && !linkCheck.safe) return null
   try {
-    const lst = lstatSync(full)
-    if (lst.isSymbolicLink()) {
-      const realTarget = realpathSync(full)
-      const realRoot = realpathSync(repoRoot)
-      if (!isPathWithin(realTarget, realRoot)) {
-        return null
-      }
-    }
-    const st = statSync(full)
+    const st = statSync(linkCheck.realPath ?? full)
     if (!st.isFile() || st.size > MAX_READABLE_CONFIG_BYTES) return null
-    return readFileSync(full, 'utf8')
+    return readFileSync(linkCheck.realPath ?? full, 'utf8')
   } catch {
     return null
   }
@@ -394,7 +389,7 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
     if (
       varName === '--color-accent' ||
       varName === '--accent' ||
-      varName === '--proj-accent' ||
+      varName === PROJ_CSS_VAR_KEYS.accent ||
       varName === '--color-primary' ||
       varName === '--primary' ||
       varName === '--color-brand' ||
@@ -411,7 +406,8 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
       varName === '--color-background' ||
       varName === '--background' ||
       varName === '--color-bg' ||
-      varName === '--bg-canvas'
+      varName === '--bg-canvas' ||
+      varName === PROJ_CSS_VAR_KEYS.bg
     ) {
       const hex = normalizeCssColorToHex(rawVal)
       if (hex) {
@@ -423,7 +419,8 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
       varName === '--surface' ||
       varName === '--color-card' ||
       varName === '--card' ||
-      varName === '--bg-surface'
+      varName === '--bg-surface' ||
+      varName === PROJ_CSS_VAR_KEYS.surface
     ) {
       const hex = normalizeCssColorToHex(rawVal)
       if (hex) {
@@ -434,14 +431,20 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
       varName === '--color-foreground' ||
       varName === '--foreground' ||
       varName === '--color-text' ||
-      varName === '--text-primary'
+      varName === '--text-primary' ||
+      varName === PROJ_CSS_VAR_KEYS.text
     ) {
       const hex = normalizeCssColorToHex(rawVal)
       if (hex) {
         patch.colors = { ...(patch.colors ?? {}), text: hex }
         foundAny = true
       }
-    } else if (varName === '--color-muted' || varName === '--muted' || varName === '--text-muted') {
+    } else if (
+      varName === '--color-muted' ||
+      varName === '--muted' ||
+      varName === '--text-muted' ||
+      varName === PROJ_CSS_VAR_KEYS.muted
+    ) {
       const hex = normalizeCssColorToHex(rawVal)
       if (hex) {
         patch.colors = { ...(patch.colors ?? {}), muted: hex }
@@ -450,7 +453,8 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
     } else if (
       varName === '--color-border' ||
       varName === '--border' ||
-      varName === '--border-subtle'
+      varName === '--border-subtle' ||
+      varName === PROJ_CSS_VAR_KEYS.border
     ) {
       const hex = normalizeCssColorToHex(rawVal)
       if (hex) {
@@ -460,7 +464,7 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
     } else if (
       varName === '--radius' ||
       varName === '--radius-md' ||
-      varName === '--proj-radius' ||
+      varName === PROJ_CSS_VAR_KEYS.radius ||
       varName === '--border-radius'
     ) {
       const px = parseRadiusPx(rawVal)
@@ -472,7 +476,7 @@ function extractCssTokens(content: string, patch: ProjectTokensPatch): boolean {
     } else if (
       varName === '--font-sans' ||
       varName === '--font-family' ||
-      varName === '--proj-font'
+      varName === PROJ_CSS_VAR_KEYS.font
     ) {
       const cleanFont = rawVal.replace(/\s+/g, ' ').slice(0, 200)
       if (cleanFont) {
@@ -589,8 +593,15 @@ export function inspectLocalRepo(rawRepoPath: string): RepoInspectionResult {
 export function ensureGitignoreHasFlyUi(rawRepoPath: string): EnsureGitignoreResult {
   const repoPath = validateRepoDir(rawRepoPath)
   const gitignorePath = join(repoPath, '.gitignore')
+  const linkCheck = checkSymlinkConfinement(gitignorePath, repoPath)
 
-  if (!existsSync(gitignorePath)) {
+  if (linkCheck.isSymlink && !linkCheck.safe) {
+    throw new Error(
+      `${ERROR_CODES.SECURITY_VIOLATION}: .gitignore symlink escapes repository boundary`,
+    )
+  }
+
+  if (!linkCheck.exists) {
     writeFileAtomic(gitignorePath, '.fly-ui/\n')
     return {
       gitignorePath,
@@ -600,7 +611,12 @@ export function ensureGitignoreHasFlyUi(rawRepoPath: string): EnsureGitignoreRes
     }
   }
 
-  const existing = readFileSync(gitignorePath, 'utf8')
+  const lst = lstatSync(gitignorePath)
+  if (lst.isDirectory()) {
+    throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: .gitignore is a directory`)
+  }
+
+  const existing = readFileSync(linkCheck.realPath ?? gitignorePath, 'utf8')
   if (hasFlyUiGitignoreRule(existing)) {
     return {
       gitignorePath,

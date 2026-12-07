@@ -1,10 +1,33 @@
 import { DEFAULT_PROJECT_TOKENS } from '../constants/workbench'
 import type {
   Artboard,
+  ArtifactEngineChoice,
   McpServerSummary,
   ProjectTokens,
   ProjectTokensPatch,
+  RepoFrameworkId,
 } from '../types/domain'
+
+const APP_RUNTIME_REPO_FRAMEWORKS = new Set<RepoFrameworkId>([
+  'vite-react',
+  'react',
+  'nextjs',
+])
+
+/**
+ * Resolve default artifact engine for Design Brief.
+ * Mounted React/Next/Vite repositories default to `app-runtime` to match repo stack;
+ * standalone projects default to `auto`.
+ */
+export function resolveDefaultArtifactEngine(
+  projectMode: 'standalone' | 'repo' | undefined,
+  repoFramework?: RepoFrameworkId,
+): ArtifactEngineChoice {
+  if (projectMode === 'repo' && repoFramework && APP_RUNTIME_REPO_FRAMEWORKS.has(repoFramework)) {
+    return 'app-runtime'
+  }
+  return 'auto'
+}
 
 export interface McpQuotaStats {
   server: McpServerSummary | undefined
