@@ -1117,8 +1117,106 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     await expect(
       ipc.invoke(IPC_CHANNELS.PROJECT_IMPORT_ASSET, {
         projectId: DEMO_PROJECT_ID,
-        sourcePath: join(tempDir, '..', 'escape.png'),
+        sourcePath: `${tempDir}/../escape.png`,
       }),
     ).rejects.toThrow()
+  })
+
+  it('validates ArtifactTier, optional snapshotId in ForkVariantInputSchema, and defaults legacy artboard artifactTier to static', async () => {
+    const { ArtifactTierSchema, ForkVariantInputSchema } = await import('@shared/ipc/schemas')
+    expect(ArtifactTierSchema.parse('static')).toBe('static')
+    expect(ArtifactTierSchema.parse('app-runtime')).toBe('app-runtime')
+    expect(ArtifactTierSchema.parse('source-tree')).toBe('source-tree')
+    expect(ArtifactTierSchema.safeParse('unknown-tier').success).toBe(false)
+
+    const parsedFork = ForkVariantInputSchema.parse({
+      projectId: 'proj-1',
+      sourceArtboardId: 'ab-1',
+      snapshotId: 'snap-2',
+    })
+    expect(parsedFork.snapshotId).toBe('snap-2')
+    expect(
+      ForkVariantInputSchema.safeParse({
+        projectId: 'proj-1',
+        sourceArtboardId: 'ab-1',
+        snapshotId: '   ',
+      }).success,
+    ).toBe(false)
+
+    // Existing artboards without artifactTier in artboards.json default to 'static'
+    const listed = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: DEMO_PROJECT_ID,
+    })
+    expect(listed.length).toBeGreaterThan(0)
+    for (const ab of listed) {
+      expect(ab.artifactTier).toBe('static')
+    }
+  })
+
+  it('forks a new non-overlapping Variant from any historical snapshotId via canvas:forkVariant IPC with full file tree & bilingual origin labels', async () => {
+    const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Snapshot Fork Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    // Patch ab-v1 so current files differ, then rollback/iterate or use workspaceStore via legacy snapshot
+    const ab1List = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: proj.id,
+    })
+    const ab1 = ab1List.find((a) => a.id === 'ab-v1')!
+    const snapV1Id = ab1.activeSnapshotId
+
+    // Mutate ab-v1 on disk via CANVAS_PATCH_ELEMENT -> current HTML now says MUTATED_HEADLINE
+    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+      projectId: proj.id,
+      artboardId: 'ab-v1',
+      loc: 'Hero.tsx:26:6',
+      patch: { text: 'MUTATED_HEADLINE_V2' },
+    })
+    // Trigger rollback to s2 after creating a Pre-rollback Snapshot, or fork directly from snapV1Id (original before mutation!)
+    const forkedFromHist = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
+      projectId: proj.id,
+      sourceArtboardId: 'ab-v1',
+      snapshotId: snapV1Id,
+    })
+
+    expect(forkedFromHist.parentId).toBe('ab-v1')
+    expect(forkedFromHist.forkedFromSnapshotId).toBe(snapV1Id)
+    expect(forkedFromHist.originLabel).toContain(ab1.title.split(' ')[0])
+    expect(forkedFromHist.originLabelEn).toContain(ab1.titleEn.split(' ')[0])
+    expect(forkedFromHist.originLabel).toContain('#4')
+
+    // Preview of forked Variant must reflect snapV1Id (NOT MUTATED_HEADLINE_V2!)
+    const forkedHtml = await (
+      await fetch(`${server.getBaseUrl()}${forkedFromHist.previewPath}`)
+    ).text()
+    expect(forkedHtml).not.toContain('MUTATED_HEADLINE_V2')
+
+    // Fork a second and third Variant from ab-v1 and ab-v2 -> none of them overlap!
+    const forked2 = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
+      projectId: proj.id,
+      sourceArtboardId: 'ab-v1',
+      snapshotId: snapV1Id,
+    })
+    const forked3 = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
+      projectId: proj.id,
+      sourceArtboardId: 'ab-v2',
+    })
+
+    const allAfter = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: proj.id,
+    })
+    const overlaps = (a: Artboard, b: Artboard): boolean =>
+      a.x < b.x + b.width + 20 &&
+      a.x + a.width + 20 > b.x &&
+      a.y < b.y + b.height + 20 &&
+      a.y + a.height + 20 > b.y
+
+    for (let i = 0; i < allAfter.length; i += 1) {
+      for (let j = i + 1; j < allAfter.length; j += 1) {
+        expect(overlaps(allAfter[i], allAfter[j])).toBe(false)
+      }
+    }
+    expect(forked2.id).not.toBe(forked3.id)
   })
 })

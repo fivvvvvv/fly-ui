@@ -18,6 +18,7 @@ import {
   postToArtboardIframe,
   registerArtboardIframe,
 } from './iframeRegistry'
+import { buildVariantTreeLinks } from './variantTreeGeometry'
 
 interface CanvasStageProps {
   stageViewportRef: React.RefObject<HTMLElement | null>
@@ -76,6 +77,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const setCompanionMood = useWorkbenchStore((s) => s.setCompanionMood)
 
   const [inlinePrompt, setInlinePrompt] = useState('')
+  const [hoveredArtboardId, setHoveredArtboardId] = useState<string | null>(null)
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
   const dragArtboardRef = useRef<{
     id: string
@@ -286,37 +288,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     [artboards, filmstripArtboardId],
   )
 
-  const lineagePaths = useMemo(() => {
-    const paths: Array<{ id: string; d: string }> = []
-    for (const child of artboards) {
-      if (!child.parentId) continue
-      const parent = artboards.find((a) => a.id === child.parentId)
-      if (!parent) continue
-      const sameRow = Math.abs(parent.y - child.y) < 120
-      if (sameRow && child.x > parent.x) {
-        const x1 = parent.x + vpSpec.width
-        const y1 = parent.y + 160
-        const x2 = child.x
-        const y2 = child.y + 160
-        const mx = (x1 + x2) / 2
-        paths.push({
-          id: `${parent.id}-${child.id}`,
-          d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
-        })
-      } else {
-        const x1 = parent.x + vpSpec.width / 2
-        const y1 = parent.y + vpSpec.height + 34
-        const x2 = child.x + vpSpec.width / 2
-        const y2 = child.y
-        const my = (y1 + y2) / 2
-        paths.push({
-          id: `${parent.id}-${child.id}`,
-          d: `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`,
-        })
-      }
-    }
-    return paths
-  }, [artboards, vpSpec.height, vpSpec.width])
+  const lineagePaths = useMemo(
+    () =>
+      buildVariantTreeLinks(
+        artboards,
+        vpSpec.width,
+        vpSpec.height,
+        hoveredArtboardId ?? activeArtboardId,
+      ),
+    [activeArtboardId, artboards, hoveredArtboardId, vpSpec.height, vpSpec.width],
+  )
 
   const handleRunInlineAi = async () => {
     if (!currentProject || !selectedElement || !inlinePrompt.trim()) return
@@ -370,7 +351,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       >
         <svg className="lineage-svg" aria-hidden="true">
           {lineagePaths.map((p) => (
-            <path key={p.id} className="lineage-path" d={p.d} />
+            <g key={p.id}>
+              <path
+                className={`lineage-path ${p.isHighlighted ? 'highlighted' : ''}`}
+                d={p.d}
+              />
+              <circle
+                className={`lineage-dot ${p.isHighlighted ? 'highlighted' : ''}`}
+                cx={p.x1}
+                cy={p.y1}
+                r={p.isHighlighted ? 3 : 2.25}
+              />
+              <circle
+                className={`lineage-dot ${p.isHighlighted ? 'highlighted' : ''}`}
+                cx={p.x2}
+                cy={p.y2}
+                r={p.isHighlighted ? 3 : 2.25}
+              />
+            </g>
           ))}
         </svg>
 
@@ -390,6 +388,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               style={{ left: ab.x, top: ab.y }}
               data-testid={`artboard-node-${ab.id}`}
               data-iframe-loads={iframeLoadCounts[ab.id] ?? 0}
+              onMouseEnter={() => setHoveredArtboardId(ab.id)}
+              onMouseLeave={() => setHoveredArtboardId((cur) => (cur === ab.id ? null : cur))}
             >
               <div
                 className="artboard-chrome"
@@ -412,7 +412,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   <span style={{ color: isActive ? 'var(--accent)' : undefined }}>
                     {isZh ? ab.title : ab.titleEn}
                   </span>
-                  {originDisplay && <span className="artboard-origin">{originDisplay}</span>}
+                  {originDisplay && (
+                    <span className="artboard-origin" title={originDisplay}>
+                      {originDisplay}
+                    </span>
+                  )}
                   <span className="artboard-dim tabular">
                     {vpSpec.width} × {vpSpec.height}
                   </span>
@@ -623,7 +627,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       type="button"
                       className="ab-btn"
                       onClick={async () => {
-                        await forkVariant(filmstripArtboard.id)
+                        await forkVariant(filmstripArtboard.id, snap.id)
                         showToast(t('toast_snapshot_forked'))
                       }}
                     >

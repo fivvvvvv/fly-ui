@@ -1407,8 +1407,22 @@ select:focus-visible {
 .lineage-path {
   fill: none;
   stroke: var(--border-strong);
-  stroke-width: 1.5;
-  stroke-dasharray: 5 5;
+  stroke-width: 1.25;
+  transition: stroke 120ms ease, stroke-width 120ms ease;
+}
+
+.lineage-path.highlighted {
+  stroke: var(--text-secondary);
+  stroke-width: 1.75;
+}
+
+.lineage-dot {
+  fill: var(--border-strong);
+  transition: fill 120ms ease;
+}
+
+.lineage-dot.highlighted {
+  fill: var(--text-secondary);
 }
 
 .onboarding-strip {
@@ -1482,6 +1496,10 @@ select:focus-visible {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .artboard-dim {

@@ -39,6 +39,7 @@ export function registerCanvasHandlers(
       input.projectId,
       input.sourceArtboardId,
       input.label,
+      input.snapshotId,
     )
     previewServer.registerArtboard({
       projectId: input.projectId,

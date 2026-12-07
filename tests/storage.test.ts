@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -444,5 +446,276 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
         sourcePath: escapingSymlink,
       }),
     ).toThrow(ERROR_CODES.SECURITY_VIOLATION)
+  })
+
+  it('isolates multi-file Artboard trees and assets by project mode (standalone vs repo) and blocks traversal/symlink escapes', () => {
+    const standaloneProj = workspaceStore.createProject({
+      name: 'Standalone Multi',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    const repoRoot = join(tempDir, 'external-user-repo')
+    mkdirSync(join(repoRoot, 'src'), { recursive: true })
+    writeFileSync(join(repoRoot, 'src', 'index.ts'), 'export const app = true\n', 'utf8')
+
+    const repoProj = workspaceStore.createProject({
+      name: 'Mounted Repo Project',
+      mode: 'repo',
+      rootPath: repoRoot,
+      activeSkillSlug: 'superdesign',
+    })
+
+    expect(workspaceStore.getAssetsDir(standaloneProj.id)).toBe(
+      join(standaloneProj.rootPath, 'assets'),
+    )
+    expect(workspaceStore.getArtboardDir(standaloneProj.id, 'ab-v1')).toBe(
+      join(standaloneProj.rootPath, 'artboards', 'ab-v1'),
+    )
+
+    expect(workspaceStore.getAssetsDir(repoProj.id)).toBe(
+      join(repoRoot, '.fly-ui', 'assets'),
+    )
+    expect(workspaceStore.getArtboardDir(repoProj.id, 'ab-v1')).toBe(
+      join(repoRoot, '.fly-ui', 'artboards', 'ab-v1'),
+    )
+    // User repo src/ remains untouched and root artboards/ is never created in repo mode
+    expect(existsSync(join(repoRoot, 'artboards'))).toBe(false)
+    expect(readFileSync(join(repoRoot, 'src', 'index.ts'), 'utf8')).toBe(
+      'export const app = true\n',
+    )
+
+    // Multi-file tree write & read (supports nested paths and binary buffers)
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    workspaceStore.writeArtboardFiles(
+      repoProj.id,
+      'ab-v1',
+      {
+        'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+        'src/App.tsx': 'export function App() { return <main>Repo Multi</main> }',
+        'assets/logo.png': pngBytes,
+      },
+      { replace: true },
+    )
+    const repoFiles = workspaceStore.readArtboardFiles(repoProj.id, 'ab-v1')
+    expect(Object.keys(repoFiles).sort()).toEqual([
+      'assets/logo.png',
+      'index.html',
+      'src/App.tsx',
+    ])
+    expect(repoFiles['src/App.tsx'].toString('utf8')).toContain('Repo Multi')
+    expect(repoFiles['assets/logo.png'].equals(pngBytes)).toBe(true)
+    expect(
+      existsSync(join(repoRoot, '.fly-ui', 'artboards', 'ab-v1', 'src', 'App.tsx')),
+    ).toBe(true)
+
+    // Path traversal rejection
+    expect(() =>
+      workspaceStore.writeArtboardFiles(repoProj.id, 'ab-v1', {
+        '../escape.txt': 'bad',
+      }),
+    ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
+    expect(() =>
+      workspaceStore.writeArtboardFiles(repoProj.id, 'ab-v1', {
+        '/abs/escape.txt': 'bad',
+      }),
+    ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    // Symlink escape rejection
+    const outsideSecret = join(tempDir, 'outside-secret.txt')
+    writeFileSync(outsideSecret, 'TOP_SECRET', 'utf8')
+    const abDir = workspaceStore.getArtboardDir(repoProj.id, 'ab-v1')
+    symlinkSync(outsideSecret, join(abDir, 'leak.txt'))
+    expect(() => workspaceStore.readArtboardFiles(repoProj.id, 'ab-v1')).toThrow(
+      ERROR_CODES.SECURITY_VIOLATION,
+    )
+  })
+
+  it('stores multi-file snapshots in SHA-256 CAS blobs, migrates Phase 2 snapshots, auto-saves pre-rollback protection, isolates siblings, and rolls back multi-file transactions', () => {
+    const proj = workspaceStore.createProject({
+      name: 'CAS Snapshot Studio',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    const iconBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04])
+    const iconSha = createHash('sha256').update(iconBytes).digest('hex')
+
+    // 1) Commit 2 multi-file artboards sharing identical binary iconBytes -> single CAS blob
+    const gen1 = workspaceStore.commitGeneratedArtboards({
+      projectId: proj.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '主方案',
+          titleEn: 'Primary',
+          themeMode: 'light',
+          artifactTier: 'app-runtime',
+          html: '<html><body>Primary v1</body></html>',
+          files: {
+            'index.html': '<html><body>Primary v1</body></html>',
+            'src/App.tsx': 'export const v = 1',
+            'assets/icon.png': iconBytes,
+          },
+        },
+        {
+          title: '对照 Variant',
+          titleEn: 'Sibling Variant',
+          themeMode: 'dark',
+          artifactTier: 'app-runtime',
+          html: '<html><body>Sibling v1</body></html>',
+          files: {
+            'index.html': '<html><body>Sibling v1</body></html>',
+            'src/App.tsx': 'export const sibling = true',
+            'assets/icon.png': iconBytes,
+          },
+        },
+      ],
+    })
+    const primary = gen1.artboards.find((a) => a.titleEn === 'Primary')!
+    const sibling = gen1.artboards.find((a) => a.titleEn === 'Sibling Variant')!
+    const initialSnapId = primary.activeSnapshotId
+
+    const snapshotsDir = join(proj.rootPath, '.fly-ui', 'snapshots')
+    const indexPath = join(snapshotsDir, 'index.json')
+    const blobsDir = join(snapshotsDir, 'blobs')
+    expect(existsSync(indexPath)).toBe(true)
+    expect(existsSync(join(blobsDir, iconSha))).toBe(true)
+    const blobsWithIcon = readdirSync(blobsDir).filter((f) => f === iconSha)
+    expect(blobsWithIcon).toHaveLength(1)
+
+    // Iterate primary with unchanged iconBytes and updated src/App.tsx -> still 1 blob for iconSha
+    const iter1 = workspaceStore.commitGeneratedArtboards({
+      projectId: proj.id,
+      targetMode: 'iterate',
+      targetArtboardId: primary.id,
+      items: [
+        {
+          title: '主方案',
+          titleEn: 'Primary',
+          themeMode: 'light',
+          artifactTier: 'app-runtime',
+          html: '<html><body>Primary v2</body></html>',
+          files: {
+            'index.html': '<html><body>Primary v2</body></html>',
+            'src/App.tsx': 'export const v = 2',
+            'assets/icon.png': iconBytes,
+          },
+        },
+      ],
+    })
+    const updatedPrimary = iter1.artboards.find((a) => a.id === primary.id)!
+    const blobCountAfterIter = readdirSync(blobsDir).length
+    expect(readdirSync(blobsDir).filter((f) => f === iconSha)).toHaveLength(1)
+    expect(blobCountAfterIter).toBeGreaterThanOrEqual(4)
+
+    // 2) Mutate primary on disk (unsaved diff relative to activeSnapshotId) + keep sibling intact
+    workspaceStore.writeArtboardFiles(
+      proj.id,
+      primary.id,
+      {
+        'index.html': '<html><body>Primary Unsaved</body></html>',
+        'src/App.tsx': 'export const v = 999',
+        'src/Unsaved.tsx': 'export const unsaved = true',
+        'assets/icon.png': iconBytes,
+      },
+      { replace: true },
+    )
+
+    // Rollback primary to initialSnapId -> auto-saves Pre-rollback Snapshot first, removes src/Unsaved.tsx, leaves sibling untouched
+    const rolled = workspaceStore.rollbackSnapshot(proj.id, primary.id, initialSnapId)
+    expect(rolled.activeSnapshotId).toBe(initialSnapId)
+    const protectSnap = rolled.snapshots.find((s) => s.reason === 'Pre-rollback Snapshot')
+    expect(protectSnap).toBeDefined()
+
+    const primaryFilesAfterRollback = workspaceStore.readArtboardFiles(proj.id, primary.id)
+    expect(primaryFilesAfterRollback['src/App.tsx'].toString('utf8')).toBe('export const v = 1')
+    expect(primaryFilesAfterRollback['src/Unsaved.tsx']).toBeUndefined()
+
+    const siblingFilesAfterRollback = workspaceStore.readArtboardFiles(proj.id, sibling.id)
+    expect(siblingFilesAfterRollback['src/App.tsx'].toString('utf8')).toBe(
+      'export const sibling = true',
+    )
+
+    // Can even recover the unsaved state via the auto-created Pre-rollback Snapshot!
+    const recovered = workspaceStore.rollbackSnapshot(proj.id, primary.id, protectSnap!.id)
+    expect(recovered.activeSnapshotId).toBe(protectSnap!.id)
+    const recoveredFiles = workspaceStore.readArtboardFiles(proj.id, primary.id)
+    expect(recoveredFiles['src/Unsaved.tsx'].toString('utf8')).toBe(
+      'export const unsaved = true',
+    )
+
+    // 3) Phase 2 legacy single-file HTML snapshot migration (<artboardId>/<snapshotId>.html)
+    const legacySnapFile = join(snapshotsDir, 'ab-v1', 's2.html')
+    mkdirSync(join(snapshotsDir, 'ab-v1'), { recursive: true })
+    writeFileSync(legacySnapFile, '<html><body>PHASE2_LEGACY_S2</body></html>', 'utf8')
+    const rolledLegacy = workspaceStore.rollbackSnapshot(proj.id, 'ab-v1', 's2')
+    expect(rolledLegacy.activeSnapshotId).toBe('s2')
+    expect(existsSync(legacySnapFile)).toBe(false)
+    expect(
+      workspaceStore.readArtboardFiles(proj.id, 'ab-v1')['index.html'].toString('utf8'),
+    ).toBe('<html><body>PHASE2_LEGACY_S2</body></html>')
+
+    // 4) Full-directory atomic transaction rollback cleans partial files & restores original multi-file tree
+    const tx = workspaceStore.beginWorkspaceTransaction(proj.id)
+    tx.trackCreatedArtboardDir('ab-half-written')
+    workspaceStore.writeArtboardFiles(
+      proj.id,
+      'ab-half-written',
+      { 'index.html': '<html>partial</html>', 'src/Half.tsx': 'broken' },
+      { replace: true },
+    )
+    workspaceStore.writeArtboardFiles(
+      proj.id,
+      primary.id,
+      {
+        'index.html': '<html>corrupted</html>',
+        'src/Corrupted.tsx': 'should be removed on rollback',
+      },
+      { replace: true },
+    )
+    tx.rollback()
+
+    expect(existsSync(workspaceStore.getArtboardDir(proj.id, 'ab-half-written'))).toBe(false)
+    const primaryAfterTxRollback = workspaceStore.readArtboardFiles(proj.id, primary.id)
+    expect(primaryAfterTxRollback['src/Corrupted.tsx']).toBeUndefined()
+    expect(primaryAfterTxRollback['src/Unsaved.tsx'].toString('utf8')).toBe(
+      'export const unsaved = true',
+    )
+    expect(updatedPrimary.snapshots.length).toBeGreaterThanOrEqual(3)
+
+    // 5) Fork a multi-file Artboard from historical initialSnapId -> materializes v1 tree (not Unsaved.tsx!)
+    const forkedFromV1 = workspaceStore.forkVariant(
+      proj.id,
+      primary.id,
+      'Branch From Initial',
+      initialSnapId,
+    )
+    expect(forkedFromV1.artboard.parentId).toBe(primary.id)
+    expect(forkedFromV1.artboard.forkedFromSnapshotId).toBe(initialSnapId)
+    const forkedFiles = workspaceStore.readArtboardFiles(proj.id, forkedFromV1.artboard.id)
+    expect(forkedFiles['src/App.tsx'].toString('utf8')).toBe('export const v = 1')
+    expect(forkedFiles['src/Unsaved.tsx']).toBeUndefined()
+    expect(forkedFiles['assets/icon.png'].equals(iconBytes)).toBe(true)
+
+    // 6) commitGeneratedArtboards with aborted AbortSignal rolls back cleanly without disk mutation
+    const abortCtrl = new AbortController()
+    abortCtrl.abort()
+    expect(() =>
+      workspaceStore.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'iterate',
+        targetArtboardId: primary.id,
+        signal: abortCtrl.signal,
+        items: [
+          {
+            title: 'Should Rollback',
+            titleEn: 'Should Rollback',
+            themeMode: 'light',
+            html: '<html>aborted</html>',
+            files: { 'index.html': '<html>aborted</html>', 'src/Aborted.tsx': 'nope' },
+          },
+        ],
+      }),
+    ).toThrow()
+    expect(workspaceStore.readArtboardFiles(proj.id, primary.id)['src/Aborted.tsx']).toBeUndefined()
   })
 })
