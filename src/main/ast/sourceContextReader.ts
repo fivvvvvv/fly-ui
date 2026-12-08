@@ -33,7 +33,7 @@ export function parseSourceLocator(loc: string): ParsedSourceLocator | null {
   return null
 }
 
-function validateSafeArtboardRelativePath(rawRelPath: string): string {
+export function validateSafeArtboardRelativePath(rawRelPath: string): string {
   if (
     !rawRelPath ||
     rawRelPath.includes('\0') ||
@@ -56,6 +56,20 @@ function validateSafeArtboardRelativePath(rawRelPath: string): string {
     throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Invalid source path "${rawRelPath}"`)
   }
   return normalized
+}
+
+export function resolveConfinedArtboardSourceFile(
+  artboardDir: string,
+  rawRelPath: string,
+): { relPath: string; filePath: string } {
+  const relPath = validateSafeArtboardRelativePath(rawRelPath)
+  const candidatePath = resolve(artboardDir, relPath)
+  assertWithinDirectory(candidatePath, artboardDir, 'Source path escapes artboard directory')
+  const sym = checkSymlinkConfinement(candidatePath, artboardDir)
+  if (sym.exists && !sym.safe) {
+    throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Source symlink escapes artboard directory`)
+  }
+  return { relPath, filePath: candidatePath }
 }
 
 export function readArtboardSourceContext(params: {
@@ -83,13 +97,10 @@ export function readArtboardSourceContext(params: {
     }
   }
 
-  const relPath = validateSafeArtboardRelativePath(parsed.relPath)
-  const candidatePath = resolve(params.artboardDir, relPath)
-  assertWithinDirectory(candidatePath, params.artboardDir, 'Source path escapes artboard directory')
-  const sym = checkSymlinkConfinement(candidatePath, params.artboardDir)
-  if (sym.exists && !sym.safe) {
-    throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Source symlink escapes artboard directory`)
-  }
+  const { relPath, filePath: candidatePath } = resolveConfinedArtboardSourceFile(
+    params.artboardDir,
+    parsed.relPath,
+  )
 
   let code: string | null = null
   if (existsSync(candidatePath)) {

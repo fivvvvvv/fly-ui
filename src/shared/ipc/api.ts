@@ -6,6 +6,7 @@ import type {
   CdpArtboardInputSchema,
   ConfirmBriefInputSchema,
   CreateProjectInputSchema,
+  CreateSnapshotInputSchema,
   DeleteModelRouteInputSchema,
   EnsureGitignoreInputSchema,
   ExportTargetInputSchema,
@@ -27,6 +28,7 @@ import type {
   PickSkillImportSourceInputSchema,
   ReadSourceContextInputSchema,
   ResolvePermissionInputSchema,
+  RestoreSourceInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
   SearchSkillHubInputSchema,
@@ -58,13 +60,16 @@ import type {
   McpServerSummary,
   ModelConnectionTestResult,
   ModelRouteConfig,
+  PatchElementResult,
   PermissionDecision,
   ProjectAssetItem,
   ProjectMeta,
   RepoDevServerStatus,
   RepoInspectionResult,
+  RestoreSourceResult,
   SkillHubSearchResult,
   SkillOperationResult,
+  Snapshot,
   SourceContextResult,
 } from '../types/domain'
 
@@ -132,7 +137,9 @@ export interface FlyApi {
     listArtboards(input: z.infer<typeof ListArtboardsInputSchema>): Promise<Artboard[]>
     forkVariant(input: z.infer<typeof ForkVariantInputSchema>): Promise<Artboard>
     rollbackSnapshot(input: z.infer<typeof RollbackSnapshotInputSchema>): Promise<Artboard>
-    patchElement(input: z.infer<typeof PatchElementInputSchema>): Promise<{ ok: boolean }>
+    createSnapshot(input: z.infer<typeof CreateSnapshotInputSchema>): Promise<Snapshot>
+    patchElement(input: z.infer<typeof PatchElementInputSchema>): Promise<PatchElementResult>
+    restoreSource(input: z.infer<typeof RestoreSourceInputSchema>): Promise<RestoreSourceResult>
     readSourceContext(input: z.infer<typeof ReadSourceContextInputSchema>): Promise<SourceContextResult>
     selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string; code?: string }>
     updatePosition(input: z.infer<typeof UpdateArtboardPositionInputSchema>): Promise<{ ok: boolean }>

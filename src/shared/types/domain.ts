@@ -237,6 +237,48 @@ export interface SelectedElementInfo {
   rect: SelectedElementRect
 }
 
+export interface BoxSideSpacing {
+  top?: number
+  right?: number
+  bottom?: number
+  left?: number
+}
+
+export type BoxShadowPreset = 'none' | 'sm' | 'md' | 'lg'
+
+export interface ElementPatchValues {
+  text?: string
+  color?: string
+  backgroundColor?: string
+  fontFamily?: string
+  fontWeight?: string | number
+  fontSize?: number
+  padding?: number | BoxSideSpacing
+  margin?: number | BoxSideSpacing
+  borderRadius?: number
+  boxShadow?: BoxShadowPreset | string
+  borderWidth?: number
+  borderColor?: string
+  imageSrc?: string
+}
+
+export interface PatchElementResult {
+  ok: boolean
+  nextLoc?: string
+  relPath?: string
+  beforeContent?: string
+  afterContent?: string
+  blockedReason?: string
+  code?: string
+}
+
+export interface RestoreSourceResult {
+  ok: boolean
+  relPath: string
+  focusLoc?: string
+  error?: string
+}
+
 export interface SourceContextLine {
   lineNumber: number
   text: string
@@ -569,14 +611,14 @@ export type ParentToIframeMessage =
   | {
       type: 'FLY_PATCH_ELEMENT'
       loc: string
-      patch: {
-        text?: string
-        color?: string
-        backgroundColor?: string
-        fontSize?: number
-        borderRadius?: number
-        padding?: number
-      }
+      patch: ElementPatchValues
+    }
+  | {
+      type: 'FLY_PATCH_COMMITTED'
+      prevLoc: string
+      nextLoc?: string
+      artifactTier?: ArtifactTier
+      hmrExpected?: boolean
     }
   | { type: 'FLY_CLEAR_SELECTION' }
   | { type: 'FLY_SELECT_LOC'; loc: string }

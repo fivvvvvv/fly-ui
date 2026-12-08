@@ -6,13 +6,10 @@ import { extname, join, posix, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
-import type { ArtifactTier } from '@shared/types/domain'
+import type { ArtifactTier, ElementPatchValues } from '@shared/types/domain'
 import { sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
-import {
-  findHtmlElementInnerSpanByLoc,
-  instrumentHtmlSource,
-  instrumentJsxSource,
-} from '../ast/sourceInstrumentation'
+import { patchHtmlSourceString } from '../ast/directPatchEngine'
+import { instrumentHtmlSource, instrumentJsxSource } from '../ast/sourceInstrumentation'
 import { resolveConfinedAssetFile } from '../assets/assetValidation'
 import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideIconResolver'
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
@@ -77,10 +74,34 @@ interface InternalArtboardRecord {
   tokens: PlaceholderTokensInput
 }
 
+interface ViteModuleNodeLike {
+  id?: string | null
+  url?: string
+}
+
 interface ViteServerLike {
   middlewares: (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => void
   transformIndexHtml: (url: string, html: string, originalUrl?: string) => Promise<string>
   close: () => Promise<void>
+  moduleGraph?: {
+    getModulesByFile: (file: string) => Set<ViteModuleNodeLike> | undefined
+    invalidateModule: (mod: ViteModuleNodeLike) => void
+  }
+  environments?: {
+    client?: {
+      moduleGraph?: {
+        getModulesByFile: (file: string) => Set<ViteModuleNodeLike> | undefined
+        invalidateModule: (mod: ViteModuleNodeLike) => void
+      }
+    }
+  }
+  watcher?: {
+    add: (paths: string | string[]) => void
+    emit: (event: string, ...args: unknown[]) => boolean
+  }
+  ws?: {
+    send: (payload: { type: string; [key: string]: unknown }) => void
+  }
   config?: {
     webSocketToken?: string
     server?: {
@@ -90,23 +111,6 @@ interface ViteServerLike {
     }
   }
 }
-
-const VOID_HTML_TAGS = new Set([
-  'area',
-  'base',
-  'br',
-  'col',
-  'embed',
-  'hr',
-  'img',
-  'input',
-  'link',
-  'meta',
-  'param',
-  'source',
-  'track',
-  'wbr',
-])
 
 const SCRIPT_EXTS = ['.tsx', '.ts', '.jsx', '.js', '.mts', '.mjs']
 
@@ -264,52 +268,6 @@ function defaultTokens(): PlaceholderTokensInput {
     radius: DEFAULT_PROJECT_TOKENS.radius,
     fontFamily: DEFAULT_PROJECT_TOKENS.fontFamily,
   }
-}
-
-/**
- * Locate the exact `[innerStart, innerEnd]` character span for the HTML element
- * carrying `data-fly-loc="<loc>"`, respecting matching open/close tag depth.
- */
-function findElementInnerSpan(
-  html: string,
-  loc: string,
-): { tagName: string; innerStart: number; innerEnd: number } | null {
-  const attrNeedle = `data-fly-loc="${loc}"`
-  const attrIdx = html.indexOf(attrNeedle)
-  if (attrIdx === -1) return null
-
-  const openLt = html.lastIndexOf('<', attrIdx)
-  if (openLt === -1) return null
-
-  const tagMatch = /^<([a-zA-Z][a-zA-Z0-9:-]*)/.exec(html.slice(openLt))
-  if (!tagMatch) return null
-  const tagName = tagMatch[1].toLowerCase()
-
-  const openGt = html.indexOf('>', attrIdx)
-  if (openGt === -1 || openGt < attrIdx) return null
-  if (VOID_HTML_TAGS.has(tagName) || html[openGt - 1] === '/') {
-    return { tagName, innerStart: openGt + 1, innerEnd: openGt + 1 }
-  }
-
-  const innerStart = openGt + 1
-  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const tagScanner = new RegExp(`<(\\/)?${escapedTag}(?=[\\s>/])[^>]*>`, 'gi')
-  tagScanner.lastIndex = innerStart
-
-  let depth = 1
-  for (let token = tagScanner.exec(html); token !== null; token = tagScanner.exec(html)) {
-    const isClosing = token[1] === '/'
-    const isSelfClosing = token[0].endsWith('/>')
-    if (isClosing) {
-      depth -= 1
-      if (depth === 0) {
-        return { tagName, innerStart, innerEnd: token.index }
-      }
-    } else if (!isSelfClosing) {
-      depth += 1
-    }
-  }
-  return null
 }
 
 function buildCompileErrorOverlayModule(message: string): string {
@@ -515,58 +473,68 @@ export class PreviewEngine {
     return this.pages.get(this.key(projectId, artboardId))?.html ?? null
   }
 
+  updateStaticArtboardHtml(projectId: string, artboardId: string, html: string): boolean {
+    const record = this.pages.get(this.key(projectId, artboardId))
+    if (!record) return false
+    record.html = html
+    return true
+  }
+
+  async notifyAppRuntimeFileUpdated(
+    projectId: string,
+    artboardId: string,
+    relPath: string,
+  ): Promise<boolean> {
+    const record = this.pages.get(this.key(projectId, artboardId))
+    if (!record || record.artifactTier !== 'app-runtime' || !record.artboardDir) {
+      return false
+    }
+    if (!this.viteServer || this.viteProjectId !== projectId) {
+      return false
+    }
+    const realArtboardDir = resolveRealOrNormalizedPath(record.artboardDir)
+    const fullPath = resolveRealOrNormalizedPath(join(realArtboardDir, relPath))
+    if (!isPathWithin(fullPath, realArtboardDir)) {
+      return false
+    }
+    const viteFilePath = fullPath.replace(/\\/g, '/')
+    const clientGraph = this.viteServer.environments?.client?.moduleGraph
+    const rootGraph = this.viteServer.moduleGraph
+    const mods = clientGraph?.getModulesByFile(viteFilePath) ?? rootGraph?.getModulesByFile(viteFilePath)
+    if (mods) {
+      for (const mod of mods) {
+        clientGraph?.invalidateModule(mod)
+        rootGraph?.invalidateModule(mod)
+      }
+    }
+    if (relPath === 'index.html') {
+      this.viteServer.ws?.send({ type: 'full-reload' })
+      return true
+    }
+    this.viteServer.watcher?.emit('change', viteFilePath)
+    return true
+  }
+
   patchElementHtml(
     projectId: string,
     artboardId: string,
     loc: string,
-    patch: { text?: string },
+    patch: ElementPatchValues,
   ): boolean {
     const k = this.key(projectId, artboardId)
     const record = this.pages.get(k)
     if (!record || !record.html) return false
 
-    const legacySpan = findElementInnerSpan(record.html, loc)
-    if (legacySpan) {
-      if (typeof patch.text !== 'string') {
-        return true
-      }
-      const innerHtml = record.html.slice(legacySpan.innerStart, legacySpan.innerEnd)
-      const editableRegex = /(<span class="editable-text">)([\s\S]*?)(<\/span>)/
-      if (!editableRegex.test(innerHtml)) {
-        return false
-      }
-      const sanitized = escapeHtmlText(patch.text)
-      const patchedInner = innerHtml.replace(
-        editableRegex,
-        (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
-      )
-      record.html = `${record.html.slice(0, legacySpan.innerStart)}${patchedInner}${record.html.slice(legacySpan.innerEnd)}`
-      return true
-    }
-
-    const astSpan = findHtmlElementInnerSpanByLoc(record.html, loc)
-    if (!astSpan || astSpan.isDynamic) return false
-    if (typeof patch.text !== 'string') {
-      return true
-    }
-
-    const innerHtml = record.html.slice(astSpan.innerStart, astSpan.innerEnd)
-    const editableRegex = /(<span class="editable-text">)([\s\S]*?)(<\/span>)/
-    const sanitized = escapeHtmlText(patch.text)
-    if (editableRegex.test(innerHtml)) {
-      const patchedInner = innerHtml.replace(
-        editableRegex,
-        (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
-      )
-      record.html = `${record.html.slice(0, astSpan.innerStart)}${patchedInner}${record.html.slice(astSpan.innerEnd)}`
-      return true
-    }
-
-    if (astSpan.hasElementChildren) {
+    const res = patchHtmlSourceString({
+      html: record.html,
+      relPath: 'index.html',
+      loc,
+      patch,
+    })
+    if (!res.ok || res.afterContent === undefined) {
       return false
     }
-
-    record.html = `${record.html.slice(0, astSpan.innerStart)}${sanitized}${record.html.slice(astSpan.innerEnd)}`
+    record.html = res.afterContent
     return true
   }
 
@@ -643,6 +611,7 @@ export class PreviewEngine {
         if (!allowList.includes(resolvedDir)) {
           allowList.push(resolvedDir)
         }
+        this.viteServer?.watcher?.add(resolvedDir)
       }
     }
   }
@@ -813,7 +782,11 @@ export class PreviewEngine {
       plugins: [flyMpaPlugin, reactPluginFactory(), tailwindPluginFactory()] as never,
     })
 
-    return viteServer as unknown as ViteServerLike
+    const typedVite = viteServer as unknown as ViteServerLike
+    if (artboardAllowDirs.size > 0) {
+      typedVite.watcher?.add([...artboardAllowDirs])
+    }
+    return typedVite
   }
 
   private resolveArtboardSubpath(artboardDir: string, subpath: string): string | null {

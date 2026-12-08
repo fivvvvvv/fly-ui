@@ -278,6 +278,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           type: 'FLY_SET_MODE',
           mode: curInteract === matchedArtboardId ? 'interact' : 'design',
         })
+        const pendingLoc = useCanvasStore.getState().pendingSelectLocs[matchedArtboardId]
+        if (pendingLoc) {
+          useCanvasStore.getState().setPendingSelectLoc(matchedArtboardId, null)
+          postToArtboardIframe(matchedArtboardId, {
+            type: 'FLY_SELECT_LOC',
+            loc: pendingLoc,
+          })
+        }
       } else if (data.type === 'FLY_IFRAME_POINTER_ENTER') {
         window.dispatchEvent(new CustomEvent('fly:reset-prism-proximity'))
       } else if (data.type === 'FLY_ELEMENT_SELECTED') {

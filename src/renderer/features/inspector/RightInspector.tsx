@@ -1,14 +1,14 @@
 import React, { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_ACCENT_COLOR } from '@shared/constants/workbench'
-import type { SourceContextResult } from '@shared/types/domain'
+import type { BoxShadowPreset, BoxSideSpacing, SourceContextResult } from '@shared/types/domain'
 import {
   ColorField,
   ScrubNumberInput,
+  SegmentedControl,
   StudioTabs,
 } from '../../components/ui/StudioPrimitives'
-import { useCanvasStore } from '../../stores/useCanvasStore'
-import { type ElementPatchValues, useHistoryStore } from '../../stores/useHistoryStore'
+import { type ElementPatchValues, useCanvasStore } from '../../stores/useCanvasStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -19,6 +19,100 @@ function formatAssetSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function resolveShadowPreset(raw?: string): BoxShadowPreset {
+  if (!raw || raw === 'none') return 'none'
+  if (raw === 'sm' || raw === 'md' || raw === 'lg') return raw
+  if (/10px\s+15px|15px\s+-3px/.test(raw)) return 'lg'
+  if (/4px\s+6px|6px\s+-1px/.test(raw)) return 'md'
+  return 'sm'
+}
+
+function resolveFontFamilyOption(raw?: string): string {
+  if (!raw) return ''
+  const lower = raw.toLowerCase()
+  if (lower.includes('jetbrains') || lower.includes('monospace') || lower === 'mono') return 'mono'
+  if (lower.includes('playfair') || lower.includes('georgia') || lower.includes('serif') && !lower.includes('sans-serif')) {
+    return 'serif'
+  }
+  if (lower.includes('inter')) return 'Inter, sans-serif'
+  if (lower.includes('sans-serif') || lower === 'sans') return 'sans'
+  return raw
+}
+
+function resolveFontWeightOption(raw?: string): string {
+  if (!raw) return '400'
+  const lower = raw.trim().toLowerCase()
+  const map: Record<string, string> = {
+    light: '300',
+    normal: '400',
+    regular: '400',
+    medium: '500',
+    semibold: '600',
+    bold: '700',
+    extrabold: '800',
+  }
+  if (map[lower]) return map[lower]
+  const n = Math.round((Number(lower) || 400) / 100) * 100
+  return String(Math.min(800, Math.max(300, n)))
+}
+
+function resolveElementImagePreviewUrl(
+  imageSrc: string | undefined,
+  previewBaseUrl: string,
+  projectId: string | undefined,
+  artboardId: string,
+): string {
+  if (!imageSrc) return ''
+  if (/^(?:data:|blob:|https?:\/\/)/i.test(imageSrc)) return imageSrc
+  const cleaned = imageSrc.replace(/^\.\//, '')
+  if (cleaned.startsWith('assets/') && previewBaseUrl && projectId) {
+    return `${previewBaseUrl}/artboard/${projectId}/${artboardId}/${cleaned}`
+  }
+  if (imageSrc.startsWith('/') && previewBaseUrl) {
+    return `${previewBaseUrl}${imageSrc}`
+  }
+  return imageSrc
+}
+
+const BoxSideGrid: React.FC<{
+  prefix: 'padding' | 'margin'
+  values: Required<BoxSideSpacing>
+  disabled?: boolean
+  onChangeSide: (side: keyof BoxSideSpacing, value: number) => void
+}> = ({ prefix, values, disabled, onChangeSide }) => {
+  const { t } = useTranslation()
+  const sides: Array<{ key: keyof BoxSideSpacing; label: string }> = [
+    { key: 'top', label: t('side_top') },
+    { key: 'right', label: t('side_right') },
+    { key: 'bottom', label: t('side_bottom') },
+    { key: 'left', label: t('side_left') },
+  ]
+  return (
+    <div className="box-4way-grid">
+      {sides.map(({ key, label }) => (
+        <div key={key} className="box-4way-cell">
+          <span className="box-4way-tag">{label}</span>
+          <input
+            type="number"
+            min={0}
+            max={160}
+            className="prop-input tabular"
+            data-testid={`inspector-${prefix}-${key}`}
+            value={values[key]}
+            disabled={disabled}
+            onChange={(e) => {
+              const parsed = Number(e.target.value)
+              if (!Number.isNaN(parsed)) {
+                onChangeSide(key, Math.min(160, Math.max(0, Math.round(parsed))))
+              }
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 const QUICK_TOKENS = [
   { hex: '#2563EB', key: 'qt_cobalt' },
   { hex: '#0D9488', key: 'qt_teal' },
@@ -26,9 +120,17 @@ const QUICK_TOKENS = [
   { hex: '#18181B', key: 'qt_mono' },
 ] as const
 
-export const RightInspector: React.FC = () => {
-  const { t } = useTranslation()
+export interface RightInspectorProps {
+  onRequestScopedAI?: () => void
+}
+
+export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedAI }) => {
+  const { t, i18n } = useTranslation()
+  const isZh = i18n.language === 'zh'
   const textFieldId = useId()
+  const fontFamilyFieldId = useId()
+  const fontWeightFieldId = useId()
+  const imgAssetSelectId = useId()
   const radiusRangeId = useId()
 
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
@@ -40,8 +142,12 @@ export const RightInspector: React.FC = () => {
   const assets = useProjectStore((s) => s.assets)
   const updateProjectTokens = useProjectStore((s) => s.updateProjectTokens)
   const importProjectAsset = useProjectStore((s) => s.importProjectAsset)
+  const createArtboardSnapshot = useProjectStore((s) => s.createArtboardSnapshot)
   const previewBaseUrl = useSettingsStore((s) => s.runtime.previewBaseUrl)
   const [importingAsset, setImportingAsset] = useState(false)
+  const [paddingExpanded, setPaddingExpanded] = useState(false)
+  const [marginExpanded, setMarginExpanded] = useState(false)
+  const [savingSnapshot, setSavingSnapshot] = useState(false)
 
   const handleImportAsset = async () => {
     if (!currentProject || importingAsset) return
@@ -112,8 +218,16 @@ export const RightInspector: React.FC = () => {
     }
   }, [currentProject, inspectorTab, selectedElement])
 
-  const isDynamic = Boolean(selectedElement?.textDynamic || selectedElement?.kind === 'dynamic')
-  const dynamicExprDisplay = selectedElement?.textExpr ?? selectedElement?.expr ?? '{expr}'
+  const isTextDynamic = Boolean(selectedElement?.textDynamic || selectedElement?.kind === 'dynamic')
+  const isClassDynamic = Boolean(selectedElement?.classDynamic)
+  const isSrcDynamic = Boolean(selectedElement?.srcDynamic)
+  const isInLoop = Boolean(selectedElement?.inLoop)
+  const hasAnyDynamicGuard = isTextDynamic || isClassDynamic || isSrcDynamic
+  const dynamicExprDisplay =
+    selectedElement?.textExpr ??
+    selectedElement?.classExpr ??
+    selectedElement?.expr ??
+    '{expr}'
 
   const handleCopySourceText = async (text: string, toastMessage: string) => {
     try {
@@ -127,34 +241,56 @@ export const RightInspector: React.FC = () => {
   const applyElementPatch = (patch: ElementPatchValues) => {
     if (!selectedElement || !currentProject) return
 
-    const before: ElementPatchValues = {
-      ...(patch.text !== undefined ? { text: selectedElement.computed.text } : {}),
-      ...(patch.color !== undefined ? { color: selectedElement.computed.color } : {}),
-      ...(patch.backgroundColor !== undefined
-        ? { backgroundColor: selectedElement.computed.backgroundColor }
-        : {}),
-      ...(patch.fontSize !== undefined ? { fontSize: selectedElement.computed.fontSize } : {}),
-      ...(patch.borderRadius !== undefined
-        ? { borderRadius: selectedElement.computed.borderRadius }
-        : {}),
-      ...(patch.padding !== undefined ? { padding: selectedElement.computed.paddingTop } : {}),
-    }
-
-    useHistoryStore.getState().push({
-      kind: 'element-patch',
-      projectId: currentProject.id,
-      artboardId: selectedElement.artboardId,
-      loc: selectedElement.loc,
-      before,
-      after: patch,
-    })
-
     applyElementPatchToCanvas({
       projectId: currentProject.id,
       artboardId: selectedElement.artboardId,
       loc: selectedElement.loc,
       patch,
-    }).catch(() => {})
+    })
+      .then((res) => {
+        if (!res.ok && res.blockedReason) {
+          showToast(t('toast_patch_blocked', { reason: res.blockedReason }))
+        }
+      })
+      .catch(() => {})
+  }
+
+  const handleImportAndReplaceImage = async () => {
+    if (!selectedElement || !currentProject || importingAsset || isSrcDynamic) return
+    setImportingAsset(true)
+    try {
+      const picked = await window.flyApi.project.pickImage({
+        title: t('prop_img_import'),
+      })
+      if (picked.canceled || !picked.path) return
+      const imported = await importProjectAsset(picked.path)
+      if (imported) {
+        applyElementPatch({ imageSrc: `./assets/${imported.fileName}` })
+        showToast(t('toast_asset_imported', { name: imported.fileName }))
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : t('err_unknown')
+      showToast(t('toast_asset_import_failed', { reason }))
+    } finally {
+      setImportingAsset(false)
+    }
+  }
+
+  const handleSaveAsSnapshot = async () => {
+    if (!selectedElement || !currentProject || savingSnapshot) return
+    setSavingSnapshot(true)
+    try {
+      const snap = await createArtboardSnapshot(selectedElement.artboardId)
+      if (snap) {
+        showToast(
+          t('toast_snapshot_saved', {
+            label: isZh ? snap.label : (snap.labelEn ?? snap.label),
+          }),
+        )
+      }
+    } finally {
+      setSavingSnapshot(false)
+    }
   }
 
   const lineRangeLabel = sourceContext?.ok
@@ -221,75 +357,326 @@ export const RightInspector: React.FC = () => {
                   </span>
                 </div>
 
-                {isDynamic && (
-                  <div className="dynamic-guard">
+                {isInLoop && (
+                  <div className="loop-guard-banner" data-testid="inspector-loop-notice">
+                    {t('style_loop_notice')}
+                  </div>
+                )}
+
+                {hasAnyDynamicGuard && (
+                  <div className="dynamic-guard" data-testid="inspector-dynamic-guard">
                     <div style={{ fontWeight: 600, color: 'var(--status-warn)' }}>
                       {t('dyn_title')}
                     </div>
                     <div style={{ color: 'var(--text-secondary)' }}>
-                      {t('dyn_desc', { expr: dynamicExprDisplay })}
+                      {isClassDynamic
+                        ? t('dyn_class_desc', { expr: selectedElement.classExpr ?? dynamicExprDisplay })
+                        : isSrcDynamic
+                          ? t('dyn_src_desc')
+                          : t('dyn_desc', { expr: dynamicExprDisplay })}
                     </div>
                     <button
                       type="button"
                       className="accent-btn"
+                      data-testid="inspector-delegate-ai-btn"
                       style={{ height: 25, fontSize: 11 }}
-                      onClick={() => setInlineAiOpen(true)}
+                      onClick={() => {
+                        if (onRequestScopedAI) {
+                          onRequestScopedAI()
+                        } else {
+                          setInlineAiOpen(true)
+                        }
+                      }}
                     >
                       ✨ {t('dyn_btn')}
                     </button>
                   </div>
                 )}
+              </div>
 
-                <div className="prop-row">
-                  <label htmlFor={textFieldId} className="prop-label">
-                    {t('prop_text')}
-                  </label>
-                  <input
-                    id={textFieldId}
-                    className="prop-input"
-                    data-testid="inspector-text-input"
-                    value={selectedElement.computed.text}
-                    disabled={isDynamic}
-                    onChange={(e) => applyElementPatch({ text: e.target.value })}
-                  />
-                </div>
+              <div className="insp-section">
+                <div className="insp-section-title">{t('insp_content')}</div>
+                {selectedElement.computed.tagName === 'img' ? (
+                  <>
+                    <div className="img-preview-card" data-testid="inspector-img-preview">
+                      {selectedElement.computed.imageSrc ? (
+                        <img
+                          src={resolveElementImagePreviewUrl(
+                            selectedElement.computed.imageSrc,
+                            previewBaseUrl,
+                            currentProject?.id,
+                            selectedElement.artboardId,
+                          )}
+                          alt={selectedElement.loc}
+                          className="img-preview-thumb"
+                        />
+                      ) : null}
+                      <div className="asset-meta">
+                        <div className="asset-name">{t('prop_img_preview')}</div>
+                        <div className="asset-sub mono tabular">
+                          {selectedElement.computed.imageSrc || '—'}
+                        </div>
+                      </div>
+                    </div>
 
+                    <div className="prop-row">
+                      <label htmlFor={imgAssetSelectId} className="prop-label">
+                        {t('prop_img_select')}
+                      </label>
+                      <select
+                        id={imgAssetSelectId}
+                        className="prop-input"
+                        data-testid="inspector-img-asset-select"
+                        disabled={isSrcDynamic}
+                        value={
+                          assets.find(
+                            (a) =>
+                              `./assets/${a.fileName}` === selectedElement.computed.imageSrc ||
+                              a.previewUrl === selectedElement.computed.imageSrc,
+                          )?.fileName ?? ''
+                        }
+                        onChange={(e) => {
+                          const fileName = e.target.value
+                          if (fileName) {
+                            applyElementPatch({ imageSrc: `./assets/${fileName}` })
+                          }
+                        }}
+                      >
+                        <option value="">{t('prop_img_placeholder')}</option>
+                        {assets.map((asset) => (
+                          <option key={asset.fileName} value={asset.fileName}>
+                            {asset.fileName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="ab-btn"
+                      data-testid="inspector-img-import-btn"
+                      disabled={isSrcDynamic || importingAsset || !currentProject}
+                      onClick={() => {
+                        handleImportAndReplaceImage().catch(() => {})
+                      }}
+                    >
+                      {t('prop_img_import')}
+                    </button>
+                  </>
+                ) : (
+                  <div className="prop-row">
+                    <label htmlFor={textFieldId} className="prop-label">
+                      {t('prop_text')}
+                    </label>
+                    <input
+                      id={textFieldId}
+                      className="prop-input"
+                      data-testid="inspector-text-input"
+                      value={selectedElement.computed.text}
+                      disabled={isTextDynamic}
+                      onChange={(e) => applyElementPatch({ text: e.target.value })}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="insp-section">
+                <div className="insp-section-title">{t('insp_appearance')}</div>
                 <ColorField
                   label={t('prop_color')}
                   value={selectedElement.computed.color}
+                  disabled={isClassDynamic}
                   onChange={(hex) => applyElementPatch({ color: hex })}
                 />
 
                 <ColorField
                   label={t('prop_bg')}
                   value={selectedElement.computed.backgroundColor}
+                  disabled={isClassDynamic}
                   onChange={(hex) => applyElementPatch({ backgroundColor: hex })}
                 />
-              </div>
 
-              <div className="insp-section">
-                <div className="insp-section-title">{t('insp_typo')}</div>
-                <ScrubNumberInput
-                  label={t('prop_size')}
-                  value={selectedElement.computed.fontSize}
-                  min={10}
-                  max={72}
-                  onChange={(v) => applyElementPatch({ fontSize: v })}
-                />
                 <ScrubNumberInput
                   label={t('prop_radius')}
                   value={selectedElement.computed.borderRadius}
                   min={0}
-                  max={48}
+                  max={120}
+                  disabled={isClassDynamic}
                   onChange={(v) => applyElementPatch({ borderRadius: v })}
                 />
+
                 <ScrubNumberInput
-                  label={t('prop_pad')}
-                  value={selectedElement.computed.paddingTop}
+                  label={t('prop_border_width')}
+                  value={selectedElement.computed.borderWidth ?? 0}
                   min={0}
-                  max={64}
-                  onChange={(v) => applyElementPatch({ padding: v })}
+                  max={24}
+                  disabled={isClassDynamic}
+                  onChange={(v) => applyElementPatch({ borderWidth: v })}
                 />
+
+                <ColorField
+                  label={t('prop_border_color')}
+                  value={selectedElement.computed.borderColor ?? '#CBD5E1'}
+                  disabled={isClassDynamic}
+                  onChange={(hex) => applyElementPatch({ borderColor: hex })}
+                />
+
+                <div className="prop-row">
+                  <span className="prop-label">{t('prop_shadow')}</span>
+                  <div
+                    style={{
+                      opacity: isClassDynamic ? 0.55 : 1,
+                      pointerEvents: isClassDynamic ? 'none' : 'auto',
+                    }}
+                  >
+                    <SegmentedControl<BoxShadowPreset>
+                      value={resolveShadowPreset(selectedElement.computed.boxShadow)}
+                      ariaLabel={t('prop_shadow')}
+                      options={[
+                        { value: 'none', label: t('shadow_none') },
+                        { value: 'sm', label: t('shadow_sm') },
+                        { value: 'md', label: t('shadow_md') },
+                        { value: 'lg', label: t('shadow_lg') },
+                      ]}
+                      onChange={(preset) => {
+                        if (!isClassDynamic) {
+                          applyElementPatch({ boxShadow: preset })
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="insp-section">
+                <div className="insp-section-title">{t('insp_typo')}</div>
+                <div className="prop-row">
+                  <label htmlFor={fontFamilyFieldId} className="prop-label">
+                    {t('prop_font')}
+                  </label>
+                  <select
+                    id={fontFamilyFieldId}
+                    className="prop-input"
+                    data-testid="inspector-font-family-select"
+                    disabled={isClassDynamic}
+                    value={resolveFontFamilyOption(selectedElement.computed.fontFamily)}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        applyElementPatch({ fontFamily: e.target.value })
+                      }
+                    }}
+                  >
+                    <option value="">{t('font_inherit')}</option>
+                    <option value="sans">{t('font_sans')}</option>
+                    <option value="serif">{t('font_serif')}</option>
+                    <option value="mono">{t('font_mono')}</option>
+                    <option value="Inter, sans-serif">Inter</option>
+                    <option value="Playfair Display, Georgia, serif">Playfair Display</option>
+                    <option value="JetBrains Mono, monospace">JetBrains Mono</option>
+                  </select>
+                </div>
+
+                <ScrubNumberInput
+                  label={t('prop_size')}
+                  value={selectedElement.computed.fontSize}
+                  min={8}
+                  max={120}
+                  disabled={isClassDynamic}
+                  onChange={(v) => applyElementPatch({ fontSize: v })}
+                />
+
+                <div className="prop-row">
+                  <label htmlFor={fontWeightFieldId} className="prop-label">
+                    {t('prop_weight')}
+                  </label>
+                  <select
+                    id={fontWeightFieldId}
+                    className="prop-input"
+                    data-testid="inspector-font-weight-select"
+                    disabled={isClassDynamic}
+                    value={resolveFontWeightOption(selectedElement.computed.fontWeight)}
+                    onChange={(e) => applyElementPatch({ fontWeight: Number(e.target.value) })}
+                  >
+                    <option value="300">{t('weight_300')}</option>
+                    <option value="400">{t('weight_400')}</option>
+                    <option value="500">{t('weight_500')}</option>
+                    <option value="600">{t('weight_600')}</option>
+                    <option value="700">{t('weight_700')}</option>
+                    <option value="800">{t('weight_800')}</option>
+                  </select>
+                </div>
+
+                <div className="box-header-row">
+                  <span className="prop-label">{t('prop_pad')}</span>
+                  <button
+                    type="button"
+                    className="box-toggle-btn"
+                    data-testid="toggle-padding-4way"
+                    disabled={isClassDynamic}
+                    onClick={() => setPaddingExpanded((v) => !v)}
+                  >
+                    {paddingExpanded ? t('style_box_unified') : t('style_box_4way')}
+                  </button>
+                </div>
+                {paddingExpanded ? (
+                  <BoxSideGrid
+                    prefix="padding"
+                    disabled={isClassDynamic}
+                    values={{
+                      top: selectedElement.computed.paddingTop,
+                      right: selectedElement.computed.paddingRight ?? selectedElement.computed.paddingTop,
+                      bottom:
+                        selectedElement.computed.paddingBottom ?? selectedElement.computed.paddingTop,
+                      left: selectedElement.computed.paddingLeft ?? selectedElement.computed.paddingTop,
+                    }}
+                    onChangeSide={(side, val) => applyElementPatch({ padding: { [side]: val } })}
+                  />
+                ) : (
+                  <ScrubNumberInput
+                    label={t('prop_pad')}
+                    value={selectedElement.computed.paddingTop}
+                    min={0}
+                    max={160}
+                    disabled={isClassDynamic}
+                    onChange={(v) => applyElementPatch({ padding: v })}
+                  />
+                )}
+
+                <div className="box-header-row">
+                  <span className="prop-label">{t('prop_margin')}</span>
+                  <button
+                    type="button"
+                    className="box-toggle-btn"
+                    data-testid="toggle-margin-4way"
+                    disabled={isClassDynamic}
+                    onClick={() => setMarginExpanded((v) => !v)}
+                  >
+                    {marginExpanded ? t('style_box_unified') : t('style_box_4way')}
+                  </button>
+                </div>
+                {marginExpanded ? (
+                  <BoxSideGrid
+                    prefix="margin"
+                    disabled={isClassDynamic}
+                    values={{
+                      top: selectedElement.computed.marginTop ?? 0,
+                      right: selectedElement.computed.marginRight ?? selectedElement.computed.marginTop ?? 0,
+                      bottom:
+                        selectedElement.computed.marginBottom ?? selectedElement.computed.marginTop ?? 0,
+                      left: selectedElement.computed.marginLeft ?? selectedElement.computed.marginTop ?? 0,
+                    }}
+                    onChangeSide={(side, val) => applyElementPatch({ margin: { [side]: val } })}
+                  />
+                ) : (
+                  <ScrubNumberInput
+                    label={t('prop_margin')}
+                    value={selectedElement.computed.marginTop ?? 0}
+                    min={0}
+                    max={160}
+                    disabled={isClassDynamic}
+                    onChange={(v) => applyElementPatch({ margin: v })}
+                  />
+                )}
               </div>
 
               <div className="insp-section">
@@ -305,8 +692,19 @@ export const RightInspector: React.FC = () => {
                   }}
                 >
                   <span>{t('sync_ast')}</span>
-                  <span className="tag live">SYNC</span>
+                  <span className="tag live">AST SYNC</span>
                 </div>
+                <button
+                  type="button"
+                  className="ab-btn"
+                  data-testid="save-snapshot-btn"
+                  disabled={savingSnapshot || !currentProject}
+                  onClick={() => {
+                    handleSaveAsSnapshot().catch(() => {})
+                  }}
+                >
+                  {t('btn_save_snapshot')}
+                </button>
               </div>
             </>
           )}
