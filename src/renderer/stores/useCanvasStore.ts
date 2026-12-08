@@ -3,18 +3,62 @@ import { VIEWPORT_SPECS, type ViewportPreset } from '@shared/constants/workbench
 import type {
   Artboard,
   CanvasToolMode,
+  ElementPatchValues,
   MarqueeRegionSelection,
+  PatchElementResult,
   SelectedElementInfo,
 } from '@shared/types/domain'
 import { postToAllArtboardIframes, postToArtboardIframe } from '../features/canvas/iframeRegistry'
+import { useHistoryStore } from './useHistoryStore'
+import { useProjectStore } from './useProjectStore'
 
-export interface ElementPatchValues {
-  text?: string
-  color?: string
-  backgroundColor?: string
-  fontSize?: number
-  borderRadius?: number
-  padding?: number
+export type { ElementPatchValues }
+
+const patchQueueByArtboard = new Map<string, Promise<unknown>>()
+const latestNextLocByTarget = new Map<string, string>()
+
+function buildOptimisticComputedPatch(
+  cur: SelectedElementInfo,
+  patch: ElementPatchValues,
+): Partial<SelectedElementInfo['computed']> {
+  const next: Partial<SelectedElementInfo['computed']> = {}
+  if (patch.text !== undefined) next.text = patch.text
+  if (patch.color !== undefined) next.color = patch.color
+  if (patch.backgroundColor !== undefined) next.backgroundColor = patch.backgroundColor
+  if (patch.fontFamily !== undefined) next.fontFamily = patch.fontFamily
+  if (patch.fontWeight !== undefined) next.fontWeight = String(patch.fontWeight)
+  if (patch.fontSize !== undefined) next.fontSize = patch.fontSize
+  if (patch.borderRadius !== undefined) next.borderRadius = patch.borderRadius
+  if (patch.boxShadow !== undefined) next.boxShadow = patch.boxShadow
+  if (patch.borderWidth !== undefined) next.borderWidth = patch.borderWidth
+  if (patch.borderColor !== undefined) next.borderColor = patch.borderColor
+  if (patch.imageSrc !== undefined) next.imageSrc = patch.imageSrc
+
+  if (typeof patch.padding === 'number') {
+    next.paddingTop = patch.padding
+    next.paddingRight = patch.padding
+    next.paddingBottom = patch.padding
+    next.paddingLeft = patch.padding
+  } else if (patch.padding && typeof patch.padding === 'object') {
+    next.paddingTop = patch.padding.top ?? cur.computed.paddingTop
+    next.paddingRight = patch.padding.right ?? cur.computed.paddingRight
+    next.paddingBottom = patch.padding.bottom ?? cur.computed.paddingBottom
+    next.paddingLeft = patch.padding.left ?? cur.computed.paddingLeft
+  }
+
+  if (typeof patch.margin === 'number') {
+    next.marginTop = patch.margin
+    next.marginRight = patch.margin
+    next.marginBottom = patch.margin
+    next.marginLeft = patch.margin
+  } else if (patch.margin && typeof patch.margin === 'object') {
+    next.marginTop = patch.margin.top ?? cur.computed.marginTop
+    next.marginRight = patch.margin.right ?? cur.computed.marginRight
+    next.marginBottom = patch.margin.bottom ?? cur.computed.marginBottom
+    next.marginLeft = patch.margin.left ?? cur.computed.marginLeft
+  }
+
+  return next
 }
 
 interface CanvasState {
@@ -26,6 +70,7 @@ interface CanvasState {
   interactArtboardId: string | null
   selectedElement: SelectedElementInfo | null
   marqueeSelection: MarqueeRegionSelection | null
+  pendingSelectLocs: Record<string, string>
   inlineAiOpen: boolean
   filmstripArtboardId: string | null
   spacePressed: boolean
@@ -41,13 +86,15 @@ interface CanvasState {
   exitInteractMode: () => void
   setSelectedElement: (el: SelectedElementInfo | null) => void
   setMarqueeSelection: (sel: MarqueeRegionSelection | null) => void
+  setPendingSelectLoc: (artboardId: string, loc: string | null) => void
   updateSelectedElementComputed: (patch: Partial<SelectedElementInfo['computed']>) => void
   applyElementPatch: (params: {
     projectId: string
     artboardId: string
     loc: string
     patch: ElementPatchValues
-  }) => Promise<void>
+    recordHistory?: boolean
+  }) => Promise<PatchElementResult>
   setInlineAiOpen: (open: boolean) => void
   toggleFilmstrip: (artboardId: string | null) => void
   setSpacePressed: (pressed: boolean) => void
@@ -64,6 +111,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   interactArtboardId: null,
   selectedElement: null,
   marqueeSelection: null,
+  pendingSelectLocs: {},
   inlineAiOpen: false,
   filmstripArtboardId: null,
   spacePressed: false,
@@ -162,6 +210,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       ...(marqueeSelection ? { selectedElement: null, inlineAiOpen: false } : {}),
     }),
 
+  setPendingSelectLoc: (artboardId, loc) =>
+    set((s) => {
+      const next = { ...s.pendingSelectLocs }
+      if (loc) next[artboardId] = loc
+      else delete next[artboardId]
+      return { pendingSelectLocs: next }
+    }),
+
   updateSelectedElementComputed: (patch) => {
     const cur = get().selectedElement
     if (!cur) return
@@ -173,31 +229,90 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     })
   },
 
-  applyElementPatch: async ({ projectId, artboardId, loc, patch }) => {
+  applyElementPatch: ({ projectId, artboardId, loc, patch, recordHistory = true }) => {
+    const resolvedLoc = latestNextLocByTarget.get(`${artboardId}:${loc}`) ?? loc
     postToArtboardIframe(artboardId, {
       type: 'FLY_PATCH_ELEMENT',
-      loc,
+      loc: resolvedLoc,
       patch,
     })
 
     const cur = get().selectedElement
-    if (cur && cur.artboardId === artboardId && cur.loc === loc) {
-      get().updateSelectedElementComputed({
-        ...(patch.text !== undefined ? { text: patch.text } : {}),
-        ...(patch.color !== undefined ? { color: patch.color } : {}),
-        ...(patch.backgroundColor !== undefined ? { backgroundColor: patch.backgroundColor } : {}),
-        ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
-        ...(patch.borderRadius !== undefined ? { borderRadius: patch.borderRadius } : {}),
-        ...(patch.padding !== undefined ? { paddingTop: patch.padding } : {}),
-      })
+    if (cur && cur.artboardId === artboardId && (cur.loc === loc || cur.loc === resolvedLoc)) {
+      get().updateSelectedElementComputed(buildOptimisticComputedPatch(cur, patch))
     }
 
-    await window.flyApi.canvas.patchElement({
-      projectId,
-      artboardId,
-      loc,
-      patch,
-    })
+    const prevTask = patchQueueByArtboard.get(artboardId) ?? Promise.resolve()
+    const nextTask = prevTask
+      .catch(() => undefined)
+      .then(async (): Promise<PatchElementResult> => {
+        const effectiveLoc = latestNextLocByTarget.get(`${artboardId}:${loc}`) ?? loc
+        const res = await window.flyApi.canvas.patchElement({
+          projectId,
+          artboardId,
+          loc: effectiveLoc,
+          patch,
+        })
+        if (!res.ok) {
+          return res
+        }
+
+        const nextLoc = res.nextLoc ?? effectiveLoc
+        if (nextLoc !== effectiveLoc) {
+          latestNextLocByTarget.set(`${artboardId}:${loc}`, nextLoc)
+        }
+
+        const latestSelected = get().selectedElement
+        if (
+          latestSelected &&
+          latestSelected.artboardId === artboardId &&
+          (latestSelected.loc === effectiveLoc || latestSelected.loc === loc)
+        ) {
+          set({
+            selectedElement: {
+              ...latestSelected,
+              loc: nextLoc,
+            },
+          })
+        }
+
+        const artboard = useProjectStore
+          .getState()
+          .artboards.find((a) => a.id === artboardId)
+        const artifactTier = artboard?.artifactTier ?? 'static'
+
+        postToArtboardIframe(artboardId, {
+          type: 'FLY_PATCH_COMMITTED',
+          prevLoc: effectiveLoc,
+          nextLoc,
+          artifactTier,
+          hmrExpected: artifactTier === 'app-runtime',
+        })
+
+        if (
+          recordHistory &&
+          res.relPath &&
+          res.beforeContent !== undefined &&
+          res.afterContent !== undefined &&
+          res.beforeContent !== res.afterContent
+        ) {
+          useHistoryStore.getState().push({
+            kind: 'element-patch',
+            projectId,
+            artboardId,
+            relPath: res.relPath,
+            beforeContent: res.beforeContent,
+            afterContent: res.afterContent,
+            beforeLoc: effectiveLoc,
+            afterLoc: nextLoc,
+          })
+        }
+
+        return res
+      })
+
+    patchQueueByArtboard.set(artboardId, nextTask)
+    return nextTask
   },
 
   setInlineAiOpen: (inlineAiOpen) => set({ inlineAiOpen }),

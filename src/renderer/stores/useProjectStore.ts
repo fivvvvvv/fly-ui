@@ -6,6 +6,7 @@ import type {
   ProjectTokens,
   ProjectTokensPatch,
   RepoDevServerStatus,
+  Snapshot,
 } from '@shared/types/domain'
 import { buildApplyTokensPayload, mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
@@ -45,6 +46,10 @@ interface ProjectState {
   updateProjectTokens: (patch: ProjectTokensPatch, recordHistory?: boolean) => Promise<void>
   applyTokensDirect: (tokens: ProjectTokens) => Promise<void>
   forkVariant: (sourceArtboardId: string, snapshotId?: string) => Promise<Artboard | null>
+  createArtboardSnapshot: (
+    artboardId: string,
+    options?: { label?: string; labelEn?: string; reason?: string },
+  ) => Promise<Snapshot | null>
   rollbackSnapshot: (artboardId: string, snapshotId: string) => Promise<void>
   switchActiveSkill: (skillSlug: string, inheritTokens: boolean) => Promise<void>
   syncFromAgentResult: (result: {
@@ -376,6 +381,30 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       activeArtboardId: forked.id,
     }))
     return forked
+  },
+
+  createArtboardSnapshot: async (artboardId, options) => {
+    const cur = get().currentProject
+    if (!cur) return null
+    const snap = await window.flyApi.canvas.createSnapshot({
+      projectId: cur.id,
+      artboardId,
+      ...(options?.label ? { label: options.label } : {}),
+      ...(options?.labelEn ? { labelEn: options.labelEn } : {}),
+      ...(options?.reason ? { reason: options.reason } : {}),
+    })
+    set((s) => ({
+      artboards: s.artboards.map((a) =>
+        a.id === artboardId
+          ? {
+              ...a,
+              snapshots: [...a.snapshots, snap],
+              activeSnapshotId: snap.id,
+            }
+          : a,
+      ),
+    }))
+    return snap
   },
 
   rollbackSnapshot: async (artboardId, snapshotId) => {
