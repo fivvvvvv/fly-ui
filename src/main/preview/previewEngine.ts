@@ -81,6 +81,10 @@ interface ViteServerLike {
   middlewares: (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => void
   transformIndexHtml: (url: string, html: string, originalUrl?: string) => Promise<string>
   close: () => Promise<void>
+  moduleGraph?: {
+    getModulesByFile?: (file: string) => Set<unknown> | undefined
+    invalidateModule?: (mod: unknown) => void
+  }
   config?: {
     webSocketToken?: string
     server?: {
@@ -468,6 +472,32 @@ export class PreviewEngine {
 
   setProjectAssetsDir(projectId: string, assetsDir: string): void {
     this.projectAssetsDirs.set(projectId, assetsDir)
+  }
+
+  updateProjectTokens(projectId: string, tokens: PlaceholderTokensInput): void {
+    for (const record of this.pages.values()) {
+      if (record.projectId !== projectId) continue
+      record.tokens = tokens
+      if (
+        record.artifactTier === 'app-runtime' &&
+        record.artboardDir &&
+        this.viteServer &&
+        this.viteProjectId === projectId &&
+        this.viteServer.moduleGraph?.getModulesByFile &&
+        this.viteServer.moduleGraph?.invalidateModule
+      ) {
+        const realAbDir = resolveRealOrNormalizedPath(record.artboardDir)
+        for (const relCss of ['src/index.css', 'index.css', 'src/styles.css', 'src/app.css']) {
+          const fullCss = resolveRealOrNormalizedPath(join(realAbDir, relCss))
+          const mods = this.viteServer.moduleGraph.getModulesByFile(fullCss)
+          if (mods) {
+            for (const mod of mods) {
+              this.viteServer.moduleGraph.invalidateModule(mod)
+            }
+          }
+        }
+      }
+    }
   }
 
   registerRepoProxy(projectId: string, upstreamUrl: string): string {
@@ -1070,7 +1100,8 @@ export class PreviewEngine {
   private serveStaticHtml(res: ServerResponse, method: string, record: InternalArtboardRecord): void {
     const withLocators = instrumentHtmlSource(record.html, 'index.html')
     const withOfflineIcons = inlineLucideIconsInHtml(withLocators)
-    const instrumented = injectPreviewBridge(withOfflineIcons, record.artboardId)
+    const withTokens = injectProjectTokenStyleIntoHtml(withOfflineIcons, record.tokens)
+    const instrumented = injectPreviewBridge(withTokens, record.artboardId)
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',

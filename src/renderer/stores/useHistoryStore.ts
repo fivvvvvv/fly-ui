@@ -38,6 +38,8 @@ interface HistoryState {
 }
 
 const MAX_HISTORY = 50
+const TOKEN_COALESCE_WINDOW_MS = 500
+let lastTokensPushAt = 0
 
 async function applyEntry(entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<void> {
   if (entry.kind === 'element-patch') {
@@ -49,6 +51,8 @@ async function applyEntry(entry: HistoryEntry, direction: 'undo' | 'redo'): Prom
       patch,
     })
   } else if (entry.kind === 'tokens') {
+    const curProject = useProjectStore.getState().currentProject
+    if (!curProject || curProject.id !== entry.projectId) return
     const tokens = direction === 'undo' ? entry.before : entry.after
     await useProjectStore.getState().applyTokensDirect(tokens)
   } else if (entry.kind === 'artboard-move') {
@@ -63,14 +67,42 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   future: [],
 
   push: (entry) =>
-    set((s) => ({
-      past: [...s.past.slice(-(MAX_HISTORY - 1)), entry],
-      future: [],
-    })),
+    set((s) => {
+      const now = Date.now()
+      if (entry.kind === 'tokens') {
+        const prevTop = s.past[s.past.length - 1]
+        if (
+          prevTop?.kind === 'tokens' &&
+          prevTop.projectId === entry.projectId &&
+          now - lastTokensPushAt <= TOKEN_COALESCE_WINDOW_MS
+        ) {
+          lastTokensPushAt = now
+          return {
+            past: [
+              ...s.past.slice(0, -1),
+              {
+                ...prevTop,
+                after: entry.after,
+              },
+            ],
+            future: [],
+          }
+        }
+        lastTokensPushAt = now
+      } else {
+        lastTokensPushAt = 0
+      }
+
+      return {
+        past: [...s.past.slice(-(MAX_HISTORY - 1)), entry],
+        future: [],
+      }
+    }),
 
   undo: async () => {
     const { past, future } = get()
     if (past.length === 0) return false
+    lastTokensPushAt = 0
     const entry = past[past.length - 1]
     set({ past: past.slice(0, -1), future: [entry, ...future] })
     await applyEntry(entry, 'undo')
@@ -80,11 +112,15 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   redo: async () => {
     const { past, future } = get()
     if (future.length === 0) return false
+    lastTokensPushAt = 0
     const entry = future[0]
     set({ past: [...past, entry], future: future.slice(1) })
     await applyEntry(entry, 'redo')
     return true
   },
 
-  clear: () => set({ past: [], future: [] }),
+  clear: () => {
+    lastTokensPushAt = 0
+    set({ past: [], future: [] })
+  },
 }))

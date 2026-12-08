@@ -7,7 +7,7 @@ import type {
   ProjectTokensPatch,
   RepoDevServerStatus,
 } from '@shared/types/domain'
-import { mergeProjectTokens } from '@shared/utils/workbenchMath'
+import { buildApplyTokensPayload, mergeProjectTokens } from '@shared/utils/workbenchMath'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
 import { useAgentStore } from './useAgentStore'
 import { useCanvasStore } from './useCanvasStore'
@@ -61,18 +61,50 @@ interface ProjectState {
   importProjectAsset: (sourcePath: string) => Promise<ProjectAssetItem | null>
 }
 
+let tokenUpdateSeq = 0
+
+function cloneProjectTokens(tokens: ProjectTokens): ProjectTokens {
+  return {
+    ...tokens,
+    colors: { ...tokens.colors },
+    typography: { ...tokens.typography },
+    spacing: { ...tokens.spacing },
+    radiusTokens: { ...tokens.radiusTokens },
+    shadows: { ...tokens.shadows },
+  }
+}
+
 function applyProjectTokensCss(tokens: ProjectTokens): void {
   const root = document.documentElement
-  root.style.setProperty('--proj-accent', tokens.accent)
-  root.style.setProperty('--proj-radius', `${tokens.radius}px`)
-  root.style.setProperty('--proj-font', tokens.fontFamily)
+  const payload = buildApplyTokensPayload(tokens)
+  root.style.setProperty('--proj-accent', payload.accent)
+  root.style.setProperty('--proj-radius', `${payload.radius}px`)
+  root.style.setProperty('--proj-radius-md', `${payload.radius}px`)
+  root.style.setProperty('--proj-font', payload.fontFamily)
+  if (payload.colors?.background) root.style.setProperty('--proj-bg', payload.colors.background)
+  if (payload.colors?.surface) root.style.setProperty('--proj-surface', payload.colors.surface)
+  if (payload.colors?.text) root.style.setProperty('--proj-text', payload.colors.text)
+  if (payload.colors?.muted) root.style.setProperty('--proj-muted', payload.colors.muted)
+  if (payload.colors?.border) root.style.setProperty('--proj-border', payload.colors.border)
+  if (payload.typography?.headingFamily) {
+    root.style.setProperty('--proj-font-heading', payload.typography.headingFamily)
+  }
+  if (typeof payload.typography?.baseSizePx === 'number') {
+    root.style.setProperty('--proj-font-size-base', `${payload.typography.baseSizePx}px`)
+  }
+  if (typeof payload.radiusTokens?.smPx === 'number') {
+    root.style.setProperty('--proj-radius-sm', `${payload.radiusTokens.smPx}px`)
+  }
+  if (typeof payload.radiusTokens?.lgPx === 'number') {
+    root.style.setProperty('--proj-radius-lg', `${payload.radiusTokens.lgPx}px`)
+  }
+  if (payload.shadows?.card) root.style.setProperty('--proj-shadow-card', payload.shadows.card)
+  if (payload.shadows?.elevated) {
+    root.style.setProperty('--proj-shadow-elevated', payload.shadows.elevated)
+  }
   postToAllArtboardIframes({
     type: 'FLY_APPLY_TOKENS',
-    tokens: {
-      accent: tokens.accent,
-      radius: tokens.radius,
-      fontFamily: tokens.fontFamily,
-    },
+    tokens: payload,
   })
 }
 
@@ -285,7 +317,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
   updateProjectTokens: async (patch, recordHistory = true) => {
     const cur = get().currentProject
     if (!cur) return
-    const prevTokens: ProjectTokens = { ...cur.tokens }
+    const seq = ++tokenUpdateSeq
+    const prevTokens: ProjectTokens = cloneProjectTokens(cur.tokens)
     const optimisticTokens: ProjectTokens = mergeProjectTokens(
       cur.tokens,
       patch,
@@ -296,7 +329,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         kind: 'tokens',
         projectId: cur.id,
         before: prevTokens,
-        after: optimisticTokens,
+        after: cloneProjectTokens(optimisticTokens),
       })
     }
     applyProjectTokensCss(optimisticTokens)
@@ -306,7 +339,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       tokens: patch,
     })
     set((s) => ({
-      currentProject: updated,
+      currentProject:
+        seq === tokenUpdateSeq && s.currentProject?.id === updated.id ? updated : s.currentProject,
       recentProjects: s.recentProjects.map((p) => (p.id === updated.id ? updated : p)),
     }))
   },
@@ -314,14 +348,17 @@ export const useProjectStore = create<ProjectState>((set, get) => {
   applyTokensDirect: async (tokens) => {
     const cur = get().currentProject
     if (!cur) return
-    applyProjectTokensCss(tokens)
-    set({ currentProject: { ...cur, tokens } })
+    const seq = ++tokenUpdateSeq
+    const nextTokens = cloneProjectTokens(tokens)
+    applyProjectTokensCss(nextTokens)
+    set({ currentProject: { ...cur, tokens: nextTokens } })
     const updated = await window.flyApi.project.updateTokens({
       projectId: cur.id,
-      tokens,
+      tokens: nextTokens,
     })
     set((s) => ({
-      currentProject: updated,
+      currentProject:
+        seq === tokenUpdateSeq && s.currentProject?.id === updated.id ? updated : s.currentProject,
       recentProjects: s.recentProjects.map((p) => (p.id === updated.id ? updated : p)),
     }))
   },

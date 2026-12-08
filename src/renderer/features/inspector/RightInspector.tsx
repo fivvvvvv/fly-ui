@@ -1,7 +1,12 @@
-import React, { useEffect, useId, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_ACCENT_COLOR } from '@shared/constants/workbench'
-import type { SourceContextResult } from '@shared/types/domain'
+import { DEFAULT_ACCENT_COLOR, DEFAULT_PROJECT_TOKENS } from '@shared/constants/workbench'
+import type {
+  ProjectAssetItem,
+  ProjectMeta,
+  ProjectTokensPatch,
+  SourceContextResult,
+} from '@shared/types/domain'
 import {
   ColorField,
   ScrubNumberInput,
@@ -19,6 +24,10 @@ function formatAssetSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+export function formatCleanAssetPath(fileName: string): string {
+  return `./assets/${fileName}`
+}
+
 const QUICK_TOKENS = [
   { hex: '#2563EB', key: 'qt_cobalt' },
   { hex: '#0D9488', key: 'qt_teal' },
@@ -26,10 +35,466 @@ const QUICK_TOKENS = [
   { hex: '#18181B', key: 'qt_mono' },
 ] as const
 
+const FONT_PRESETS = [
+  {
+    label: 'Inter / System Sans',
+    value: DEFAULT_PROJECT_TOKENS.fontFamily,
+  },
+  {
+    label: 'Plus Jakarta Sans',
+    value: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+  },
+  {
+    label: 'Space Grotesk',
+    value: "'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif",
+  },
+  {
+    label: 'Newsreader / Serif',
+    value: "'Newsreader', Georgia, 'Songti SC', serif",
+  },
+  {
+    label: 'JetBrains Mono',
+    value: "'JetBrains Mono', 'SF Mono', ui-monospace, monospace",
+  },
+] as const
+
+const CARD_SHADOW_PRESETS = [
+  { key: 'tok_shadow_none', value: 'none' },
+  { key: 'tok_shadow_soft', value: DEFAULT_PROJECT_TOKENS.shadows.card },
+  {
+    key: 'tok_shadow_crisp',
+    value: '0 1px 2px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05)',
+  },
+  { key: 'tok_shadow_deep', value: '0 8px 24px -6px rgba(15, 23, 42, 0.18)' },
+] as const
+
+const ELEVATED_SHADOW_PRESETS = [
+  { key: 'tok_shadow_none', value: 'none' },
+  { key: 'tok_shadow_soft', value: '0 8px 24px -6px rgba(15, 23, 42, 0.14)' },
+  { key: 'tok_shadow_crisp', value: DEFAULT_PROJECT_TOKENS.shadows.elevated },
+  { key: 'tok_shadow_deep', value: '0 24px 56px -12px rgba(15, 23, 42, 0.28)' },
+] as const
+
+const ShadowField: React.FC<{
+  label: string
+  value: string
+  presets: readonly { key: string; value: string }[]
+  testId: string
+  disabled?: boolean
+  onCommit: (next: string) => void
+}> = ({ label, value, presets, testId, disabled, onCommit }) => {
+  const { t } = useTranslation()
+  const inputId = useId()
+  const [draft, setDraft] = useState(value)
+  const focusedRef = useRef(false)
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(value)
+    }
+  }, [value])
+
+  const commitDraft = () => {
+    const trimmed = draft.trim()
+    if (trimmed && trimmed !== value) {
+      onCommit(trimmed)
+    } else {
+      setDraft(value)
+    }
+  }
+
+  return (
+    <div className="tok-shadow-stack">
+      <div className="prop-row">
+        <label htmlFor={inputId} className="prop-label">
+          {label}
+        </label>
+        <input
+          id={inputId}
+          type="text"
+          className="prop-input mono"
+          data-testid={testId}
+          value={draft}
+          disabled={disabled}
+          onFocus={() => {
+            focusedRef.current = true
+          }}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            focusedRef.current = false
+            commitDraft()
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur()
+            }
+          }}
+        />
+      </div>
+      <div className="chip-row">
+        {presets.map((preset) => (
+          <button
+            key={preset.key}
+            type="button"
+            disabled={disabled}
+            className={`style-chip ${value === preset.value ? 'active' : ''}`}
+            onClick={() => {
+              setDraft(preset.value)
+              onCommit(preset.value)
+            }}
+          >
+            {t(preset.key)}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export interface TokensTabPanelProps {
+  currentProject: ProjectMeta | null
+  assets: ProjectAssetItem[]
+  previewBaseUrl: string
+  importingAsset: boolean
+  onImportAsset: () => void
+  onCopyAssetPath: (cleanPath: string) => void
+  onUpdateTokens: (patch: ProjectTokensPatch) => void
+}
+
+export const TokensTabPanel: React.FC<TokensTabPanelProps> = ({
+  currentProject,
+  assets,
+  previewBaseUrl,
+  importingAsset,
+  onImportAsset,
+  onCopyAssetPath,
+  onUpdateTokens,
+}) => {
+  const { t } = useTranslation()
+  const bodyFontId = useId()
+  const headingFontId = useId()
+  const radiusRangeId = useId()
+
+  const tokens = currentProject?.tokens ?? DEFAULT_PROJECT_TOKENS
+  const colors = tokens.colors ?? DEFAULT_PROJECT_TOKENS.colors
+  const typo = tokens.typography ?? DEFAULT_PROJECT_TOKENS.typography
+  const radiusTokens = tokens.radiusTokens ?? DEFAULT_PROJECT_TOKENS.radiusTokens
+  const shadows = tokens.shadows ?? DEFAULT_PROJECT_TOKENS.shadows
+
+  const hasCustomBodyFont = !FONT_PRESETS.some((p) => p.value === typo.fontFamily)
+  const hasCustomHeadingFont = !FONT_PRESETS.some((p) => p.value === typo.headingFamily)
+  const disabled = !currentProject
+
+  return (
+    <>
+      <div className="insp-section">
+        <div className="insp-section-title">
+          <span>Project Tokens</span>
+          <span className="mono" style={{ fontSize: 10 }}>
+            tokens.json
+          </span>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t('tokens_desc')}</div>
+
+        <div className="chip-row" style={{ marginTop: 2 }}>
+          {QUICK_TOKENS.map((qt) => (
+            <button
+              key={qt.hex}
+              type="button"
+              disabled={disabled}
+              className={`style-chip ${colors.accent.toUpperCase() === qt.hex ? 'active' : ''}`}
+              onClick={() => onUpdateTokens({ accent: qt.hex, colors: { accent: qt.hex } })}
+            >
+              {t(qt.key)} {qt.hex}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="insp-section">
+        <div className="insp-section-title">{t('tok_section_colors')}</div>
+        <ColorField
+          label={t('tok_accent')}
+          value={colors.accent || tokens.accent || DEFAULT_ACCENT_COLOR}
+          testId="token-color-accent"
+          disabled={disabled}
+          onChange={(hex) => onUpdateTokens({ accent: hex, colors: { accent: hex } })}
+        />
+        <ColorField
+          label={t('tok_bg')}
+          value={colors.background}
+          testId="token-color-background"
+          disabled={disabled}
+          onChange={(hex) => onUpdateTokens({ colors: { background: hex } })}
+        />
+        <ColorField
+          label={t('tok_surface')}
+          value={colors.surface}
+          testId="token-color-surface"
+          disabled={disabled}
+          onChange={(hex) => onUpdateTokens({ colors: { surface: hex } })}
+        />
+        <ColorField
+          label={t('tok_text')}
+          value={colors.text}
+          testId="token-color-text"
+          disabled={disabled}
+          onChange={(hex) => onUpdateTokens({ colors: { text: hex } })}
+        />
+        <ColorField
+          label={t('tok_muted')}
+          value={colors.muted}
+          testId="token-color-muted"
+          disabled={disabled}
+          onChange={(hex) => onUpdateTokens({ colors: { muted: hex } })}
+        />
+        <ColorField
+          label={t('tok_border')}
+          value={colors.border}
+          testId="token-color-border"
+          disabled={disabled}
+          onChange={(hex) => onUpdateTokens({ colors: { border: hex } })}
+        />
+      </div>
+
+      <div className="insp-section">
+        <div className="insp-section-title">{t('tok_section_typo')}</div>
+        <div className="prop-row">
+          <label htmlFor={bodyFontId} className="prop-label">
+            {t('tok_font_body')}
+          </label>
+          <select
+            id={bodyFontId}
+            className="prop-input"
+            data-testid="token-font-body"
+            value={typo.fontFamily}
+            disabled={disabled}
+            onChange={(e) =>
+              onUpdateTokens({
+                fontFamily: e.target.value,
+                typography: { fontFamily: e.target.value },
+              })
+            }
+          >
+            {hasCustomBodyFont && (
+              <option value={typo.fontFamily}>
+                {t('tok_font_custom')} ({typo.fontFamily.split(',')[0].replace(/['"]/g, '')})
+              </option>
+            )}
+            {FONT_PRESETS.map((preset) => (
+              <option key={preset.value} value={preset.value}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="prop-row">
+          <label htmlFor={headingFontId} className="prop-label">
+            {t('tok_font_heading')}
+          </label>
+          <select
+            id={headingFontId}
+            className="prop-input"
+            data-testid="token-font-heading"
+            value={typo.headingFamily}
+            disabled={disabled}
+            onChange={(e) =>
+              onUpdateTokens({
+                typography: { headingFamily: e.target.value },
+              })
+            }
+          >
+            {hasCustomHeadingFont && (
+              <option value={typo.headingFamily}>
+                {t('tok_font_custom')} ({typo.headingFamily.split(',')[0].replace(/['"]/g, '')})
+              </option>
+            )}
+            {FONT_PRESETS.map((preset) => (
+              <option key={preset.value} value={preset.value}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <ScrubNumberInput
+          label={t('tok_base_size')}
+          value={typo.baseSizePx}
+          min={10}
+          max={28}
+          disabled={disabled}
+          testId="token-base-size"
+          onChange={(v) => onUpdateTokens({ typography: { baseSizePx: v } })}
+        />
+      </div>
+
+      <div className="insp-section">
+        <div className="insp-section-title">{t('tok_section_shape')}</div>
+        <div className="prop-row">
+          <label htmlFor={radiusRangeId} className="prop-label">
+            {t('tok_radius')}
+          </label>
+          <div className="tok-range-wrap">
+            <input
+              id={radiusRangeId}
+              type="range"
+              data-testid="token-radius-range"
+              min={0}
+              max={32}
+              value={radiusTokens.mdPx ?? tokens.radius}
+              disabled={disabled}
+              style={{ width: '100%', accentColor: 'var(--accent)' }}
+              onChange={(e) => {
+                const next = Number(e.target.value)
+                onUpdateTokens({ radius: next })
+              }}
+            />
+            <span className="tok-range-val mono tabular">{radiusTokens.mdPx ?? tokens.radius}px</span>
+          </div>
+        </div>
+
+        <div className="tok-scale-grid">
+          <label className="tok-scale-cell">
+            <span className="tok-scale-tag">{t('tok_radius_sm')}</span>
+            <input
+              type="number"
+              min={0}
+              max={32}
+              disabled={disabled}
+              data-testid="token-radius-sm"
+              className="prop-input tabular"
+              value={radiusTokens.smPx}
+              onChange={(e) => {
+                const parsed = Number(e.target.value)
+                if (!Number.isNaN(parsed)) {
+                  onUpdateTokens({
+                    radiusTokens: { smPx: Math.max(0, Math.min(32, Math.round(parsed))) },
+                  })
+                }
+              }}
+            />
+          </label>
+          <label className="tok-scale-cell">
+            <span className="tok-scale-tag">{t('tok_radius_md')}</span>
+            <input
+              type="number"
+              min={0}
+              max={32}
+              disabled={disabled}
+              data-testid="token-radius-md"
+              className="prop-input tabular"
+              value={radiusTokens.mdPx}
+              onChange={(e) => {
+                const parsed = Number(e.target.value)
+                if (!Number.isNaN(parsed)) {
+                  const clamped = Math.max(0, Math.min(32, Math.round(parsed)))
+                  onUpdateTokens({ radius: clamped, radiusTokens: { mdPx: clamped } })
+                }
+              }}
+            />
+          </label>
+          <label className="tok-scale-cell">
+            <span className="tok-scale-tag">{t('tok_radius_lg')}</span>
+            <input
+              type="number"
+              min={0}
+              max={48}
+              disabled={disabled}
+              data-testid="token-radius-lg"
+              className="prop-input tabular"
+              value={radiusTokens.lgPx}
+              onChange={(e) => {
+                const parsed = Number(e.target.value)
+                if (!Number.isNaN(parsed)) {
+                  onUpdateTokens({
+                    radiusTokens: { lgPx: Math.max(0, Math.min(48, Math.round(parsed))) },
+                  })
+                }
+              }}
+            />
+          </label>
+        </div>
+
+        <ShadowField
+          label={t('tok_shadow_card')}
+          value={shadows.card}
+          presets={CARD_SHADOW_PRESETS}
+          testId="token-shadow-card"
+          disabled={disabled}
+          onCommit={(card) => onUpdateTokens({ shadows: { card } })}
+        />
+
+        <ShadowField
+          label={t('tok_shadow_elevated')}
+          value={shadows.elevated}
+          presets={ELEVATED_SHADOW_PRESETS}
+          testId="token-shadow-elevated"
+          disabled={disabled}
+          onCommit={(elevated) => onUpdateTokens({ shadows: { elevated } })}
+        />
+      </div>
+
+      <div className="insp-section" data-testid="inspector-assets-section">
+        <div className="insp-section-title">
+          <span>{t('assets_section_title')}</span>
+          <span className="mono" style={{ fontSize: 10 }}>
+            {currentProject?.mode === 'repo' ? '.fly-ui/assets/' : 'assets/'}
+          </span>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+          {t('assets_section_desc')}
+        </div>
+        <div>
+          <button
+            type="button"
+            className="ab-btn"
+            data-testid="import-asset-btn"
+            disabled={!currentProject || importingAsset}
+            onClick={onImportAsset}
+          >
+            {t('assets_import_btn')}
+          </button>
+        </div>
+        {assets.length === 0 ? (
+          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('assets_empty')}</div>
+        ) : (
+          <div className="asset-list" data-testid="inspector-asset-list">
+            {assets.map((asset) => {
+              const cleanPath = formatCleanAssetPath(asset.fileName)
+              const thumbSrc = previewBaseUrl
+                ? `${previewBaseUrl}${asset.previewUrl}`
+                : asset.previewUrl
+              return (
+                <div key={asset.fileName} className="asset-item">
+                  <img src={thumbSrc} alt={asset.fileName} className="asset-thumb" />
+                  <div className="asset-meta">
+                    <div className="asset-name">{asset.fileName}</div>
+                    <div className="asset-sub mono tabular">
+                      {formatAssetSize(asset.sizeBytes)} · {cleanPath}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="ab-btn"
+                    data-testid="copy-asset-path-btn"
+                    onClick={() => onCopyAssetPath(cleanPath)}
+                  >
+                    {t('assets_copy_path')}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
 export const RightInspector: React.FC = () => {
   const { t } = useTranslation()
   const textFieldId = useId()
-  const radiusRangeId = useId()
 
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
   const inspectorTab = useWorkbenchStore((s) => s.inspectorTab)
@@ -313,110 +778,21 @@ export const RightInspector: React.FC = () => {
         </StudioTabs.Content>
 
         <StudioTabs.Content value="tokens" className="insp-body">
-          <div className="insp-section">
-            <div className="insp-section-title">
-              <span>Project Tokens</span>
-              <span className="mono" style={{ fontSize: 10 }}>
-                tokens.json
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              {t('tokens_desc')}
-            </div>
-
-            <ColorField
-              label={t('tok_accent')}
-              value={currentProject?.tokens.accent ?? DEFAULT_ACCENT_COLOR}
-              onChange={(hex) => updateProjectTokens({ accent: hex }).catch(() => {})}
-            />
-
-            <div className="prop-row">
-              <label htmlFor={radiusRangeId} className="prop-label">
-                {t('tok_radius')}
-              </label>
-              <input
-                id={radiusRangeId}
-                type="range"
-                min={0}
-                max={24}
-                value={currentProject?.tokens.radius ?? 10}
-                style={{ width: '100%', accentColor: 'var(--accent)' }}
-                onChange={(e) =>
-                  updateProjectTokens({ radius: Number(e.target.value) }).catch(() => {})
-                }
-              />
-            </div>
-
-            <div className="chip-row" style={{ marginTop: 4 }}>
-              {QUICK_TOKENS.map((qt) => (
-                <button
-                  key={qt.hex}
-                  type="button"
-                  className="style-chip"
-                  onClick={() => updateProjectTokens({ accent: qt.hex }).catch(() => {})}
-                >
-                  {t(qt.key)} {qt.hex}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="insp-section" data-testid="inspector-assets-section">
-            <div className="insp-section-title">
-              <span>{t('assets_section_title')}</span>
-              <span className="mono" style={{ fontSize: 10 }}>
-                {currentProject?.mode === 'repo' ? '.fly-ui/assets/' : 'assets/'}
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              {t('assets_section_desc')}
-            </div>
-            <div>
-              <button
-                type="button"
-                className="ab-btn"
-                data-testid="import-asset-btn"
-                disabled={!currentProject || importingAsset}
-                onClick={() => {
-                  handleImportAsset().catch(() => {})
-                }}
-              >
-                {t('assets_import_btn')}
-              </button>
-            </div>
-            {assets.length === 0 ? (
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('assets_empty')}</div>
-            ) : (
-              <div className="asset-list" data-testid="inspector-asset-list">
-                {assets.map((asset) => {
-                  const thumbSrc = previewBaseUrl
-                    ? `${previewBaseUrl}${asset.previewUrl}`
-                    : asset.previewUrl
-                  return (
-                    <div key={asset.fileName} className="asset-item">
-                      <img src={thumbSrc} alt={asset.fileName} className="asset-thumb" />
-                      <div className="asset-meta">
-                        <div className="asset-name">{asset.fileName}</div>
-                        <div className="asset-sub mono tabular">
-                          {formatAssetSize(asset.sizeBytes)} · {asset.previewUrl}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="ab-btn"
-                        data-testid="copy-asset-path-btn"
-                        onClick={() => {
-                          handleCopyAssetPath(asset.previewUrl).catch(() => {})
-                        }}
-                      >
-                        {t('assets_copy_path')}
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          <TokensTabPanel
+            currentProject={currentProject}
+            assets={assets}
+            previewBaseUrl={previewBaseUrl}
+            importingAsset={importingAsset}
+            onImportAsset={() => {
+              handleImportAsset().catch(() => {})
+            }}
+            onCopyAssetPath={(cleanPath) => {
+              handleCopyAssetPath(cleanPath).catch(() => {})
+            }}
+            onUpdateTokens={(patch) => {
+              updateProjectTokens(patch).catch(() => {})
+            }}
+          />
         </StudioTabs.Content>
 
         <StudioTabs.Content value="code" className="insp-body">

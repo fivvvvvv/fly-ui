@@ -1,7 +1,16 @@
-import type { ProjectTokenColors, ProjectTokens } from '@shared/types/domain'
+import type {
+  ProjectTokenColors,
+  ProjectTokenRadius,
+  ProjectTokenShadows,
+  ProjectTokenTypography,
+  ProjectTokens,
+} from '@shared/types/domain'
 
 export type PlaceholderTokensInput = Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> & {
   colors?: Partial<ProjectTokenColors>
+  typography?: Partial<ProjectTokenTypography>
+  radiusTokens?: Partial<ProjectTokenRadius>
+  shadows?: Partial<ProjectTokenShadows>
 }
 
 export interface VectorPlaceholderContext {

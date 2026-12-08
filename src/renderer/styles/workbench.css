@@ -2702,6 +2702,42 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+.tok-range-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tok-range-val {
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 34px;
+  text-align: right;
+}
+
+.tok-scale-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tok-scale-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tok-scale-tag {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.tok-shadow-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .repo-probe-card {
   display: flex;
   flex-direction: column;

@@ -562,10 +562,13 @@ export interface CdpAuditSummary {
   summary: string
 }
 
+export type FlyApplyTokensPayload = Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> &
+  Partial<Pick<ProjectTokens, 'colors' | 'typography' | 'radiusTokens' | 'shadows'>>
+
 /** Messages exchanged between Parent Workbench and isolated Artboard iframe */
 export type ParentToIframeMessage =
   | { type: 'FLY_SET_MODE'; mode: CanvasMode }
-  | { type: 'FLY_APPLY_TOKENS'; tokens: Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> }
+  | { type: 'FLY_APPLY_TOKENS'; tokens: FlyApplyTokensPayload }
   | {
       type: 'FLY_PATCH_ELEMENT'
       loc: string
