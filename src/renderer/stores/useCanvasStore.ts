@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import { VIEWPORT_SPECS, type ViewportPreset } from '@shared/constants/workbench'
-import type { Artboard, SelectedElementInfo } from '@shared/types/domain'
+import type {
+  Artboard,
+  CanvasToolMode,
+  MarqueeRegionSelection,
+  SelectedElementInfo,
+} from '@shared/types/domain'
 import { postToAllArtboardIframes, postToArtboardIframe } from '../features/canvas/iframeRegistry'
 
 export interface ElementPatchValues {
@@ -17,8 +22,10 @@ interface CanvasState {
   panX: number
   panY: number
   viewportPreset: ViewportPreset
+  canvasToolMode: CanvasToolMode
   interactArtboardId: string | null
   selectedElement: SelectedElementInfo | null
+  marqueeSelection: MarqueeRegionSelection | null
   inlineAiOpen: boolean
   filmstripArtboardId: string | null
   spacePressed: boolean
@@ -28,9 +35,12 @@ interface CanvasState {
   setTransform: (zoom: number, panX: number, panY: number) => void
   fitStage: (viewportWidth: number, viewportHeight: number, artboards: Artboard[], bottomReserve: number) => void
   setViewportPreset: (preset: ViewportPreset) => void
+  setCanvasToolMode: (toolMode: CanvasToolMode) => void
+  toggleCanvasToolMode: () => void
   toggleInteractMode: (artboardId: string) => void
   exitInteractMode: () => void
   setSelectedElement: (el: SelectedElementInfo | null) => void
+  setMarqueeSelection: (sel: MarqueeRegionSelection | null) => void
   updateSelectedElementComputed: (patch: Partial<SelectedElementInfo['computed']>) => void
   applyElementPatch: (params: {
     projectId: string
@@ -50,8 +60,10 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   panX: 28,
   panY: 36,
   viewportPreset: 'desktop',
+  canvasToolMode: 'select',
   interactArtboardId: null,
   selectedElement: null,
+  marqueeSelection: null,
   inlineAiOpen: false,
   filmstripArtboardId: null,
   spacePressed: false,
@@ -93,6 +105,21 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   setViewportPreset: (viewportPreset) => set({ viewportPreset }),
 
+  setCanvasToolMode: (canvasToolMode) => {
+    postToAllArtboardIframes({ type: 'FLY_SET_TOOL_MODE', toolMode: canvasToolMode })
+    if (canvasToolMode === 'marquee') {
+      postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
+      set({ canvasToolMode, selectedElement: null, inlineAiOpen: false })
+    } else {
+      set({ canvasToolMode, marqueeSelection: null })
+    }
+  },
+
+  toggleCanvasToolMode: () => {
+    const next: CanvasToolMode = get().canvasToolMode === 'marquee' ? 'select' : 'marquee'
+    get().setCanvasToolMode(next)
+  },
+
   toggleInteractMode: (artboardId) => {
     const prev = get().interactArtboardId
     if (prev === artboardId) {
@@ -104,8 +131,15 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       postToArtboardIframe(prev, { type: 'FLY_SET_MODE', mode: 'design' })
     }
     postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
+    postToAllArtboardIframes({ type: 'FLY_SET_TOOL_MODE', toolMode: 'select' })
     postToArtboardIframe(artboardId, { type: 'FLY_SET_MODE', mode: 'interact' })
-    set({ interactArtboardId: artboardId, selectedElement: null, inlineAiOpen: false })
+    set({
+      interactArtboardId: artboardId,
+      canvasToolMode: 'select',
+      selectedElement: null,
+      marqueeSelection: null,
+      inlineAiOpen: false,
+    })
   },
 
   exitInteractMode: () => {
@@ -115,7 +149,18 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     set({ interactArtboardId: null })
   },
 
-  setSelectedElement: (selectedElement) => set({ selectedElement, inlineAiOpen: false }),
+  setSelectedElement: (selectedElement) =>
+    set({
+      selectedElement,
+      inlineAiOpen: false,
+      ...(selectedElement ? { marqueeSelection: null } : {}),
+    }),
+
+  setMarqueeSelection: (marqueeSelection) =>
+    set({
+      marqueeSelection,
+      ...(marqueeSelection ? { selectedElement: null, inlineAiOpen: false } : {}),
+    }),
 
   updateSelectedElementComputed: (patch) => {
     const cur = get().selectedElement

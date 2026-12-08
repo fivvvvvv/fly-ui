@@ -51,6 +51,9 @@ export const App: React.FC = () => {
   const setTransform = useCanvasStore((s) => s.setTransform)
   const exitInteractMode = useCanvasStore((s) => s.exitInteractMode)
   const setSelectedElement = useCanvasStore((s) => s.setSelectedElement)
+  const setMarqueeSelection = useCanvasStore((s) => s.setMarqueeSelection)
+  const setCanvasToolMode = useCanvasStore((s) => s.setCanvasToolMode)
+  const toggleCanvasToolMode = useCanvasStore((s) => s.toggleCanvasToolMode)
   const setSpacePressed = useCanvasStore((s) => s.setSpacePressed)
   const setIsPanning = useCanvasStore((s) => s.setIsPanning)
 
@@ -94,6 +97,14 @@ export const App: React.FC = () => {
         wb.opticalPopoverOpen ||
         Boolean(document.querySelector('[role="dialog"]'))
 
+      const activeEl = document.activeElement as HTMLElement | null
+      const activeTag = activeEl?.tagName ?? ''
+      const inInput =
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
+        Boolean(activeEl?.isContentEditable)
+
       return dispatchGlobalShortcut(
         keyLike,
         {
@@ -105,6 +116,12 @@ export const App: React.FC = () => {
           onToggleRight: () =>
             setRightInspectorOpen(!useWorkbenchStore.getState().rightInspectorOpen),
           onFitStage: () => runFitStage(),
+          onToggleMarqueeMode: () => {
+            if (useCanvasStore.getState().interactArtboardId) return
+            toggleCanvasToolMode()
+            const nextMode = useCanvasStore.getState().canvasToolMode
+            showToast(t(nextMode === 'marquee' ? 'toast_marquee_mode_on' : 'toast_marquee_mode_off'))
+          },
           onUndo: () => {
             useHistoryStore
               .getState()
@@ -124,27 +141,37 @@ export const App: React.FC = () => {
               .catch(() => {})
           },
           onEscape: () => {
-            if (useCanvasStore.getState().interactArtboardId) {
+            const canvasState = useCanvasStore.getState()
+            if (canvasState.interactArtboardId) {
               exitInteractMode()
+              return
+            }
+            if (canvasState.marqueeSelection || canvasState.canvasToolMode === 'marquee') {
+              setMarqueeSelection(null)
+              setCanvasToolMode('select')
+              postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
               return
             }
             setSelectedElement(null)
             postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
           },
         },
-        { modalOpen: hasOpenModal },
+        { modalOpen: hasOpenModal, inInput },
       )
     },
     [
       exitInteractMode,
       runFitStage,
+      setCanvasToolMode,
       setCmdkOpen,
       setExpandedPrdOpen,
       setLayout,
+      setMarqueeSelection,
       setRightInspectorOpen,
       setSelectedElement,
       showToast,
       t,
+      toggleCanvasToolMode,
       toggleLeftPanel,
     ],
   )
@@ -217,8 +244,13 @@ export const App: React.FC = () => {
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const activeTag = document.activeElement?.tagName ?? ''
-      const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA'
+      const activeEl = document.activeElement as HTMLElement | null
+      const activeTag = activeEl?.tagName ?? ''
+      const inInput =
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
+        Boolean(activeEl?.isContentEditable)
 
       if (e.code === 'Space' && !inInput) {
         e.preventDefault()

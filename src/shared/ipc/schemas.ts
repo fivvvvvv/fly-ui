@@ -278,10 +278,20 @@ export const ReadSourceContextInputSchema = z.object({
   contextLines: z.number().int().min(0).max(100).default(12),
 })
 
+export const RegionSummarySchema = z.object({
+  count: z.number().int().min(1).max(500),
+  relPath: z.string().trim().min(1).max(300).optional(),
+  startLine: z.number().int().min(1).optional(),
+  endLine: z.number().int().min(1).optional(),
+  label: z.string().trim().min(1).max(300).optional(),
+})
+
 export const SelectAreaForAiInputSchema = z.object({
   projectId: z.string().trim().min(1),
   artboardId: z.string().trim().min(1),
   loc: z.string().trim().min(1),
+  locs: z.array(z.string().trim().min(1)).max(100).optional(),
+  regionSummary: RegionSummarySchema.optional(),
   instruction: z.string().trim().min(1).max(2000),
 })
 
