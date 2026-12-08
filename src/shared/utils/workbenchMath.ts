@@ -2,6 +2,7 @@ import { DEFAULT_PROJECT_TOKENS } from '../constants/workbench'
 import type {
   Artboard,
   ArtifactEngineChoice,
+  FlyApplyTokensPayload,
   McpServerSummary,
   ProjectTokens,
   ProjectTokensPatch,
@@ -157,6 +158,21 @@ export function mergeProjectTokens(
     spacing: nextSpacing,
     radiusTokens: nextRadiusTokens,
     shadows: nextShadows,
+  }
+}
+
+/**
+ * Build the structured `FLY_APPLY_TOKENS` payload for live iframe CSS variable sync.
+ */
+export function buildApplyTokensPayload(tokens: ProjectTokens): FlyApplyTokensPayload {
+  return {
+    accent: tokens.colors?.accent ?? tokens.accent,
+    radius: tokens.radiusTokens?.mdPx ?? tokens.radius,
+    fontFamily: tokens.typography?.fontFamily ?? tokens.fontFamily,
+    colors: { ...tokens.colors },
+    typography: { ...tokens.typography },
+    radiusTokens: { ...tokens.radiusTokens },
+    shadows: { ...tokens.shadows },
   }
 }
 

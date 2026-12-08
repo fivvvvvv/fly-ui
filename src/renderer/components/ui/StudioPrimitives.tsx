@@ -148,8 +148,9 @@ export const ScrubNumberInput: React.FC<{
   min?: number
   max?: number
   disabled?: boolean
+  testId?: string
   onChange: (next: number) => void
-}> = ({ label, value, min = 0, max = 200, disabled, onChange }) => {
+}> = ({ label, value, min = 0, max = 200, disabled, testId, onChange }) => {
   const { t } = useTranslation()
   const inputId = useId()
   const startXRef = useRef(0)
@@ -196,6 +197,7 @@ export const ScrubNumberInput: React.FC<{
       <input
         id={inputId}
         type="number"
+        data-testid={testId}
         className="prop-input tabular"
         value={value}
         min={min}
@@ -216,8 +218,9 @@ export const ColorField: React.FC<{
   label: string
   value: string
   disabled?: boolean
+  testId?: string
   onChange: (hex: string) => void
-}> = ({ label, value, disabled, onChange }) => {
+}> = ({ label, value, disabled, testId, onChange }) => {
   const { t } = useTranslation()
   const inputId = useId()
   const [draft, setDraft] = useState(value)
@@ -251,6 +254,7 @@ export const ColorField: React.FC<{
         <input
           id={inputId}
           type="text"
+          data-testid={testId}
           className="prop-input tabular"
           value={draft}
           disabled={disabled}

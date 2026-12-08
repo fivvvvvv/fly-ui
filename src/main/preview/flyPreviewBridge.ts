@@ -209,9 +209,31 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       if (mode === 'interact') clearSelected();
     } else if (msg.type === 'FLY_APPLY_TOKENS' && msg.tokens) {
       var root = document.documentElement;
-      if (msg.tokens.accent) root.style.setProperty('--proj-accent', msg.tokens.accent);
-      if (typeof msg.tokens.radius === 'number') root.style.setProperty('--proj-radius', msg.tokens.radius + 'px');
-      if (msg.tokens.fontFamily) root.style.setProperty('--proj-font', msg.tokens.fontFamily);
+      var t = msg.tokens;
+      var c = t.colors || {};
+      var typo = t.typography || {};
+      var rad = t.radiusTokens || {};
+      var sh = t.shadows || {};
+      var accent = c.accent || t.accent;
+      if (accent) root.style.setProperty('--proj-accent', accent);
+      if (c.background) root.style.setProperty('--proj-bg', c.background);
+      if (c.surface) root.style.setProperty('--proj-surface', c.surface);
+      if (c.text) root.style.setProperty('--proj-text', c.text);
+      if (c.muted) root.style.setProperty('--proj-muted', c.muted);
+      if (c.border) root.style.setProperty('--proj-border', c.border);
+      var font = typo.fontFamily || t.fontFamily;
+      if (font) root.style.setProperty('--proj-font', font);
+      if (typo.headingFamily) root.style.setProperty('--proj-font-heading', typo.headingFamily);
+      if (typeof typo.baseSizePx === 'number') root.style.setProperty('--proj-font-size-base', typo.baseSizePx + 'px');
+      var mdRadius = typeof rad.mdPx === 'number' ? rad.mdPx : t.radius;
+      if (typeof mdRadius === 'number') {
+        root.style.setProperty('--proj-radius', mdRadius + 'px');
+        root.style.setProperty('--proj-radius-md', mdRadius + 'px');
+      }
+      if (typeof rad.smPx === 'number') root.style.setProperty('--proj-radius-sm', rad.smPx + 'px');
+      if (typeof rad.lgPx === 'number') root.style.setProperty('--proj-radius-lg', rad.lgPx + 'px');
+      if (sh.card) root.style.setProperty('--proj-shadow-card', sh.card);
+      if (sh.elevated) root.style.setProperty('--proj-shadow-elevated', sh.elevated);
     } else if (msg.type === 'FLY_PATCH_ELEMENT' && msg.loc && msg.patch) {
       var el = document.querySelector('[data-fly-loc="' + CSS.escape(msg.loc) + '"]');
       if (!el) return;

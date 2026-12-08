@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
+import { buildApplyTokensPayload } from '@shared/utils/workbenchMath'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useCanvasStore } from '../../stores/useCanvasStore'
@@ -266,11 +267,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         if (proj) {
           postToArtboardIframe(matchedArtboardId, {
             type: 'FLY_APPLY_TOKENS',
-            tokens: {
-              accent: proj.tokens.accent,
-              radius: proj.tokens.radius,
-              fontFamily: proj.tokens.fontFamily,
-            },
+            tokens: buildApplyTokensPayload(proj.tokens),
           })
         }
         const curInteract = useCanvasStore.getState().interactArtboardId
