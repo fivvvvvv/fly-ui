@@ -1,12 +1,38 @@
 import type {
+  ArtifactEngineChoice,
   DesignBriefDraft,
   ProjectTokensPatch,
   SkillPresetQuickControl,
 } from '@shared/types/domain'
+import { resolveDefaultArtifactEngine } from '@shared/utils/workbenchMath'
+
+export { resolveDefaultArtifactEngine }
 
 export interface BriefControlUpdateResult {
   briefPatch: Partial<DesignBriefDraft>
   tokenPatch: ProjectTokensPatch | null
+}
+
+/**
+ * Guarded Design Brief engine switch: updates draft & controlValues only,
+ * strictly returning `tokenPatch: null` so `tokens.json` and `pendingTokenReset`
+ * remain untouched until explicit brief confirmation.
+ */
+export function computeBriefEngineUpdate(
+  briefDraft: DesignBriefDraft,
+  engine: ArtifactEngineChoice,
+): BriefControlUpdateResult {
+  const nextValues = {
+    ...(briefDraft.controlValues ?? {}),
+    artifactEngine: engine,
+  }
+  return {
+    briefPatch: {
+      artifactEngine: engine,
+      controlValues: nextValues,
+    },
+    tokenPatch: null,
+  }
 }
 
 /**

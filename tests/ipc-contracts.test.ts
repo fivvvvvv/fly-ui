@@ -11,6 +11,7 @@ import type {
   AgentStreamEvent,
   AppSettingsSnapshot,
   Artboard,
+  DesignBriefDraft,
   DesignSkillSummary,
   ModelConnectionTestResult,
   ProjectMeta,
@@ -23,6 +24,7 @@ import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
 import { SandboxApprovalManager } from '@main/sandbox/sandboxApprovalManager'
 import { SandboxExecutor } from '@main/sandbox/sandboxExecutor'
 import { AppDatabase } from '@main/storage/database'
+import { ProjectWorkspaceStore } from '@main/storage/projectWorkspaceStore'
 import { SafeStorageSecretStore, type SecretCipher } from '@main/storage/secretStore'
 
 class MockIpcRegistrar implements IpcRegistrar {
@@ -65,12 +67,14 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   let docsDir: string
   let pickedDir: string
   let pickedSkillZip: string
+  let pickedImageFile: string
 
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-'))
     docsDir = join(tempDir, 'host-docs')
     pickedDir = join(tempDir, 'custom-picked-project')
     pickedSkillZip = join(tempDir, 'picked-skill.zip')
+    pickedImageFile = join(tempDir, 'picked-image.png')
     dbPath = join(tempDir, 'app.db')
     ipc = new MockIpcRegistrar()
     db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
@@ -90,6 +94,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
       pickDirectory: async () => ({ canceled: false, path: pickedDir }),
       pickSkillImportSource: async () => ({ canceled: false, path: pickedSkillZip }),
+      pickImage: async () => ({ canceled: false, path: pickedImageFile }),
       encryptionAvailable: true,
       emitAgentEvent: (ev) => events.push(ev),
     })
@@ -266,13 +271,33 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     const initial = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
       projectId: created.id,
     })
-    expect(initial).toHaveLength(3)
+    expect(initial).toEqual([])
+
+    const seededStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+    })
+    const seeded = seededStore.commitGeneratedArtboards({
+      projectId: created.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '品牌首页 v1',
+          titleEn: 'Brand Home v1',
+          themeMode: 'light',
+          html: '<!DOCTYPE html><html><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">Brand Refresh Hero</span></h1></body></html>',
+        },
+      ],
+    })
+    const primaryId = seeded.artboards[0].id
 
     const forked = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
       projectId: created.id,
-      sourceArtboardId: 'ab-v1',
+      sourceArtboardId: primaryId,
     })
-    expect(forked.parentId).toBe('ab-v1')
+    expect(forked.parentId).toBe(primaryId)
 
     // Simulate full Electron restart: close DB + stop preview server, then recreate both
     await server.stop()
@@ -297,12 +322,12 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
         IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
         { projectId: created.id },
       )
-      expect(restoredArtboards).toHaveLength(4)
+      expect(restoredArtboards).toHaveLength(2)
 
       const res = await fetch(`${restartedServer.getBaseUrl()}${forked.previewPath}`)
       expect(res.status).toBe(200)
       const html = await res.text()
-      expect(html).toContain('Kino Studio')
+      expect(html).toContain('Brand Refresh Hero')
       expect(html).toContain('data-fly-bridge="true"')
     } finally {
       await restartedServer.stop()
@@ -529,7 +554,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     )
     expect(picked).toEqual({ canceled: false, path: pickedDir })
 
-    // 1) Create Project A via default isolated path (never writes to docsDir)
+    // 1) Create Project A via default isolated path (never writes to docsDir, starts with 0 Artboards)
     const projA = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
       name: 'Alpha Studio',
       mode: 'standalone',
@@ -541,18 +566,41 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(existsSync(join(projA.rootPath, '.fly-ui', 'tokens.json'))).toBe(true)
     expect(existsSync(join(projA.rootPath, '.fly-ui', 'artboards.json'))).toBe(true)
     expect(existsSync(join(projA.rootPath, '.fly-ui', 'sessions', 'current.json'))).toBe(true)
-    expect(existsSync(join(projA.rootPath, 'artboards', 'ab-v1', 'index.html'))).toBe(true)
+    expect(await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: projA.id })).toEqual([])
 
-    // Patch Project A ab-v1 & move position & update structured tokens
+    const helperStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+    })
+    const seededA = helperStore.commitGeneratedArtboards({
+      projectId: projA.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: 'Alpha 主页',
+          titleEn: 'Alpha Home',
+          themeMode: 'light',
+          html: '<!DOCTYPE html><html><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">ALPHA_INIT</span></h1></body></html>',
+        },
+      ],
+    })
+    const abAId = seededA.artboards[0].id
+    const abASnap1 = seededA.artboards[0].activeSnapshotId
+    expect(existsSync(join(projA.rootPath, 'artboards', abAId, 'index.html'))).toBe(true)
+    await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projA.id })
+
+    // Patch Project A artboard & move position & update structured tokens
     await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
       projectId: projA.id,
-      artboardId: 'ab-v1',
+      artboardId: abAId,
       loc: 'Hero.tsx:26:6',
       patch: { text: 'ALPHA_UNIQUE_HEADLINE' },
     })
     await ipc.invoke(IPC_CHANNELS.CANVAS_UPDATE_POSITION, {
       projectId: projA.id,
-      artboardId: 'ab-v1',
+      artboardId: abAId,
       x: 180,
       y: 220,
     })
@@ -577,7 +625,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(diskTokensA.sourceSkillSlug).toBe('frontend-design')
     expect(diskTokensA.colors.accent).toBe('#0D9488')
 
-    // 2) Create Project B via picked explicit rootPath and patch its ab-v1
+    // 2) Create Project B via picked explicit rootPath and commit & patch its artboard
     const projB = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
       name: 'Beta Studio',
       mode: 'standalone',
@@ -585,37 +633,51 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       activeSkillSlug: 'ui-ux-pro-max',
     })
     expect(projB.rootPath).toBe(pickedDir)
+    const seededB = helperStore.commitGeneratedArtboards({
+      projectId: projB.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: 'Beta 主页',
+          titleEn: 'Beta Home',
+          themeMode: 'light',
+          html: '<!DOCTYPE html><html><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">BETA_INIT</span></h1></body></html>',
+        },
+      ],
+    })
+    const abBId = seededB.artboards[0].id
+    await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projB.id })
     await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
       projectId: projB.id,
-      artboardId: 'ab-v1',
+      artboardId: abBId,
       loc: 'Hero.tsx:26:6',
       patch: { text: 'BETA_UNIQUE_HEADLINE' },
     })
 
     // While Project B is active, Project B preview returns 200 and Project A returns 404 (no cross-project leakage!)
-    const resBActive = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    const resBActive = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/${abBId}/`)
     expect(resBActive.status).toBe(200)
     expect(await resBActive.text()).toContain('BETA_UNIQUE_HEADLINE')
 
-    const resALeak = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    const resALeak = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/${abAId}/`)
     expect(resALeak.status).toBe(404)
 
     // Switch back to Project A via project:open -> Project A returns 200 with disk HTML, Project B returns 404
     await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projA.id })
-    const resAActive = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    const resAActive = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/${abAId}/`)
     expect(resAActive.status).toBe(200)
     expect(await resAActive.text()).toContain('ALPHA_UNIQUE_HEADLINE')
 
-    const resBLeak = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    const resBLeak = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/${abBId}/`)
     expect(resBLeak.status).toBe(404)
 
-    // Rollback snapshot on Project A ab-v1
+    // Rollback snapshot on Project A (auto-captures Pre-rollback Protection snapshot with ALPHA_UNIQUE_HEADLINE)
     const rolled = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, {
       projectId: projA.id,
-      artboardId: 'ab-v1',
-      snapshotId: 's2',
+      artboardId: abAId,
+      snapshotId: abASnap1,
     })
-    expect(rolled.activeSnapshotId).toBe('s2')
+    expect(rolled.activeSnapshotId).toBe(abASnap1)
 
     // Simulate full restart and verify Project A disk state & preview recovery
     await server.stop()
@@ -646,14 +708,14 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
         IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
         { projectId: projA.id },
       )
-      const ab1 = restoredArtboardsA.find((a) => a.id === 'ab-v1')!
+      const ab1 = restoredArtboardsA.find((a) => a.id === abAId)!
       expect(ab1.x).toBe(180)
       expect(ab1.y).toBe(220)
-      expect(ab1.activeSnapshotId).toBe('s2')
+      expect(ab1.activeSnapshotId).toBe(abASnap1)
 
-      const resRestoredA = await fetch(`${restartedServer.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+      const resRestoredA = await fetch(`${restartedServer.getBaseUrl()}/artboard/${projA.id}/${abAId}/`)
       expect(resRestoredA.status).toBe(200)
-      expect(await resRestoredA.text()).toContain('ALPHA_UNIQUE_HEADLINE')
+      expect(await resRestoredA.text()).toContain('ALPHA_INIT')
     } finally {
       await restartedServer.stop()
       restartedDb.close()
@@ -1073,5 +1135,235 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       { pythonMirrorUrl: '' },
     )
     expect(cleared.pythonMirrorUrl).toBeUndefined()
+  })
+
+  it('picks, imports, lists, and serves local project assets over same-origin /assets/<projectId>/<file>', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01])
+    writeFileSync(pickedImageFile, pngBytes)
+
+    const picked = await ipc.invoke<{ canceled: boolean; path: string | null }>(
+      IPC_CHANNELS.PROJECT_PICK_IMAGE,
+    )
+    expect(picked).toEqual({ canceled: false, path: pickedImageFile })
+
+    const imported = await ipc.invoke<{
+      fileName: string
+      relativePath: string
+      previewUrl: string
+      mimeType: string
+      sizeBytes: number
+    }>(IPC_CHANNELS.PROJECT_IMPORT_ASSET, {
+      projectId: DEMO_PROJECT_ID,
+      sourcePath: picked.path,
+    })
+    expect(imported.fileName).toBe('picked-image.png')
+    expect(imported.relativePath).toBe('assets/picked-image.png')
+    expect(imported.previewUrl).toBe(`/assets/${DEMO_PROJECT_ID}/picked-image.png`)
+    expect(imported.mimeType).toBe('image/png')
+    expect(imported.sizeBytes).toBe(pngBytes.length)
+
+    const listed = await ipc.invoke<Array<{ fileName: string }>>(
+      IPC_CHANNELS.PROJECT_LIST_ASSETS,
+      { projectId: DEMO_PROJECT_ID },
+    )
+    expect(listed.map((a) => a.fileName)).toContain('picked-image.png')
+
+    const httpRes = await fetch(`${server.getBaseUrl()}${imported.previewUrl}`)
+    expect(httpRes.status).toBe(200)
+    expect(httpRes.headers.get('content-type')).toBe('image/png')
+    expect(Buffer.from(await httpRes.arrayBuffer()).equals(pngBytes)).toBe(true)
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.PROJECT_IMPORT_ASSET, {
+        projectId: DEMO_PROJECT_ID,
+        sourcePath: `${tempDir}/../escape.png`,
+      }),
+    ).rejects.toThrow()
+  })
+
+  it('validates ArtifactTier, optional snapshotId in ForkVariantInputSchema, and defaults legacy artboard artifactTier to static', async () => {
+    const { ArtifactTierSchema, ForkVariantInputSchema } = await import('@shared/ipc/schemas')
+    expect(ArtifactTierSchema.parse('static')).toBe('static')
+    expect(ArtifactTierSchema.parse('app-runtime')).toBe('app-runtime')
+    expect(ArtifactTierSchema.parse('source-tree')).toBe('source-tree')
+    expect(ArtifactTierSchema.safeParse('unknown-tier').success).toBe(false)
+
+    const parsedFork = ForkVariantInputSchema.parse({
+      projectId: 'proj-1',
+      sourceArtboardId: 'ab-1',
+      snapshotId: 'snap-2',
+    })
+    expect(parsedFork.snapshotId).toBe('snap-2')
+    expect(
+      ForkVariantInputSchema.safeParse({
+        projectId: 'proj-1',
+        sourceArtboardId: 'ab-1',
+        snapshotId: '   ',
+      }).success,
+    ).toBe(false)
+
+    // Existing artboards without artifactTier in artboards.json default to 'static'
+    const listed = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: DEMO_PROJECT_ID,
+    })
+    expect(listed.length).toBeGreaterThan(0)
+    for (const ab of listed) {
+      expect(ab.artifactTier).toBe('static')
+    }
+  })
+
+  it('forks a new non-overlapping Variant from any historical snapshotId via canvas:forkVariant IPC with full file tree & bilingual origin labels', async () => {
+    const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+      projectId: DEMO_PROJECT_ID,
+    })
+    // Patch ab-v1 so current files differ, then fork directly from snapV1Id (original before mutation!)
+    const ab1List = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: proj.id,
+    })
+    const ab1 = ab1List.find((a) => a.id === 'ab-v1')!
+    const snapV1Id = ab1.activeSnapshotId
+
+    // Mutate ab-v1 on disk via CANVAS_PATCH_ELEMENT -> current HTML now says MUTATED_HEADLINE
+    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+      projectId: proj.id,
+      artboardId: 'ab-v1',
+      loc: 'Hero.tsx:26:6',
+      patch: { text: 'MUTATED_HEADLINE_V2' },
+    })
+    // Trigger rollback to s2 after creating a Pre-rollback Snapshot, or fork directly from snapV1Id (original before mutation!)
+    const forkedFromHist = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
+      projectId: proj.id,
+      sourceArtboardId: 'ab-v1',
+      snapshotId: snapV1Id,
+    })
+
+    expect(forkedFromHist.parentId).toBe('ab-v1')
+    expect(forkedFromHist.forkedFromSnapshotId).toBe(snapV1Id)
+    expect(forkedFromHist.originLabel).toContain(ab1.title.split(' ')[0])
+    expect(forkedFromHist.originLabelEn).toContain(ab1.titleEn.split(' ')[0])
+    expect(forkedFromHist.originLabel).toContain('#4')
+
+    // Preview of forked Variant must reflect snapV1Id (NOT MUTATED_HEADLINE_V2!)
+    const forkedHtml = await (
+      await fetch(`${server.getBaseUrl()}${forkedFromHist.previewPath}`)
+    ).text()
+    expect(forkedHtml).not.toContain('MUTATED_HEADLINE_V2')
+
+    // Fork a second and third Variant from ab-v1 and ab-v2 -> none of them overlap!
+    const forked2 = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
+      projectId: proj.id,
+      sourceArtboardId: 'ab-v1',
+      snapshotId: snapV1Id,
+    })
+    const forked3 = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
+      projectId: proj.id,
+      sourceArtboardId: 'ab-v2',
+    })
+
+    const allAfter = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: proj.id,
+    })
+    const overlaps = (a: Artboard, b: Artboard): boolean =>
+      a.x < b.x + b.width + 20 &&
+      a.x + a.width + 20 > b.x &&
+      a.y < b.y + b.height + 20 &&
+      a.y + a.height + 20 > b.y
+
+    for (let i = 0; i < allAfter.length; i += 1) {
+      for (let j = i + 1; j < allAfter.length; j += 1) {
+        expect(overlaps(allAfter[i], allAfter[j])).toBe(false)
+      }
+    }
+    expect(forked2.id).not.toBe(forked3.id)
+  })
+
+  it('validates artifactEngine in Brief & Prompt IPC schemas and keeps tokens.json untouched before brief confirmation', async () => {
+    const llmServer = createServer(async (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: JSON.stringify({
+                  title: 'Brief Engine IPC Check',
+                  titleEn: 'Brief Engine IPC Check',
+                  accent: '#0D9488',
+                  direction: 'editorial',
+                  variantCount: 2,
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:ipc-brief',
+        plaintext: 'sk-ipc-brief',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'IPC Brief Architect',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:ipc-brief',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Brief Guard IPC Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const tokensPath = join(proj.rootPath, '.fly-ui', 'tokens.json')
+      const tokensBefore = readFileSync(tokensPath, 'utf8')
+
+      // Switch skill with inheritTokens = false -> sets pendingTokenReset=true without wiping tokens.json
+      const switched = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.SKILL_SWITCH_ACTIVE, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        inheritTokens: false,
+      })
+      expect(switched.pendingTokenReset).toBe(true)
+
+      await expect(
+        ipc.invoke(IPC_CHANNELS.AGENT_START_BRIEF, {
+          projectId: proj.id,
+          skillSlug: 'ui-ux-pro-max',
+          prompt: 'Invalid engine check',
+          artifactEngine: 'svelte-unknown',
+        }),
+      ).rejects.toThrow(/INVALID_PAYLOAD/)
+
+      const draft = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        prompt: 'Build React dashboard',
+        artifactEngine: 'app-runtime',
+      })
+      expect(draft.artifactEngine).toBe('app-runtime')
+      expect(draft.tokenPlan?.mode).toBe('reset')
+      expect(draft.confirmed).toBe(false)
+
+      // Disk tokens.json and pendingTokenReset must remain untouched until confirmBrief
+      expect(readFileSync(tokensPath, 'utf8')).toBe(tokensBefore)
+      const metaAfterBrief = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_GET_META, {
+        projectId: proj.id,
+      })
+      expect(metaAfterBrief.pendingTokenReset).toBe(true)
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
   })
 })

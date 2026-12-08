@@ -81,6 +81,78 @@ export interface ProjectMeta {
   updatedAt: string
 }
 
+export interface ProjectAssetItem {
+  fileName: string
+  relativePath: string
+  previewUrl: string
+  mimeType: string
+  sizeBytes: number
+  createdAt: string
+}
+
+export type RepoFrameworkId =
+  | 'nextjs'
+  | 'vite-react'
+  | 'react'
+  | 'vue'
+  | 'svelte'
+  | 'astro'
+  | 'nuxt'
+  | 'angular'
+  | 'vite'
+  | 'unknown'
+
+export type RepoPackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm'
+
+export interface RepoDevScriptCandidate {
+  name: string
+  script: string
+  command: string
+  args: string[]
+}
+
+export interface RepoInspectionResult {
+  repoPath: string
+  repoName: string
+  framework: RepoFrameworkId
+  packageManager: RepoPackageManager
+  candidateScripts: RepoDevScriptCandidate[]
+  recommendedScript: string | null
+  extractedTokens: ProjectTokensPatch
+  previewTokens: ProjectTokens
+  tokenSources: string[]
+  gitignoreExists: boolean
+  hasFlyUiIgnore: boolean
+}
+
+export interface EnsureGitignoreResult {
+  gitignorePath: string
+  updated: boolean
+  created: boolean
+  alreadyIgnored: boolean
+}
+
+export type RepoDevServerStatusKind =
+  | 'idle'
+  | 'awaiting-approval'
+  | 'starting'
+  | 'running'
+  | 'stopped'
+  | 'denied'
+  | 'error'
+
+export interface RepoDevServerStatus {
+  projectId: string
+  status: RepoDevServerStatusKind
+  scriptName?: string
+  command?: string
+  targetUrl?: string
+  proxyPath?: string
+  pid?: number
+  error?: string
+  errorCode?: string
+}
+
 export interface Snapshot {
   id: string
   artboardId: string
@@ -92,6 +164,10 @@ export interface Snapshot {
   radiusPx: number
 }
 
+export type ArtifactTier = 'static' | 'app-runtime' | 'source-tree'
+
+export type ArtifactEngineChoice = 'auto' | 'static' | 'app-runtime'
+
 export interface Artboard {
   id: string
   projectId: string
@@ -101,6 +177,8 @@ export interface Artboard {
   variantLabel?: string
   originLabel?: string
   originLabelEn?: string
+  forkedFromSnapshotId?: string
+  artifactTier?: ArtifactTier
   sourceFile: string
   previewPath: string
   x: number
@@ -245,6 +323,7 @@ export interface DesignBriefDraft {
   variantCount: 1 | 2 | 3
   fastSkip: boolean
   confirmed: boolean
+  artifactEngine?: ArtifactEngineChoice
   quickControls?: SkillPresetQuickControl[]
   controlValues?: Record<string, unknown>
   tokenPlan?: DesignBriefTokenPlan

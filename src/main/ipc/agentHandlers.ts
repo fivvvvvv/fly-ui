@@ -116,6 +116,9 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     const input = parseOrThrow(ResolvePermissionInputSchema, raw)
     const res = approvalManager.resolvePermission(input)
     const projectId = runProjectMap.get(input.runId)
+    if (res.resolved && !projectId && currentActiveRunId === input.runId) {
+      currentActiveRunId = undefined
+    }
     if (res.resolved && projectId) {
       workspaceStore.updateSession(projectId, (current) => ({
         ...current,

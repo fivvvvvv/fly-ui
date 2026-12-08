@@ -2,15 +2,22 @@ import { describe, expect, it, vi } from 'vitest'
 import { resources } from '@renderer/i18n'
 import {
   computeBriefControlUpdate,
+  computeBriefEngineUpdate,
   computeBriefPaletteUpdate,
 } from '@renderer/features/design-flow/briefControls'
 import { dispatchGlobalShortcut, formatShortcut } from '@renderer/utils/shortcuts'
-import { UpdateTokensInputSchema } from '@shared/ipc/schemas'
+import {
+  ConfirmBriefInputSchema,
+  SendPromptInputSchema,
+  StartBriefInputSchema,
+  UpdateTokensInputSchema,
+} from '@shared/ipc/schemas'
 import type { DesignBriefDraft, SkillPresetQuickControl } from '@shared/types/domain'
 import {
   computeMcpQuotaStats,
   mergeProjectTokens,
   normalizeCompleteHexColor,
+  resolveDefaultArtifactEngine,
 } from '@shared/utils/workbenchMath'
 
 describe('Workbench Shortcuts & Pure UI Helpers', () => {
@@ -128,10 +135,14 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
     ).toBe(false)
   })
 
-  it('maintains 100% zh/en translation key parity', () => {
+  it('maintains 100% zh/en translation key parity including Asset Pipeline keys', () => {
     const zhKeys = Object.keys(resources.zh.translation).sort()
     const enKeys = Object.keys(resources.en.translation).sort()
     expect(zhKeys).toEqual(enKeys)
+    expect(resources.zh.translation.assets_import_btn).toBeTruthy()
+    expect(resources.en.translation.assets_import_btn).toBeTruthy()
+    expect(resources.zh.translation.assets_copy_path).toBeTruthy()
+    expect(resources.en.translation.assets_copy_path).toBeTruthy()
   })
 
   it('never produces ProjectTokens mutation patch in Design Brief reset mode for both quickControls and fallback palette', () => {
@@ -179,5 +190,139 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
     const inheritResult = computeBriefControlUpdate(inheritBrief, paletteCtrl, '#0D9488', 'Mineral Teal')
     expect(inheritResult.tokenPatch).toEqual({ accent: '#0D9488', paletteName: 'Mineral Teal' })
     expect(inheritResult.briefPatch.accent).toBe('#0D9488')
+  })
+
+  it('computes Variant Tree Bezier links, hover/active highlight state, and DFS tree ordering', async () => {
+    const { buildVariantTreeLinks, buildVariantTreeOrder } = await import(
+      '@renderer/features/canvas/variantTreeGeometry'
+    )
+    const base = {
+      projectId: 'p1',
+      sourceFile: 'artboards/a/index.html',
+      previewPath: '/artboard/p1/a/',
+      width: 560,
+      height: 520,
+      snapshots: [],
+      activeSnapshotId: 's1',
+      themeMode: 'light' as const,
+    }
+    const nodes = [
+      { ...base, id: 'ab-1', title: 'Root 1', titleEn: 'Root 1', parentId: null, x: 64, y: 40 },
+      { ...base, id: 'ab-3', title: 'Root 2', titleEn: 'Root 2', parentId: null, x: 706, y: 40 },
+      {
+        ...base,
+        id: 'ab-2',
+        title: 'Fork 1',
+        titleEn: 'Fork 1',
+        parentId: 'ab-1',
+        forkedFromSnapshotId: 's1',
+        x: 64,
+        y: 656,
+      },
+      {
+        ...base,
+        id: 'ab-4',
+        title: 'Grandchild',
+        titleEn: 'Grandchild',
+        parentId: 'ab-2',
+        x: 706,
+        y: 656,
+      },
+    ]
+
+    const links = buildVariantTreeLinks(nodes, 560, 520, 'ab-2')
+    expect(links).toHaveLength(2)
+    const link12 = links.find((l) => l.id === 'ab-1-ab-2')!
+    const link24 = links.find((l) => l.id === 'ab-2-ab-4')!
+    expect(link12.d).toMatch(/^M [\d.-]+ [\d.-]+ C /)
+    expect(link12.isHighlighted).toBe(true)
+    expect(link24.isHighlighted).toBe(true)
+
+    const linksHoverRoot2 = buildVariantTreeLinks(nodes, 560, 520, 'ab-3')
+    expect(linksHoverRoot2.every((l) => !l.isHighlighted)).toBe(true)
+
+    const ordered = buildVariantTreeOrder(nodes)
+    expect(ordered.map((o) => [o.artboard.id, o.depth])).toEqual([
+      ['ab-1', 0],
+      ['ab-2', 1],
+      ['ab-4', 2],
+      ['ab-3', 0],
+    ])
+  })
+
+  it('guards Design Brief artifactEngine selection without side-channel token mutation and adapts defaults for Mounted Repo', () => {
+    expect(resolveDefaultArtifactEngine('standalone')).toBe('auto')
+    expect(resolveDefaultArtifactEngine('repo', 'vite-react')).toBe('app-runtime')
+    expect(resolveDefaultArtifactEngine('repo', 'nextjs')).toBe('app-runtime')
+    expect(resolveDefaultArtifactEngine('repo', 'unknown')).toBe('auto')
+
+    const resetBrief: DesignBriefDraft = {
+      id: 'brief-engine-1',
+      skillSlug: 'superdesign',
+      prompt: 'Build pricing console',
+      accent: '#2563EB',
+      direction: 'editorial',
+      variantCount: 2,
+      fastSkip: false,
+      confirmed: false,
+      artifactEngine: 'auto',
+      controlValues: { palette: '#2563EB' },
+      tokenPlan: {
+        mode: 'reset',
+        sourceSkillSlug: 'superdesign',
+        accent: '#2563EB',
+        paletteName: 'Cobalt Paper',
+      },
+    }
+
+    const updated = computeBriefEngineUpdate(resetBrief, 'app-runtime')
+    expect(updated.tokenPatch).toBeNull()
+    expect(updated.briefPatch.artifactEngine).toBe('app-runtime')
+    expect(updated.briefPatch.controlValues?.artifactEngine).toBe('app-runtime')
+
+    expect(
+      StartBriefInputSchema.safeParse({
+        projectId: 'p1',
+        skillSlug: 'superdesign',
+        prompt: 'hello',
+        artifactEngine: 'app-runtime',
+      }).success,
+    ).toBe(true)
+    expect(
+      ConfirmBriefInputSchema.safeParse({
+        briefId: 'b1',
+        projectId: 'p1',
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'static',
+      }).success,
+    ).toBe(true)
+    expect(
+      SendPromptInputSchema.safeParse({
+        projectId: 'p1',
+        prompt: 'hello',
+        artifactEngine: 'app-runtime',
+      }).success,
+    ).toBe(true)
+    expect(
+      ConfirmBriefInputSchema.safeParse({
+        briefId: 'b1',
+        projectId: 'p1',
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'invalid-engine',
+      }).success,
+    ).toBe(false)
+
+    expect(resources.zh.translation.brief_engine_label).toBeTruthy()
+    expect(resources.en.translation.brief_engine_label).toBeTruthy()
+    expect(resources.zh.translation.brief_engine_app_runtime).toBeTruthy()
+    expect(resources.en.translation.brief_engine_app_runtime).toBeTruthy()
+    expect(resources.zh.translation.repo_framework_unknown).toBeTruthy()
+    expect(resources.en.translation.repo_framework_unknown).toBeTruthy()
   })
 })

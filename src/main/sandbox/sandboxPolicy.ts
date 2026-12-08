@@ -1,8 +1,10 @@
-import { existsSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import type { PermissionOperationKind, SandboxTier } from '@shared/types/domain'
+import { isPathWithin, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
+
+export { isPathWithin, resolveRealOrNormalizedPath }
 
 export type PolicyDecisionKind = 'allow' | 'prompt' | 'hard-block'
 
@@ -33,6 +35,7 @@ export interface SanitizedEnvOptions {
   skillDir?: string | null
   sandboxTempDir?: string
   managedRuntimeBinDir?: string
+  extraBinDirs?: string[]
   platform?: string
   hostEnv?: NodeJS.ProcessEnv
   electronRunAsNode?: boolean
@@ -56,45 +59,6 @@ const SENSITIVE_COMMAND_MARKERS = [
 ]
 
 /**
- * Resolve symlinks safely even when the target leaf file does not exist yet.
- */
-export function resolveRealOrNormalizedPath(rawPath: string): string {
-  const abs = resolve(rawPath)
-  const pendingSegments: string[] = []
-  let current = abs
-
-  while (!existsSync(current)) {
-    const parent = dirname(current)
-    if (parent === current) {
-      return abs
-    }
-    pendingSegments.unshift(basename(current))
-    current = parent
-  }
-
-  let realBase: string
-  try {
-    realBase = realpathSync(current)
-  } catch {
-    realBase = current
-  }
-  return pendingSegments.length > 0 ? join(realBase, ...pendingSegments) : realBase
-}
-
-export function isPathWithin(
-  targetPath: string,
-  parentDir: string,
-  platform: string = process.platform,
-): boolean {
-  const resolvedTarget = resolveRealOrNormalizedPath(targetPath)
-  const resolvedParent = resolveRealOrNormalizedPath(parentDir)
-  const cmpTarget = platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget
-  const cmpParent = platform === 'win32' ? resolvedParent.toLowerCase() : resolvedParent
-  const rel = relative(cmpParent, cmpTarget)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
-
-/**
  * Construct a strict minimal allowlist environment for child processes.
  * Host API keys, cloud tokens, and user secrets are 100% excluded by construction.
  */
@@ -109,6 +73,14 @@ export function buildSanitizedEnv(options: SanitizedEnvOptions): NodeJS.ProcessE
   const pathEntries: string[] = []
   if (options.managedRuntimeBinDir) {
     pathEntries.push(resolveRealOrNormalizedPath(options.managedRuntimeBinDir))
+  }
+  if (options.extraBinDirs) {
+    for (const dir of options.extraBinDirs) {
+      const resolvedDir = resolveRealOrNormalizedPath(dir)
+      if (!pathEntries.includes(resolvedDir)) {
+        pathEntries.push(resolvedDir)
+      }
+    }
   }
   if (platform === 'win32') {
     const sysRoot = hostEnv.SYSTEMROOT || hostEnv.SystemRoot || 'C:\\Windows'

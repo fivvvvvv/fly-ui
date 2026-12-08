@@ -77,7 +77,7 @@ export interface SandboxExecutionResult {
   durationMs: number
 }
 
-function killProcessTree(child: ChildProcess, platform: string): void {
+export function killProcessTree(child: ChildProcess, platform: string): void {
   const pid = child.pid
   if (!pid) return
 

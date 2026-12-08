@@ -1,5 +1,33 @@
 import { DEFAULT_PROJECT_TOKENS } from '../constants/workbench'
-import type { McpServerSummary, ProjectTokens, ProjectTokensPatch } from '../types/domain'
+import type {
+  Artboard,
+  ArtifactEngineChoice,
+  McpServerSummary,
+  ProjectTokens,
+  ProjectTokensPatch,
+  RepoFrameworkId,
+} from '../types/domain'
+
+const APP_RUNTIME_REPO_FRAMEWORKS = new Set<RepoFrameworkId>([
+  'vite-react',
+  'react',
+  'nextjs',
+])
+
+/**
+ * Resolve default artifact engine for Design Brief.
+ * Mounted React/Next/Vite repositories default to `app-runtime` to match repo stack;
+ * standalone projects default to `auto`.
+ */
+export function resolveDefaultArtifactEngine(
+  projectMode: 'standalone' | 'repo' | undefined,
+  repoFramework?: RepoFrameworkId,
+): ArtifactEngineChoice {
+  if (projectMode === 'repo' && repoFramework && APP_RUNTIME_REPO_FRAMEWORKS.has(repoFramework)) {
+    return 'app-runtime'
+  }
+  return 'auto'
+}
 
 export interface McpQuotaStats {
   server: McpServerSummary | undefined
@@ -130,4 +158,51 @@ export function mergeProjectTokens(
     radiusTokens: nextRadiusTokens,
     shadows: nextShadows,
   }
+}
+
+/**
+ * Compute a non-overlapping Canvas Stage coordinate `(x, y)` for a newly forked Variant,
+ * preferring one row below its parent Artboard and stepping horizontally/vertically on collision.
+ */
+export function computeNonOverlappingVariantPosition(
+  existingArtboards: readonly Pick<Artboard, 'id' | 'parentId' | 'x' | 'y' | 'width' | 'height'>[],
+  parent: Pick<Artboard, 'id' | 'x' | 'y' | 'width' | 'height'>,
+): { x: number; y: number } {
+  const chromeHeight = 40
+  const width = parent.width || 560
+  const height = parent.height || 520
+  const pitchX = width + 82
+  const pitchY = height + 96
+  const gapX = 36
+  const gapY = 48
+
+  const overlapsAny = (cx: number, cy: number): boolean => {
+    const ch = height + chromeHeight
+    return existingArtboards.some((a) => {
+      const aw = a.width || 560
+      const ah = (a.height || 520) + chromeHeight
+      return cx < a.x + aw + gapX && cx + width + gapX > a.x && cy < a.y + ah + gapY && cy + ch + gapY > a.y
+    })
+  }
+
+  const siblingCount = existingArtboards.filter((a) => a.parentId === parent.id).length
+  const baseRowY = parent.y + pitchY
+  const baseColX = Math.max(64, parent.x)
+
+  for (let row = 0; row < 20; row += 1) {
+    const y = baseRowY + row * pitchY
+    const startCol = row === 0 ? siblingCount : 0
+    for (let col = startCol; col < startCol + 4; col += 1) {
+      const x = baseColX + col * pitchX
+      if (!overlapsAny(x, y)) {
+        return { x, y }
+      }
+    }
+  }
+
+  const maxY =
+    existingArtboards.length === 0
+      ? baseRowY
+      : Math.max(...existingArtboards.map((a) => a.y + (a.height || 520) + 96))
+  return { x: baseColX, y: maxY }
 }

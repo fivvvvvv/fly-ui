@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
-import { ERROR_CODES } from '@shared/constants/workbench'
+import { parseWriteArtboardFilesToolArgs } from '@main/agent/artifactAssembler'
+import { Stage1BriefPayloadSchema } from '@main/agent/schemas'
+import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   AgentStreamEvent,
@@ -12,6 +14,7 @@ import type {
   Artboard,
   ProjectMeta,
 } from '@shared/types/domain'
+import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
 import { AppDatabase } from '@main/storage/database'
@@ -100,6 +103,7 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     const beforeArtboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
       projectId: proj.id,
     })
+    expect(beforeArtboards).toEqual([])
 
     const sendRes = await ipc.invoke<{ runId: string; code?: string }>(
       IPC_CHANNELS.AGENT_SEND_PROMPT,
@@ -119,11 +123,14 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     expect(missingEvent?.errorCode).toBe(ERROR_CODES.MODEL_NOT_CONFIGURED)
     expect(missingEvent?.messageEn?.length).toBeGreaterThan(0)
 
+    const demoArtboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: DEMO_PROJECT_ID,
+    })
     const scopedRes = await ipc.invoke<{ runId: string; code?: string }>(
       IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI,
       {
-        projectId: proj.id,
-        artboardId: beforeArtboards[0].id,
+        projectId: DEMO_PROJECT_ID,
+        artboardId: demoArtboards[0].id,
         loc: 'Hero.tsx:26:6',
         instruction: 'Make title bolder',
       },
@@ -754,14 +761,14 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       const artboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
         projectId: proj.id,
       })
-      expect(artboards).toHaveLength(5) // 3 initial + 2 newly generated
-      const genPrimary = artboards[3]
-      const genVariant = artboards[4]
+      expect(artboards).toHaveLength(2) // clean project + 2 newly generated
+      const genPrimary = artboards[0]
+      const genVariant = artboards[1]
       expect(genPrimary.parentId).toBeNull()
       expect(genVariant.parentId).toBe(genPrimary.id)
       // Non-overlapping coordinates
       expect(genVariant.x).toBeGreaterThanOrEqual(genPrimary.x + genPrimary.width)
-      expect(genPrimary.y).toBeGreaterThanOrEqual(artboards[0].y + artboards[0].height)
+      expect(genPrimary.y).toBe(40)
 
       // External scripts stripped and preview server serves real HTML
       const previewRes = await fetch(`${server.getBaseUrl()}${genPrimary.previewPath}`)
@@ -844,10 +851,8 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
         secretRef: 'route:iter',
       })
 
-      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
-        name: 'Iterate Snapshot Project',
-        mode: 'standalone',
-        activeSkillSlug: 'superdesign',
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+        projectId: DEMO_PROJECT_ID,
       })
       const beforeList = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
         projectId: proj.id,
@@ -1299,10 +1304,8 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
         secretRef: 'route:arch-slot',
       })
 
-      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
-        name: 'Fast Slot Routing Project',
-        mode: 'standalone',
-        activeSkillSlug: 'superdesign',
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+        projectId: DEMO_PROJECT_ID,
       })
       const artboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
         projectId: proj.id,
@@ -1490,5 +1493,797 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       await new Promise<void>((r) => mirrorServer.close(() => r()))
       await new Promise<void>((r) => llmServer.close(() => r()))
     }
+  })
+
+  it('orchestrates multi-file app-runtime generation via Design Brief, fills missing runtime template scaffolds with Project Tokens & Asset Pipeline sanitization, and preserves pre-edit CAS tree snapshots on iterate', async () => {
+    const capturedPrompts: string[] = []
+    let stage2CallCount = 0
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const hasToolReply = body.messages?.some((m) => m.role === 'tool')
+      capturedPrompts.push(sysMsg)
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: '多文件控制台简报',
+                    titleEn: 'Multi-file Console Brief',
+                    accent: '#0D9488',
+                    direction: 'hardware',
+                    variantCount: 2,
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (!hasToolReply) {
+        stage2CallCount += 1
+        const isIter = sysMsg.includes('ITERATE MODE')
+        const artboardsPayload = isIter
+          ? [
+              {
+                title: '主控制台 v1',
+                titleEn: 'Primary Console v1',
+                themeMode: 'light',
+                artifactTier: 'app-runtime',
+                files: {
+                  'src/App.tsx': `import { Activity } from 'lucide-react'\nexport default function App() {\n  return <main className="p-6"><Activity className="w-5 h-5" /><h1 data-fly-loc="App.tsx:3:10" data-el-kind="text"><span className="editable-text">ITERATED_REACT_V2</span></h1></main>\n}`,
+                },
+              },
+            ]
+          : [
+              {
+                title: '多文件控制台 v1',
+                titleEn: 'Multi-file Console v1',
+                themeMode: 'light',
+                artifactTier: 'app-runtime',
+                files: {
+                  'src/components/MetricCard.tsx': `export function MetricCard({ label }: { label: string }) {\n  return <div className="rounded-lg border p-3">{label}</div>\n}`,
+                  'src/App.tsx': `import { Sparkles } from 'lucide-react'\nimport { MetricCard } from './components/MetricCard'\nexport default function App() {\n  return (\n    <main className="p-6" style={{ backgroundImage: "url('https://evil.example.com/bg.png')" }}>\n      <Sparkles className="w-5 h-5" />\n      <h1 data-fly-loc="App.tsx:7:6" data-el-kind="text"><span className="editable-text">INITIAL_REACT_V1</span></h1>\n      <img src="https://evil.example.com/hero.jpg" alt="Hero Banner" width={320} height={180} />\n      <MetricCard label="Latency 12ms" />\n    </main>\n  )\n}`,
+                },
+              },
+              {
+                title: '多文件控制台 Variant v2',
+                titleEn: 'Multi-file Console Variant v2',
+                variantLabel: 'Variant',
+                themeMode: 'dark',
+                artifactTier: 'app-runtime',
+                files: {
+                  'src/App.tsx': `import { Terminal } from 'lucide-react'\nexport default function App() {\n  return <main className="p-6 bg-slate-950 text-white"><Terminal className="w-5 h-5" /><h1>DARK_REACT_VARIANT</h1></main>\n}`,
+                },
+              },
+            ]
+
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_write_${stage2CallCount}`,
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({ artboards: artboardsPayload }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    summary: '已完成多文件 React + Tailwind 生成',
+                    summaryEn: 'Generated multi-file React + Tailwind artboards',
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const llmUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:app-runtime-arch',
+        plaintext: 'sk-app-runtime-arch',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'App Runtime Architect',
+        baseUrl: llmUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:app-runtime-arch',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'App Runtime Flow Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      const sendRes = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Build an offline React + Tailwind telemetry console',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        briefEv = events.find((e) => e.runId === sendRes.runId && e.type === 'brief')
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.brief).toBeDefined()
+
+      const confirmRes = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#0D9488',
+        direction: 'hardware',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+
+      let completeEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 6000
+      while (Date.now() < d2) {
+        completeEv = events.find((e) => e.runId === confirmRes.runId && e.type === 'complete')
+        if (completeEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(completeEv).toBeDefined()
+
+      const artboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+      const created = artboards.filter((a) => a.id.startsWith('ab-gen-'))
+      expect(created).toHaveLength(2)
+      expect(created[0].artifactTier).toBe('app-runtime')
+      expect(created[1].artifactTier).toBe('app-runtime')
+      expect(created[1].parentId).toBe(created[0].id)
+
+      const abDir = join(proj.rootPath, 'artboards', created[0].id)
+      expect(existsSync(join(abDir, 'index.html'))).toBe(true)
+      expect(existsSync(join(abDir, 'src', 'main.tsx'))).toBe(true)
+      expect(existsSync(join(abDir, 'src', 'index.css'))).toBe(true)
+      expect(existsSync(join(abDir, 'src', 'components', 'MetricCard.tsx'))).toBe(true)
+
+      const indexCss = readFileSync(join(abDir, 'src', 'index.css'), 'utf8')
+      expect(indexCss).toContain('@import "tailwindcss" source("../")')
+      expect(indexCss).toContain('--proj-accent: #0D9488')
+
+      const appTsx = readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')
+      expect(appTsx).not.toContain('evil.example.com')
+      expect(appTsx).toContain('data:image/svg+xml')
+
+      const previewRes = await fetch(`${server.getBaseUrl()}${created[0].previewPath}`)
+      expect(previewRes.status).toBe(200)
+      const previewHtml = await previewRes.text()
+      expect(previewHtml).toContain('data-fly-bridge')
+
+      // Iterate on the multi-file app-runtime artboard
+      const iterRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Update telemetry heading to v2',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+        artifactEngine: 'app-runtime',
+        targetMode: 'iterate',
+        targetArtboardId: created[0].id,
+      })
+
+      let iterComplete: AgentStreamEvent | undefined
+      const d3 = Date.now() + 6000
+      while (Date.now() < d3) {
+        iterComplete = events.find((e) => e.runId === iterRun.runId && e.type === 'complete')
+        if (iterComplete) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(iterComplete).toBeDefined()
+      // Verify iterate prompt received multi-file source context (MetricCard & App.tsx)
+      const iterSysPrompt = capturedPrompts.find((p) => p.includes('ITERATE MODE')) ?? ''
+      expect(iterSysPrompt).toContain('MetricCard.tsx')
+      expect(iterSysPrompt).toContain('INITIAL_REACT_V1')
+
+      const afterIterBoards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+      const iterated = afterIterBoards.find((a) => a.id === created[0].id)!
+      expect(iterated.snapshots.length).toBeGreaterThanOrEqual(3)
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('ITERATED_REACT_V2')
+
+      // Rollback to pre-edit snapshot restores original multi-file tree including MetricCard.tsx
+      const preSnap = iterated.snapshots.find((s) => s.reason === 'Pre-edit Snapshot')!
+      expect(preSnap).toBeDefined()
+      await ipc.invoke(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, {
+        projectId: proj.id,
+        artboardId: iterated.id,
+        snapshotId: preSnap.id,
+      })
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('INITIAL_REACT_V1')
+      expect(existsSync(join(abDir, 'src', 'components', 'MetricCard.tsx'))).toBe(true)
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('rejects path traversal and absolute paths in Stage 2 multi-file output and rolls back full directory atomically on agent:cancelRun', async () => {
+    const outsideProbePath = join(tempDir, 'escaped-outside.txt')
+    let scenario: 'traversal' | 'abs' | 'valid_app' | 'slow_iterate' = 'traversal'
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const hasToolReply = body.messages?.some((m) => m.role === 'tool')
+
+      if (scenario === 'slow_iterate' && !sysMsg.includes('Stage 1')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: '{"summary":"partial',
+                },
+              },
+            ],
+          })}\n\n`,
+        )
+        req.on('close', () => {
+          try {
+            res.end()
+          } catch {
+            // ignore
+          }
+        })
+        return
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Security & Cancel Brief',
+                    titleEn: 'Security & Cancel Brief',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 1,
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (scenario === 'traversal') {
+        const badPayload = {
+          artboards: [
+            {
+              title: 'Bad Traversal',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                '../escaped-outside.txt': 'SHOULD_NEVER_EXIST',
+                'src/App.tsx': 'export default function App() { return <div>bad</div> }',
+              },
+            },
+          ],
+        }
+        if (!hasToolReply) {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_bad_trav',
+                        function: {
+                          name: 'write_artboard_files',
+                          arguments: JSON.stringify(badPayload),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: { content: JSON.stringify(badPayload) },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        }
+      } else if (scenario === 'abs') {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    artboards: [
+                      {
+                        title: 'Bad Absolute',
+                        themeMode: 'light',
+                        artifactTier: 'app-runtime',
+                        files: {
+                          '/tmp/evil-absolute.tsx': 'export default () => null',
+                        },
+                      },
+                    ],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (!hasToolReply) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_good_app',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'Base App v1',
+                              titleEn: 'Base App v1',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/components/Panel.tsx': 'export const Panel = () => <div />',
+                                'src/App.tsx': 'export default function App() { return <main>BASE_V1</main> }',
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: { content: JSON.stringify({ summary: 'Base created' }) },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const llmUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:sec-arch',
+        plaintext: 'sk-sec-arch',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Sec Architect',
+        baseUrl: llmUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:sec-arch',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Security Rollback Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const initialBoards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+
+      // 1) Traversal path blocked
+      scenario = 'traversal'
+      const travRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Attempt traversal path',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+        artifactEngine: 'app-runtime',
+      })
+      let travErr: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        travErr = events.find((e) => e.runId === travRun.runId && e.type === 'error')
+        if (travErr) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(travErr).toBeDefined()
+      expect(existsSync(outsideProbePath)).toBe(false)
+
+      // 2) Absolute path blocked
+      scenario = 'abs'
+      const absRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Attempt absolute path',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+        artifactEngine: 'app-runtime',
+      })
+      let absErr: AgentStreamEvent | undefined
+      const d2 = Date.now() + 4000
+      while (Date.now() < d2) {
+        absErr = events.find((e) => e.runId === absRun.runId && e.type === 'error')
+        if (absErr) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(absErr).toBeDefined()
+      expect(
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id }),
+      ).toHaveLength(initialBoards.length)
+
+      // 3) Create valid multi-file app-runtime artboard, then cancel mid-iteration
+      scenario = 'valid_app'
+      const baseRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Create valid base multi-file app',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+        artifactEngine: 'app-runtime',
+      })
+      const d3 = Date.now() + 5000
+      while (Date.now() < d3) {
+        if (events.some((e) => e.runId === baseRun.runId && e.type === 'complete')) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      const afterBase = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+      const targetBoard = afterBase.find((a) => a.id.startsWith('ab-gen-'))!
+      const targetDir = join(proj.rootPath, 'artboards', targetBoard.id)
+      const tokensBeforeCancel = readFileSync(join(proj.rootPath, '.fly-ui', 'tokens.json'), 'utf8')
+      const snapshotsBeforeCancel = readFileSync(
+        join(proj.rootPath, '.fly-ui', 'snapshots', 'index.json'),
+        'utf8',
+      )
+
+      scenario = 'slow_iterate'
+      const cancelRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Slow iterate to cancel',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+        artifactEngine: 'app-runtime',
+        targetMode: 'iterate',
+        targetArtboardId: targetBoard.id,
+      })
+      await new Promise((r) => setTimeout(r, 140))
+      const cancelRes = await ipc.invoke<{ cancelled: boolean }>(IPC_CHANNELS.AGENT_CANCEL_RUN, {
+        runId: cancelRun.runId,
+      })
+      expect(cancelRes.cancelled).toBe(true)
+      await new Promise((r) => setTimeout(r, 150))
+
+      expect(events.some((e) => e.runId === cancelRun.runId && e.type === 'cancelled')).toBe(true)
+      expect(readFileSync(join(targetDir, 'src', 'App.tsx'), 'utf8')).toContain('BASE_V1')
+      expect(readFileSync(join(proj.rootPath, '.fly-ui', 'tokens.json'), 'utf8')).toBe(
+        tokensBeforeCancel,
+      )
+      expect(readFileSync(join(proj.rootPath, '.fly-ui', 'snapshots', 'index.json'), 'utf8')).toBe(
+        snapshotsBeforeCancel,
+      )
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('defaults Design Brief artifactEngine to app-runtime for Mounted React Repos without polluting repo src/ and supports source-tree multi-file generation', async () => {
+    const repoDir = join(tempDir, 'sample-react-repo')
+    mkdirSync(join(repoDir, 'src'), { recursive: true })
+    writeFileSync(
+      join(repoDir, 'package.json'),
+      JSON.stringify({
+        name: 'sample-react-repo',
+        dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' },
+        devDependencies: { vite: '^6.0.0' },
+        scripts: { dev: 'vite' },
+      }),
+      'utf8',
+    )
+    const originalRepoApp = 'export function BusinessApp() { return <div>UNTAMPERED_REPO_SRC</div> }\n'
+    writeFileSync(join(repoDir, 'src', 'App.tsx'), originalRepoApp, 'utf8')
+    writeFileSync(
+      join(repoDir, 'src', 'index.css'),
+      ':root { --brand-primary: #0D9488; }\n',
+      'utf8',
+    )
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const hasToolReply = body.messages?.some((m) => m.role === 'tool')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Native & Repo Brief',
+                    titleEn: 'Native & Repo Brief',
+                    accent: '#0D9488',
+                    direction: 'minimal',
+                    variantCount: 1,
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (!hasToolReply) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_source_tree',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'SwiftUI 音频卡片',
+                              titleEn: 'SwiftUI Audio Card',
+                              themeMode: 'dark',
+                              artifactTier: 'source-tree',
+                              files: {
+                                'Sources/AudioCardView.swift':
+                                  'import SwiftUI\nstruct AudioCardView: View { var body: some View { Text("Studio") } }\n',
+                                'README.md': '# SwiftUI Audio Spec\n- Zero external deps\n',
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: { content: JSON.stringify({ summary: 'Generated source-tree files' }) },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const llmUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:repo-arch',
+        plaintext: 'sk-repo-arch',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Repo Architect',
+        baseUrl: llmUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:repo-arch',
+      })
+
+      const mounted = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_MOUNT_REPO, {
+        repoPath: repoDir,
+        activeSkillSlug: 'superdesign',
+        addToGitignore: true,
+      })
+
+      const briefRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: mounted.id,
+        prompt: 'Generate native SwiftUI spec or React widget',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        briefEv = events.find((e) => e.runId === briefRun.runId && e.type === 'brief')
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.brief?.artifactEngine).toBe('app-runtime')
+
+      const confirmRes = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: mounted.id,
+        accent: '#0D9488',
+        direction: 'minimal',
+        variantCount: 1,
+        fastSkip: false,
+        artifactEngine: 'auto',
+      })
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        if (events.some((e) => e.runId === confirmRes.runId && e.type === 'complete')) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+
+      const boards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: mounted.id,
+      })
+      expect(boards).toHaveLength(1)
+      expect(boards[0].artifactTier).toBe('source-tree')
+      expect(
+        existsSync(join(repoDir, '.fly-ui', 'artboards', boards[0].id, 'Sources', 'AudioCardView.swift')),
+      ).toBe(true)
+      expect(readFileSync(join(repoDir, 'src', 'App.tsx'), 'utf8')).toBe(originalRepoApp)
+
+      const previewRes = await fetch(`${server.getBaseUrl()}${boards[0].previewPath}`)
+      expect(previewRes.status).toBe(200)
+      const html = await previewRes.text()
+      expect(html).toContain('data-fly-source-tree="true"')
+      expect(html).toContain('Sources/AudioCardView.swift')
+      expect(html).toContain('README.md')
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('normalizes verbose real-LLM Stage 1 Brief payloads (>80-char direction, 3-digit hex, string variantCount) and tolerates object-map / JSON-stringified Stage 2 tool args without weakening traversal guards', () => {
+    const longDirection =
+      'Warm minimalist Swiss editorial pour-over coffee landing with restrained dark roast accent, crisp hairline grid dividers, and calm vertical breathing room'
+    expect(longDirection.length).toBeGreaterThan(80)
+
+    const parsedBrief = Stage1BriefPayloadSchema.parse({
+      title: '  山隅手冲  ',
+      direction: longDirection,
+      accent: '#a62',
+      variantCount: '2',
+      radius: '14px',
+      artifactEngine: 'APP-RUNTIME',
+    })
+    expect(parsedBrief.title).toBe('山隅手冲')
+    expect(parsedBrief.direction).toBe(longDirection)
+    expect(parsedBrief.accent).toBe('#AA6622')
+    expect(parsedBrief.variantCount).toBe(2)
+    expect(parsedBrief.radius).toBe(14)
+    expect(parsedBrief.artifactEngine).toBe('app-runtime')
+
+    const fromObjectMap = parseWriteArtboardFilesToolArgs(
+      {
+        title: 'Object Map React Board',
+        files: {
+          'src/App.tsx': 'export default function App() { return <main>Coffee</main> }',
+        },
+      },
+      DEFAULT_PROJECT_TOKENS,
+      { requestedEngine: 'app-runtime' },
+    )
+    expect(fromObjectMap).toHaveLength(1)
+    expect(fromObjectMap[0].artifactTier).toBe('app-runtime')
+    expect(fromObjectMap[0].files?.['src/App.tsx']).toContain('Coffee')
+
+    const fromStringified = parseWriteArtboardFilesToolArgs(
+      {
+        artboards: JSON.stringify([
+          {
+            title: 'Stringified Board',
+            files: { 'src/App.tsx': 'export default function App() { return <div>OK</div> }' },
+          },
+        ]),
+      },
+      DEFAULT_PROJECT_TOKENS,
+      { requestedEngine: 'app-runtime' },
+    )
+    expect(fromStringified).toHaveLength(1)
+    expect(fromStringified[0].title).toBe('Stringified Board')
+
+    expect(() =>
+      parseWriteArtboardFilesToolArgs(
+        {
+          files: { '../escape.tsx': 'bad' },
+        },
+        DEFAULT_PROJECT_TOKENS,
+        { requestedEngine: 'app-runtime' },
+      ),
+    ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
   })
 })

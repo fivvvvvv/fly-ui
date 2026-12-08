@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, GitFork, Play, Sparkles, Square, X } from 'lucide-react'
+import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
@@ -18,6 +18,99 @@ import {
   postToArtboardIframe,
   registerArtboardIframe,
 } from './iframeRegistry'
+import { buildVariantTreeLinks } from './variantTreeGeometry'
+
+interface ArtboardCardShellProps {
+  artboardId: string
+  x: number
+  y: number
+  width: number
+  height: number
+  title: string
+  isActive?: boolean
+  isInteract: boolean
+  iframeSrc?: string
+  iframeLoadCount: number
+  pointerBlocked: boolean
+  interactHint: string
+  cardTestId: string
+  iframeTestId: string
+  tierBadge: React.ReactNode
+  originBadge?: React.ReactNode
+  toolbarButtons: React.ReactNode
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
+  onChromeMouseDown?: (e: React.MouseEvent<HTMLDivElement>) => void
+  onIframeLoad: () => void
+}
+
+const ArtboardCardShell: React.FC<ArtboardCardShellProps> = ({
+  artboardId,
+  x,
+  y,
+  width,
+  height,
+  title,
+  isActive,
+  isInteract,
+  iframeSrc,
+  iframeLoadCount,
+  pointerBlocked,
+  interactHint,
+  cardTestId,
+  iframeTestId,
+  tierBadge,
+  originBadge,
+  toolbarButtons,
+  onMouseEnter,
+  onMouseLeave,
+  onChromeMouseDown,
+  onIframeLoad,
+}) => (
+  <section
+    className={`artboard-node ${isInteract ? 'interact-mode' : ''}`}
+    style={{ left: x, top: y }}
+    data-testid={cardTestId}
+    data-iframe-loads={iframeLoadCount}
+    onMouseEnter={onMouseEnter}
+    onMouseLeave={onMouseLeave}
+  >
+    <div className="artboard-chrome" onMouseDown={onChromeMouseDown}>
+      <div className="artboard-meta">
+        <span style={{ color: isActive ? 'var(--accent)' : undefined }}>{title}</span>
+        {tierBadge}
+        {originBadge}
+        <span className="artboard-dim tabular">
+          {width} × {height}
+        </span>
+      </div>
+      <div className="artboard-toolbar">{toolbarButtons}</div>
+    </div>
+
+    <div className="artboard-frame" style={{ width, height }}>
+      {isInteract && (
+        <div className="interact-banner">
+          ● <span>{interactHint}</span>
+        </div>
+      )}
+
+      {iframeSrc && (
+        <iframe
+          ref={(el) => registerArtboardIframe(artboardId, el)}
+          src={iframeSrc}
+          title={title}
+          className="artboard-iframe"
+          sandbox="allow-scripts allow-same-origin"
+          style={{
+            pointerEvents: pointerBlocked ? 'none' : 'auto',
+          }}
+          onLoad={onIframeLoad}
+          data-testid={iframeTestId}
+        />
+      )}
+    </div>
+  </section>
+)
 
 interface CanvasStageProps {
   stageViewportRef: React.RefObject<HTMLElement | null>
@@ -41,6 +134,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const rollbackSnapshot = useProjectStore((s) => s.rollbackSnapshot)
   const setArtboardLocalPosition = useProjectStore((s) => s.setArtboardLocalPosition)
   const commitArtboardPosition = useProjectStore((s) => s.commitArtboardPosition)
+  const reloadArtboardPreview = useProjectStore((s) => s.reloadArtboardPreview)
+  const repoDevStatus = useProjectStore((s) => s.repoDevStatus)
+  const repoDevRevision = useProjectStore((s) => s.repoDevRevision)
+  const startRepoDev = useProjectStore((s) => s.startRepoDev)
+  const stopRepoDev = useProjectStore((s) => s.stopRepoDev)
+  const reloadRepoDevPreview = useProjectStore((s) => s.reloadRepoDevPreview)
 
   const zoom = useCanvasStore((s) => s.zoom)
   const panX = useCanvasStore((s) => s.panX)
@@ -76,6 +175,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const setCompanionMood = useWorkbenchStore((s) => s.setCompanionMood)
 
   const [inlinePrompt, setInlinePrompt] = useState('')
+  const [hoveredArtboardId, setHoveredArtboardId] = useState<string | null>(null)
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
   const dragArtboardRef = useRef<{
     id: string
@@ -89,6 +189,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const vpSpec = VIEWPORT_SPECS[viewportPreset]
   const hasConfiguredKey = modelRoutes.some((r) => r.hasSecret)
+  const repoBaselineId = currentProject ? `repo-baseline-${currentProject.id}` : 'repo-baseline'
+  const repoBaselineRunning =
+    currentProject?.mode === 'repo' &&
+    repoDevStatus?.status === 'running' &&
+    Boolean(repoDevStatus.proxyPath) &&
+    Boolean(previewBaseUrl)
+  const repoBaselinePos = useMemo(() => {
+    if (artboards.length === 0) return { x: 64, y: 40 }
+    const maxRight = Math.max(...artboards.map((a) => a.x + vpSpec.width + 64))
+    return { x: maxRight, y: 40 }
+  }, [artboards, vpSpec.width])
 
   const processWheelGesture = useCallback(
     (
@@ -286,37 +397,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     [artboards, filmstripArtboardId],
   )
 
-  const lineagePaths = useMemo(() => {
-    const paths: Array<{ id: string; d: string }> = []
-    for (const child of artboards) {
-      if (!child.parentId) continue
-      const parent = artboards.find((a) => a.id === child.parentId)
-      if (!parent) continue
-      const sameRow = Math.abs(parent.y - child.y) < 120
-      if (sameRow && child.x > parent.x) {
-        const x1 = parent.x + vpSpec.width
-        const y1 = parent.y + 160
-        const x2 = child.x
-        const y2 = child.y + 160
-        const mx = (x1 + x2) / 2
-        paths.push({
-          id: `${parent.id}-${child.id}`,
-          d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
-        })
-      } else {
-        const x1 = parent.x + vpSpec.width / 2
-        const y1 = parent.y + vpSpec.height + 34
-        const x2 = child.x + vpSpec.width / 2
-        const y2 = child.y
-        const my = (y1 + y2) / 2
-        paths.push({
-          id: `${parent.id}-${child.id}`,
-          d: `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`,
-        })
-      }
-    }
-    return paths
-  }, [artboards, vpSpec.height, vpSpec.width])
+  const lineagePaths = useMemo(
+    () =>
+      buildVariantTreeLinks(
+        artboards,
+        vpSpec.width,
+        vpSpec.height,
+        hoveredArtboardId ?? activeArtboardId,
+      ),
+    [activeArtboardId, artboards, hoveredArtboardId, vpSpec.height, vpSpec.width],
+  )
 
   const handleRunInlineAi = async () => {
     if (!currentProject || !selectedElement || !inlinePrompt.trim()) return
@@ -362,6 +452,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
       )}
 
+      {artboards.length === 0 && !repoBaselineRunning && (
+        <div className="stage-empty-state" data-testid="canvas-empty-state">
+          <div className="stage-empty-card">
+            <Sparkles size={16} style={{ color: 'var(--text-muted)' }} />
+            <strong>{t('canvas_empty_title')}</strong>
+            <p>{t('canvas_empty_desc')}</p>
+          </div>
+        </div>
+      )}
+
       <div
         className="stage-world"
         style={{
@@ -370,7 +470,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       >
         <svg className="lineage-svg" aria-hidden="true">
           {lineagePaths.map((p) => (
-            <path key={p.id} className="lineage-path" d={p.d} />
+            <g key={p.id}>
+              <path
+                className={`lineage-path ${p.isHighlighted ? 'highlighted' : ''}`}
+                d={p.d}
+              />
+              <circle
+                className={`lineage-dot ${p.isHighlighted ? 'highlighted' : ''}`}
+                cx={p.x1}
+                cy={p.y1}
+                r={p.isHighlighted ? 3 : 2.25}
+              />
+              <circle
+                className={`lineage-dot ${p.isHighlighted ? 'highlighted' : ''}`}
+                cx={p.x2}
+                cy={p.y2}
+                r={p.isHighlighted ? 3 : 2.25}
+              />
+            </g>
           ))}
         </svg>
 
@@ -382,43 +499,88 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             ? `${previewBaseUrl}${ab.previewPath}${rev > 0 ? `?v=${rev}` : ''}`
             : undefined
           const originDisplay = isZh ? ab.originLabel : (ab.originLabelEn ?? ab.originLabel)
+          const tier = ab.artifactTier ?? 'static'
+          const tierLabel =
+            tier === 'app-runtime'
+              ? t('tier_app_runtime')
+              : tier === 'source-tree'
+                ? t('tier_source_tree')
+                : t('tier_static')
+          const tierTitle =
+            tier === 'app-runtime'
+              ? t('tier_badge_title_app_runtime')
+              : tier === 'source-tree'
+                ? t('tier_badge_title_source_tree')
+                : t('tier_badge_title_static')
+          const abTitle = isZh ? ab.title : ab.titleEn
 
           return (
-            <section
+            <ArtboardCardShell
               key={ab.id}
-              className={`artboard-node ${isInteract ? 'interact-mode' : ''}`}
-              style={{ left: ab.x, top: ab.y }}
-              data-testid={`artboard-node-${ab.id}`}
-              data-iframe-loads={iframeLoadCounts[ab.id] ?? 0}
-            >
-              <div
-                className="artboard-chrome"
-                onMouseDown={(e) => {
-                  if ((e.target as HTMLElement).closest('button')) return
-                  e.stopPropagation()
-                  setActiveArtboardId(ab.id)
-                  dragArtboardRef.current = {
-                    id: ab.id,
-                    startX: e.clientX,
-                    startY: e.clientY,
-                    abX: ab.x,
-                    abY: ab.y,
-                    curX: ab.x,
-                    curY: ab.y,
-                  }
-                }}
-              >
-                <div className="artboard-meta">
-                  <span style={{ color: isActive ? 'var(--accent)' : undefined }}>
-                    {isZh ? ab.title : ab.titleEn}
+              artboardId={ab.id}
+              x={ab.x}
+              y={ab.y}
+              width={vpSpec.width}
+              height={vpSpec.height}
+              title={abTitle}
+              isActive={isActive}
+              isInteract={isInteract}
+              iframeSrc={iframeSrc}
+              iframeLoadCount={iframeLoadCounts[ab.id] ?? 0}
+              pointerBlocked={spacePressed || isPanning}
+              interactHint={t('interact_hint')}
+              cardTestId={`artboard-node-${ab.id}`}
+              iframeTestId={`artboard-iframe-${ab.id}`}
+              onMouseEnter={() => setHoveredArtboardId(ab.id)}
+              onMouseLeave={() => setHoveredArtboardId((cur) => (cur === ab.id ? null : cur))}
+              onChromeMouseDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return
+                e.stopPropagation()
+                setActiveArtboardId(ab.id)
+                dragArtboardRef.current = {
+                  id: ab.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  abX: ab.x,
+                  abY: ab.y,
+                  curX: ab.x,
+                  curY: ab.y,
+                }
+              }}
+              onIframeLoad={() => recordIframeLoad(ab.id)}
+              tierBadge={
+                <span
+                  className="artboard-tier-badge"
+                  title={tierTitle}
+                  data-testid={`artboard-tier-badge-${ab.id}`}
+                >
+                  {tierLabel}
+                </span>
+              }
+              originBadge={
+                originDisplay ? (
+                  <span className="artboard-origin" title={originDisplay}>
+                    {originDisplay}
                   </span>
-                  {originDisplay && <span className="artboard-origin">{originDisplay}</span>}
-                  <span className="artboard-dim tabular">
-                    {vpSpec.width} × {vpSpec.height}
-                  </span>
-                </div>
-
-                <div className="artboard-toolbar">
+                ) : undefined
+              }
+              toolbarButtons={
+                <>
+                  {tier === 'app-runtime' && (
+                    <button
+                      type="button"
+                      className="ab-btn"
+                      title={t('title_reload_preview')}
+                      onClick={() => {
+                        reloadArtboardPreview(ab.id)
+                        showToast(t('toast_preview_reloaded', { name: abTitle }))
+                      }}
+                      data-testid={`reload-preview-btn-${ab.id}`}
+                    >
+                      <RotateCw size={10} />
+                      <span>{t('btn_reload_preview')}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`ab-btn ${isInteract ? 'live-active' : ''}`}
@@ -467,37 +629,78 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     <GitFork size={10} />
                     <span>Fork</span>
                   </button>
-                </div>
-              </div>
-
-              <div
-                className="artboard-frame"
-                style={{ width: vpSpec.width, height: vpSpec.height }}
-              >
-                {isInteract && (
-                  <div className="interact-banner">
-                    ● <span>{t('interact_hint')}</span>
-                  </div>
-                )}
-
-                {iframeSrc && (
-                  <iframe
-                    ref={(el) => registerArtboardIframe(ab.id, el)}
-                    src={iframeSrc}
-                    title={isZh ? ab.title : ab.titleEn}
-                    className="artboard-iframe"
-                    sandbox="allow-scripts allow-same-origin"
-                    style={{
-                      pointerEvents: spacePressed || isPanning ? 'none' : 'auto',
-                    }}
-                    onLoad={() => recordIframeLoad(ab.id)}
-                    data-testid={`artboard-iframe-${ab.id}`}
-                  />
-                )}
-              </div>
-            </section>
+                </>
+              }
+            />
           )
         })}
+
+        {repoBaselineRunning && repoDevStatus?.proxyPath && (
+          <ArtboardCardShell
+            key={repoBaselineId}
+            artboardId={repoBaselineId}
+            x={repoBaselinePos.x}
+            y={repoBaselinePos.y}
+            width={vpSpec.width}
+            height={vpSpec.height}
+            title={t('repo_baseline_title')}
+            isInteract={interactArtboardId === repoBaselineId}
+            iframeSrc={`${previewBaseUrl}${repoDevStatus.proxyPath}${repoDevRevision > 0 ? `?v=${repoDevRevision}` : ''}`}
+            iframeLoadCount={iframeLoadCounts[repoBaselineId] ?? 0}
+            pointerBlocked={spacePressed || isPanning}
+            interactHint={t('interact_hint')}
+            cardTestId="repo-baseline-artboard"
+            iframeTestId="repo-baseline-iframe"
+            onIframeLoad={() => recordIframeLoad(repoBaselineId)}
+            tierBadge={<span className="artboard-tier-badge">{t('repo_baseline_badge')}</span>}
+            toolbarButtons={
+              <>
+                <button
+                  type="button"
+                  className="ab-btn"
+                  title={t('title_reload_preview')}
+                  onClick={() => reloadRepoDevPreview()}
+                  data-testid="repo-baseline-reload-btn"
+                >
+                  <RotateCw size={10} />
+                  <span>{t('btn_reload_preview')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ab-btn ${interactArtboardId === repoBaselineId ? 'live-active' : ''}`}
+                  onClick={() => {
+                    const entering = interactArtboardId !== repoBaselineId
+                    toggleInteractMode(repoBaselineId)
+                    if (entering) {
+                      showToast(t('toast_enter_interact'))
+                    }
+                  }}
+                  data-testid="repo-baseline-interact-btn"
+                >
+                  {interactArtboardId === repoBaselineId ? <Square size={10} /> : <Play size={10} />}
+                  <span>
+                    {interactArtboardId === repoBaselineId
+                      ? t('btn_exit_interact')
+                      : t('btn_interact')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="ab-btn"
+                  onClick={() => {
+                    stopRepoDev()
+                      .then(() => showToast(t('toast_repo_dev_stopped')))
+                      .catch(() => {})
+                  }}
+                  data-testid="repo-baseline-stop-btn"
+                >
+                  <Square size={10} />
+                  <span>{t('repo_dev_stop_btn')}</span>
+                </button>
+              </>
+            }
+          />
+        )}
 
         {/* Floating In-Place Action Bar */}
         {selectedElement && selectedArtboard && (
@@ -570,6 +773,68 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         )}
       </div>
 
+      {currentProject?.mode === 'repo' && artboards.length === 0 && !repoBaselineRunning && (
+        <div className="repo-empty-stage-card" data-testid="repo-empty-stage-card">
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+            {t('repo_stage_empty_title')}
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+            {t('repo_stage_empty_desc')}
+          </div>
+          {repoDevStatus?.status === 'denied' && (
+            <div style={{ fontSize: 11, color: 'var(--status-warn)' }}>
+              {t('repo_dev_denied')}
+            </div>
+          )}
+          {repoDevStatus?.status === 'error' && repoDevStatus.error && (
+            <div style={{ fontSize: 11, color: 'var(--status-danger)' }}>
+              {t('repo_dev_error', { reason: repoDevStatus.error })}
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
+            {repoDevStatus?.status === 'awaiting-approval' ||
+            repoDevStatus?.status === 'starting' ? (
+              <button
+                type="button"
+                className="outline-btn"
+                onClick={() => {
+                  stopRepoDev()
+                    .then(() => showToast(t('toast_repo_dev_stopped')))
+                    .catch(() => {})
+                }}
+                data-testid="repo-stage-stop-dev-btn"
+              >
+                <Square size={12} />
+                <span>{t('repo_dev_starting')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  startRepoDev()
+                    .then((res) => {
+                      if (!res) return
+                      if (res.status === 'running') {
+                        showToast(t('toast_repo_dev_started'))
+                      } else if (res.status === 'denied') {
+                        showToast(t('toast_repo_dev_denied'))
+                      } else if (res.status === 'error') {
+                        showToast(t('repo_dev_error', { reason: res.error ?? t('err_unknown') }))
+                      }
+                    })
+                    .catch(() => {})
+                }}
+                data-testid="repo-stage-start-dev-btn"
+              >
+                <Play size={12} />
+                <span>{t('repo_dev_start_btn')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Bottom On-Demand Snapshot Filmstrip */}
       {filmstripArtboard && (
         <div className="filmstrip" data-testid="snapshot-filmstrip">
@@ -623,7 +888,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                       type="button"
                       className="ab-btn"
                       onClick={async () => {
-                        await forkVariant(filmstripArtboard.id)
+                        await forkVariant(filmstripArtboard.id, snap.id)
                         showToast(t('toast_snapshot_forked'))
                       }}
                     >

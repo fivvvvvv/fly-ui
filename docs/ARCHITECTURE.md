@@ -427,12 +427,12 @@ fly-ui/
 │   ├── adr/                        # 架构决策记录（0001, 0002, ...）
 │   ├── agents/                     # Agent 工作流、Issue Tracker 与分诊标签约定
 │   └── design-prototype/           # 已验收的 V2 五场景高保真可交互视觉原型
-├── resources/                      # 打包随应用分发的静态 Skill（Phase 3 补充预热前端运行时资产）
+├── resources/                      # 打包随应用分发的静态 Skill 与预热前端运行时底座
 │   ├── skills/                     # 合规预置开源 Skill 初始包（含 LICENSE 与 preset.flyui.json）
 │   │   ├── ui-ux-pro-max/          # MIT + data/*.csv 知识库 + references/
 │   │   ├── frontend-design/        # Apache-2.0 + references/
 │   │   └── superdesign/            # MIT + references/
-│   └── (Phase 3) preview-runtime/  # 预热轻量前端预览底座 (React/Tailwind/Lucide 离线模板)
+│   └── preview-runtime/            # 预热轻量前端预览底座 (React 19 / Tailwind v4 / Lucide 离线模板)
 ├── src/
 │   ├── shared/                     # Main & Renderer 共享契约（纯 TS，零 Node/DOM 依赖）
 │   │   ├── types/                  # Project, Artboard, Tokens, Skill, MCP, ModelRoute, Agent 类型
@@ -444,7 +444,7 @@ fly-ui/
 │   │   ├── ipc/                    # 按领域拆分的 IPC Handlers（project/skill/agent/canvas/cdp/mcp/export/settings）
 │   │   ├── demo/                   # 内置离线示例工程数据与静态预览模板（首启自动物化至磁盘）
 │   │   ├── model/                  # 原生 fetch 四协议薄适配层、ModelRouter 容灾熔断与 live 连通性探测
-│   │   ├── agent/                  # IAgentExecutionProvider、BuiltInAgentProvider、DesignFlowOrchestrator、有界 ReAct 与 HTML 净化
+│   │   ├── agent/                  # IAgentExecutionProvider、BuiltInAgentProvider、DesignFlowOrchestrator、有界 ReAct、多文件组装器与 Asset Pipeline 净化
 │   │   ├── skill/                  # SKILL.md & Preset 解析加载、同构 TS BM25、安全归档导入卸载、SkillRegistry 客户端
 │   │   ├── sandbox/                # L0/L1/L2 SandboxPolicyEngine、受限子进程执行器、审批管理器与便携 Python 托管
 │   │   ├── preview/                # 统一单域 Preview Engine (127.0.0.1：static/app-runtime 单项目 Vite MPA/source-tree/Mounted Repo 代理、Asset Pipeline 与 Preview Bridge)
@@ -453,7 +453,7 @@ fly-ui/
 │   │   ├── mcp/                    # (Phase 5+) MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP
 │   │   ├── export/                 # (Phase 5+) PNG/SVG/Figma MCP/工程压缩包与资产本地化管线
 │   │   ├── utils/                  # 通用基础设施（如安全 Zip 解压与路径穿越校验 zipArchive.ts）
-│   │   └── storage/                # ProjectWorkspaceStore (.fly-ui/ 单一事实源)、SQLite 全局索引/配置与异步 safeStorage 密文仓库
+│   │   └── storage/                # ProjectWorkspaceStore (.fly-ui/ 单一事实源、CasSnapshotStore CAS 快照仓、repoDetector)、SQLite 全局索引/配置与异步 safeStorage 密文仓库
 │   ├── preload/
 │   │   └── index.ts                # contextBridge 安全暴露 window.flyApi
 │   └── renderer/                   # React 19 + Tailwind CSS + Radix UI + Zustand 前端工作台
@@ -463,7 +463,7 @@ fly-ui/
 │       ├── features/
 │       │   ├── workbench/          # 融合顶栏（含 trustMode 警示徽章与项目切换）、新建项目弹窗、三布局容器与命令面板
 │       │   ├── composer/           # 三态弹性 Prismatic Composer（含新建/迭代目标切换）、760px PRD 编辑器、附件芯片与 Studio Companion
-│       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片、Design/Interact 模式与 Snapshot 胶片条
+│       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片、Variant Tree 贝塞尔连线、Design/Interact 模式与 Snapshot 胶片条
 │       │   ├── inspector/          # 右侧三标签检查器 (样式 / Project Tokens / 源码定位)
 │       │   ├── design-flow/        # 对话抽屉、动态 Design Brief 确认卡（briefControls）、L2 审批卡与进度胶囊
 │       │   ├── skill-hub/          # Skill 市场检索、本地导入/卸载与跨技能切换弹窗
@@ -490,9 +490,9 @@ fly-ui/
 - **目标**：实现通用 `SKILL.md` 解析、预置三大 **Design Skill**（`ui-ux-pro-max` / `Frontend Design` / `SuperDesign`）及 **Skill Preset** 清单、对接 **Skill Registry**（`skillhub.cn` 优先）与防 Zip Slip 本地导入/卸载；实现基于原生 `fetch` 四协议薄适配层的内置 Agent Runtime（`IAgentExecutionProvider` / `BuiltInAgentProvider`，[ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md)）、**Model Slot** 分层路由（`architect`/`vision`/`fast`）与多 **Model Route** 主备自动故障切换及真实 `live` 探测；落地 `L0`/`L1`/`L2` **Sandbox Tier** 安全沙箱与 **Permission Prompt** 审批流、可配置镜像的按需便携 Python 托管与内置 TS BM25 离线兜底；完成以磁盘 `.fly-ui/`（含结构化 `tokens.json`、`artboards.json`、`sessions/current.json`、`snapshots/` 与 `artboards/<id>/index.html`）为单一事实源的项目规范（[ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md)）。
 - **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 8 条确定性工程护栏（`scripts/check-guardrails.mjs`）、9 个测试文件共 80 项单测与主进程 IPC 集成测试（`ProjectWorkspaceStore` 磁盘事实源与 Demo 物化、`ModelRouter` 429/503/断流切备与 401 直切、TS BM25 与 Zip Slip 防护、`L0`/`L1`/`L2` 实测密钥剥离与 `trustMode` 硬底线、两阶段 **Design Flow** 与 `AbortController` 原子回滚）、生产构建与实机 Electron 原生 CDP 黑盒端到端验证（无 Key 引导保草稿、双通道 `live` 探测、429 无感切备与动态 **Design Brief** 出图、迭代模式与 **Snapshot** 胶片条回滚、跨技能继承 `tokens.json`、`L2` **Permission Prompt** 审批与重启恢复，0 Console Error / 0 弃用警告 / 双语零残留）。
 
-### Phase 3：分层预览沙箱、快照变体树与防裂图管线
-- **目标**：依据 [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) 将静态预览升级为单一 `127.0.0.1` 环回端口的统一 **Preview Engine**，完整落地 `ArtifactDetector`（`static` / `app-runtime` / `source-tree` 三类 **Artifact Tier**）与 `resources/preview-runtime/` 预热 React 19 + Tailwind v4 + Lucide 底座（单项目共享 Vite MPA 中间件与预优化缓存，支持多文件生成与 HMR）；实现 **Mounted Repo**（`mode: 'repo'`）零污染挂载（探测框架与 Tailwind/CSS Token、`.gitignore` 引导、探索稿隔离于 `.fly-ui/artboards/`、首次拉起仓内 Dev 脚本走 `L2` **Permission Prompt** 与环回反向代理）；落地内容寻址目录树 **Snapshot** 仓（`.fly-ui/snapshots/index.json` + SHA-256 `blobs/`，含 Phase 2 旧快照迁移、回滚前自动保护快照、多文件原子事务回滚）、任意历史 **Snapshot** `Fork` 与 **Canvas Stage** 纯中性 SVG 贝塞尔 **Variant Tree** 连线；落地 **Asset Pipeline**（离线 Lucide SVG 内联与路由、**Project Tokens** 联动矢量占位图与本地 `assets/` 图片导入）。
-- **验收标准（DoD）**：`npm run check` 全量门禁通过——在隔离无外网环境下，新建/生成 `app-runtime`（React + Tailwind + Lucide）**Artboard** 无需联网 `npm install` 且在 3 秒内热渲染出图、零裂图（离线图标与矢量占位图正常渲染、`img.naturalWidth > 0`）；`source-tree` 产物自动以只读源码树卡片展示；每次 AI 迭代与回滚前自动留存内容寻址 **Snapshot**（同内容 SHA-256 去重），支持一键时光倒流与从指定历史 **Snapshot** `Fork` 出带父子贝塞尔连线的平行 **Variant**；挂载本地代码仓零 Demo 污染且准确提取品牌 Token 并受 `L2` **Permission Prompt** 约束；全套实机 Electron 原生 CDP 黑盒 E2E 与 Phase 1/2 回归（0 Console Error、0 弃用警告、三布局 `iframe` 零重载、静止 `0fps`、双语零残留）全部通过。
+### Phase 3：分层预览沙箱、快照变体树与防裂图管线 `[已封板验收]`
+- **目标**：依据 [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) 将静态预览升级为单一 `127.0.0.1` 环回端口的统一 **Preview Engine**，完整落地 `ArtifactDetector`（`static` / `app-runtime` / `source-tree` 三类 **Artifact Tier**）与 `resources/preview-runtime/` 预热 React 19 + Tailwind v4 + Lucide 底座（单项目共享 Vite MPA 中间件与预优化缓存，支持多文件生成与 HMR）；实现 **Mounted Repo**（`mode: 'repo'`）零污染挂载（探测框架与 Tailwind/CSS Token、`.gitignore` 引导、探索稿隔离于 `.fly-ui/artboards/`、首次拉起仓内 Dev 脚本走 `L2` **Permission Prompt** 与环回反向代理）；落地内容寻址目录树 **Snapshot** 仓（`.fly-ui/snapshots/index.json` + SHA-256 `blobs/`，含 Phase 2 旧快照迁移、回滚前自动保护快照、多文件原子事务回滚）、任意历史 **Snapshot** `Fork` 与 **Canvas Stage** 纯中性 SVG 贝塞尔 **Variant Tree** 连线；落地 **Asset Pipeline**（离线 Lucide SVG 内联与路由、**Project Tokens** 联动矢量占位图与本地 `assets/` 图片导入）；同步收敛新建独立项目零历史隔离与真实 LLM 宽容编排加固。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 8 条工程护栏（91 源码 / 14 测试文件）、13 个测试文件共 127 项单测与主进程集成测试（CAS SHA-256 去重与迁移、多文件原子事务、新建项目零残留、离线 Lucide 与矢量占位图及安全本地资产导入、单域 Vite MPA `<3s` 秒开与 `source-tree`、**Mounted Repo** 探测与 `L2` 环回防 SSRF 代理、真实 LLM 宽容解析与中断回滚）、生产构建与实机 Electron 原生 CDP 黑盒端到端验证（`app-runtime` ~`525ms` 离线热渲染零裂图、`source-tree` 卡片、回滚保护快照与指定历史 `Fork` + 0fps 贝塞尔 **Variant Tree**、**Mounted Repo** 零污染挂载、Dock/Split Composer 与 Artboard 顶栏单行几何断言及真实默认模型两阶段实测闭环，0 Console Error / 0 弃用警告 / 三布局 `iframe` 零重载 / 双语零残留）。
 
 ### Phase 4：源码双向同步（可视化直改 + 局部框选指派 AI）
 - **目标**：实现 HTML / Vite 预览期 `data-fly-loc` 源码插桩与 `fly-inspector-bridge.js`；完成右侧属性面板（文案/色值/字体/间距/圆角/阴影/换图）+ 全局 Design Token 面板 + AST 精准写回；实现动态表达式探测降级与画布局部框选指派 AI。

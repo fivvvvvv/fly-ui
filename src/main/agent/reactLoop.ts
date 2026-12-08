@@ -16,9 +16,12 @@ export interface BoundedReActOptions {
   tools: ReActToolHandler[]
   maxSteps?: number
   stepTimeoutMs?: number
+  maxTokens?: number
   signal: AbortSignal
   onStep?: (stepIndex: number, toolCalls: LlmToolCall[]) => void
   onTextDelta?: (delta: string) => void
+  onProgress?: (info: { step: number; textBytes: number; toolBytes: number }) => void
+  shouldFinalize?: () => boolean
 }
 
 export interface BoundedReActResult {
@@ -49,6 +52,9 @@ export async function runBoundedReActLoop(
   const toolNamesCalled: string[] = []
   let lastToolCalls: LlmToolCall[] = []
 
+  let textBytes = 0
+  let toolBytes = 0
+
   for (let step = 0; step < maxSteps; step += 1) {
     throwIfAborted(options.signal)
 
@@ -58,10 +64,16 @@ export async function runBoundedReActLoop(
       tools: toolDefinitions.length > 0 ? toolDefinitions : undefined,
       stream: true,
       timeoutMs: stepTimeoutMs,
+      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
       signal: options.signal,
       onDelta: (delta) => {
         if (delta.type === 'text') {
+          textBytes += delta.text.length
           options.onTextDelta?.(delta.text)
+          options.onProgress?.({ step: step + 1, textBytes, toolBytes })
+        } else if (delta.type === 'tool_call_delta' && delta.argumentsDelta) {
+          toolBytes += delta.argumentsDelta.length
+          options.onProgress?.({ step: step + 1, textBytes, toolBytes })
         }
       },
     })
@@ -114,6 +126,41 @@ export async function runBoundedReActLoop(
         content: toolOutput,
       })
     }
+
+    if (options.shouldFinalize?.()) {
+      throwIfAborted(options.signal)
+      try {
+        const summaryRes = await options.modelRouter.generate(options.roleSlot, {
+          systemPrompt: options.systemPrompt,
+          messages,
+          stream: true,
+          timeoutMs: Math.min(15_000, stepTimeoutMs),
+          maxTokens: 512,
+          signal: options.signal,
+          onDelta: (delta) => {
+            if (delta.type === 'text') {
+              options.onTextDelta?.(delta.text)
+            }
+          },
+        })
+        return {
+          text: summaryRes.text,
+          stepsExecuted: step + 2,
+          toolNamesCalled,
+          lastToolCalls,
+        }
+      } catch (err) {
+        if ((err instanceof ModelAdapterError && err.kind === 'aborted') || options.signal.aborted) {
+          throw err
+        }
+        return {
+          text: response.text,
+          stepsExecuted: step + 1,
+          toolNamesCalled,
+          lastToolCalls,
+        }
+      }
+    }
   }
 
   throwIfAborted(options.signal)
@@ -129,6 +176,7 @@ export async function runBoundedReActLoop(
     ],
     stream: true,
     timeoutMs: stepTimeoutMs,
+    ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
     signal: options.signal,
     onDelta: (delta) => {
       if (delta.type === 'text') {

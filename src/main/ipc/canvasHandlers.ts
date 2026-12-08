@@ -22,14 +22,8 @@ export function registerCanvasHandlers(
 
   ipcMain.handle(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, (_e, raw) => {
     const input = parseOrThrow(ListArtboardsInputSchema, raw)
+    syncPreviewForProject(workspaceStore, previewServer, input.projectId)
     const items = workspaceStore.listArtboards(input.projectId)
-    previewServer.activateProject(
-      input.projectId,
-      items.map((item) => ({
-        artboardId: item.artboard.id,
-        html: item.html,
-      })),
-    )
     return items.map((i) => i.artboard)
   })
 
@@ -39,11 +33,16 @@ export function registerCanvasHandlers(
       input.projectId,
       input.sourceArtboardId,
       input.label,
+      input.snapshotId,
     )
+    const meta = workspaceStore.getProjectMeta(input.projectId)
     previewServer.registerArtboard({
       projectId: input.projectId,
       artboardId: artboard.id,
       html,
+      artifactTier: artboard.artifactTier,
+      artboardDir: workspaceStore.getArtboardDir(input.projectId, artboard.id),
+      tokens: meta?.tokens,
     })
     return artboard
   })
@@ -55,6 +54,7 @@ export function registerCanvasHandlers(
       input.artboardId,
       input.snapshotId,
     )
+    const meta = workspaceStore.getProjectMeta(input.projectId)
     const item = workspaceStore
       .listArtboards(input.projectId)
       .find((entry) => entry.artboard.id === input.artboardId)
@@ -63,6 +63,9 @@ export function registerCanvasHandlers(
         projectId: input.projectId,
         artboardId: item.artboard.id,
         html: item.html,
+        artifactTier: item.artboard.artifactTier,
+        artboardDir: item.artboardDir ?? workspaceStore.getArtboardDir(input.projectId, item.artboard.id),
+        tokens: meta?.tokens,
       })
     }
     return updated

@@ -11,7 +11,7 @@
 - **导航与协议白名单**：所有模型或外部服务端 `baseUrl` 在 IPC Zod Schema 与主进程处理器中仅允许 `http:`/`https:`；主窗口 `will-navigate` 与 `setWindowOpenHandler` 只放行本地应用入口与受信外部跳转协议。
 - **HTML 补丁边界与 `$` 转义**：[StaticPreviewServer](src/main/preview/staticPreviewServer.ts) 按目标 `data-fly-loc` 元素的精确闭合标签边界匹配，不得跨元素向后续节点溢出匹配；文本替换须同时转义 HTML 字符并通过函数 replacer 免疫 `$1`/`$'` 注入。
 - **零明文持久化**：生产构建 CSP 收紧为 `script-src 'self'`；需 Key 服务商在无新密钥且无历史凭证时由主进程返回 `SECRET_REQUIRED` 阻断保存；加密后端不可用时拒绝静默明文落盘。
-- **分级沙箱与 `trustMode` 硬底线**：`L1` 子进程环境变量必须由最小白名单构造（100% 剥离宿主机密钥与敏感 ENV）；`trustMode` 开启后仅可跳过常规 `L2` 交互审批，绝不可绕过敏感系统凭据路径（`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.npmrc`、`app.db*` 及指向它们的符号链接）阻断与密钥剥离。
+- **分级沙箱与 `trustMode` 硬底线**：`L1` 子进程环境变量必须由最小白名单构造（100% 剥离宿主机密钥与敏感 ENV）；`trustMode` 开启后仅可跳过常规 `L2` 交互审批，绝不可绕过敏感系统凭据路径（`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.npmrc`、`app.db*` 及指向它们的符号链接）阻断与密钥剥离；**Mounted Repo** 环回反向代理上游严格限定环回地址（`127.0.0.1`/`localhost`/`[::1]`，杜绝 SSRF），预览响应默认收紧 `img-src 'self' data: blob:`。
 
 ---
 
@@ -21,7 +21,9 @@
 - **深模块与单向 Store 依赖**：Zustand Store 不反向导入 Feature UI 组件；跨 Feature 的状态联动与 IPC/iframe 同步应封装入 Store Action 或共享工具（如元素补丁统走 `useCanvasStore.applyElementPatch`），避免多个组件或 Store 重复拼装相同多端同步（Feature Envy / Duplicated Code）。
 - **多路径状态守卫统一**：同一状态流（如 **Design Brief** 的 `inherit` / `reset` 令牌计划）存在预设控件与兜底渲染等多套入口时，必须收敛到同一纯函数或 Store Action；未确认提交前禁止旁路触发 `.fly-ui/tokens.json` 写盘或提前清除重置标记。
 - **能力声明与消费闭环**：新增 **Model Slot**（如 `fast`）、配置项（如 `pythonMirrorUrl`）或协议策略时，需核验从 Schema/UI 到核心运行时的真实消费点已接通，清理无调用点的空壳配置、等价死分支或绕过结构化工具/Zod 契约的纯文本兜底解析。
+- **真实模型输出宽容解析与项目干净初始化**：面向 LLM 生成结果的 Zod Schema 对结构与安全边界（路径穿越、合法文件集合、最终十六进制色值）保持强硬，对描述性自然语言字段（如 `direction`、`title`、`variantLabel`）采用安全规范化与截断而非脆性超长拒收，并与 IPC 输入 Schema 上限一致；仅内置首启示例项目物化 Demo **Artboard**，用户新建的独立/挂载项目一律零历史残留，切项目时异步会话拉取前必须同步清空旧态并加序号防竞态。
 - **通用工具去重与领域解耦**：`src/main/utils/` 等通用基础设施模块禁止耦合具体业务域错误码（如 `INVALID_SKILL`）；安全解压、后台任务 `AbortController` 生命周期及多协议分发骨架应抽离复用，避免跨文件重复实现。
+- **弹性工具栏防折行与滚动列防挤压**：横向工具栏（**Prismatic Composer**、**Artboard** 顶栏）须显式约束长标签 `ellipsis` 与按钮 `white-space: nowrap; flex-shrink: 0;`，滚动列容器子卡片（如 `.flow-feed > *`）设置 `flex-shrink: 0` 防止纵向压扁。
 - **高帧频手势与静止零功耗**：舞台平移缩放、**Artboard** 拖拽、`Prismatic Composer` 指针流光跟踪与数值滑块 Scrub 只在手势期间通过 `rAF` 节流更新 DOM/本地态，持久化 IPC 收敛在 `mouseup`/`pointerup` 单次提交；非运行态下禁止常驻循环动画（严格 `0fps`）。
 - **事件生命周期与未保存草稿保护**：
   - 全局 `Escape`、空格抓手等快捷键需显式处理与 Radix `Dialog`/浮层、`input`/`textarea`、以及嵌套 `iframe` 焦点之间的优先级和状态竞争（如捕获阶段拦截与 `window.blur` 复位，防止关闭弹窗时误清空背景画布选中，或切窗后舞台永久锁死抓手）；

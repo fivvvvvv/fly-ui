@@ -121,6 +121,19 @@ export class SandboxApprovalManager {
     return count
   }
 
+  emitCancelled(
+    runId: string,
+    message = '已取消权限审批',
+    messageEn = 'Permission request cancelled',
+  ): void {
+    this.emitEvent?.({
+      runId,
+      type: 'cancelled',
+      message,
+      messageEn,
+    })
+  }
+
   getPendingCount(runId?: string): number {
     if (!runId) return this.pending.size
     let count = 0

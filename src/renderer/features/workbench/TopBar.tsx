@@ -9,8 +9,10 @@ import {
   Palette,
   PanelLeft,
   PanelRight,
+  Play,
   Settings,
   ShieldAlert,
+  Square,
   Upload,
 } from 'lucide-react'
 import {
@@ -37,6 +39,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const currentProject = useProjectStore((s) => s.currentProject)
   const recentProjects = useProjectStore((s) => s.recentProjects)
   const openProject = useProjectStore((s) => s.openProject)
+  const repoDevStatus = useProjectStore((s) => s.repoDevStatus)
+  const startRepoDev = useProjectStore((s) => s.startRepoDev)
+  const stopRepoDev = useProjectStore((s) => s.stopRepoDev)
 
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
@@ -234,6 +239,72 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
       </div>
 
       <div className="topbar-right">
+        {currentProject?.mode === 'repo' && (
+          <div className="repo-dev-pill no-drag" data-testid="repo-dev-controls">
+            <span
+              className={`repo-dev-dot ${
+                repoDevStatus?.status === 'running'
+                  ? 'live'
+                  : repoDevStatus?.status === 'awaiting-approval' ||
+                      repoDevStatus?.status === 'starting'
+                    ? 'warn'
+                    : repoDevStatus?.status === 'denied' || repoDevStatus?.status === 'error'
+                      ? 'danger'
+                      : ''
+              }`}
+            />
+            {repoDevStatus?.status === 'running' ||
+            repoDevStatus?.status === 'awaiting-approval' ||
+            repoDevStatus?.status === 'starting' ? (
+              <>
+                <span>
+                  {repoDevStatus.status === 'running'
+                    ? t('repo_dev_running')
+                    : t('repo_dev_starting')}
+                </span>
+                <button
+                  type="button"
+                  className="ab-btn"
+                  style={{ height: 20, padding: '0 6px' }}
+                  onClick={() => {
+                    stopRepoDev()
+                      .then(() => showToast(t('toast_repo_dev_stopped')))
+                      .catch(() => {})
+                  }}
+                  data-testid="repo-dev-stop-btn"
+                >
+                  <Square size={9} />
+                  <span>{t('repo_dev_stop_btn')}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="ghost-btn"
+                style={{ height: 20, padding: '0 4px', fontSize: 11 }}
+                onClick={() => {
+                  startRepoDev()
+                    .then((res) => {
+                      if (!res) return
+                      if (res.status === 'running') {
+                        showToast(t('toast_repo_dev_started'))
+                      } else if (res.status === 'denied') {
+                        showToast(t('toast_repo_dev_denied'))
+                      } else if (res.status === 'error') {
+                        showToast(t('repo_dev_error', { reason: res.error ?? t('err_unknown') }))
+                      }
+                    })
+                    .catch(() => {})
+                }}
+                data-testid="repo-dev-start-btn"
+              >
+                <Play size={10} />
+                <span>{t('repo_dev_start_btn')}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {preferences.trustMode && (
           <button
             type="button"

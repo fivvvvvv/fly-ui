@@ -92,6 +92,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
 
   document.addEventListener('click', function (e) {
     if (mode !== 'design') return;
+    if (e.target && e.target.closest && e.target.closest('[data-fly-interactive="true"]')) return;
     var target = e.target && e.target.closest ? e.target.closest('[data-fly-loc]') : null;
     e.preventDefault();
     e.stopPropagation();

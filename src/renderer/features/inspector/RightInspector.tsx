@@ -1,4 +1,4 @@
-import React, { useId } from 'react'
+import React, { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_ACCENT_COLOR } from '@shared/constants/workbench'
 import {
@@ -9,7 +9,14 @@ import {
 import { useCanvasStore } from '../../stores/useCanvasStore'
 import { type ElementPatchValues, useHistoryStore } from '../../stores/useHistoryStore'
 import { useProjectStore } from '../../stores/useProjectStore'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+
+function formatAssetSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
 
 const QUICK_TOKENS = [
   { hex: '#2563EB', key: 'qt_cobalt' },
@@ -26,9 +33,43 @@ export const RightInspector: React.FC = () => {
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
   const inspectorTab = useWorkbenchStore((s) => s.inspectorTab)
   const setInspectorTab = useWorkbenchStore((s) => s.setInspectorTab)
+  const showToast = useWorkbenchStore((s) => s.showToast)
 
   const currentProject = useProjectStore((s) => s.currentProject)
+  const assets = useProjectStore((s) => s.assets)
   const updateProjectTokens = useProjectStore((s) => s.updateProjectTokens)
+  const importProjectAsset = useProjectStore((s) => s.importProjectAsset)
+  const previewBaseUrl = useSettingsStore((s) => s.runtime.previewBaseUrl)
+  const [importingAsset, setImportingAsset] = useState(false)
+
+  const handleImportAsset = async () => {
+    if (!currentProject || importingAsset) return
+    setImportingAsset(true)
+    try {
+      const picked = await window.flyApi.project.pickImage({
+        title: t('assets_import_btn'),
+      })
+      if (picked.canceled || !picked.path) return
+      const imported = await importProjectAsset(picked.path)
+      if (imported) {
+        showToast(t('toast_asset_imported', { name: imported.fileName }))
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : t('err_unknown')
+      showToast(t('toast_asset_import_failed', { reason }))
+    } finally {
+      setImportingAsset(false)
+    }
+  }
+
+  const handleCopyAssetPath = async (previewUrl: string) => {
+    try {
+      await navigator.clipboard.writeText(previewUrl)
+    } catch {
+      // ignore clipboard unavailability in headless environments
+    }
+    showToast(t('toast_asset_copied', { path: previewUrl }))
+  }
 
   const selectedElement = useCanvasStore((s) => s.selectedElement)
   const applyElementPatchToCanvas = useCanvasStore((s) => s.applyElementPatch)
@@ -249,6 +290,63 @@ export const RightInspector: React.FC = () => {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="insp-section" data-testid="inspector-assets-section">
+            <div className="insp-section-title">
+              <span>{t('assets_section_title')}</span>
+              <span className="mono" style={{ fontSize: 10 }}>
+                {currentProject?.mode === 'repo' ? '.fly-ui/assets/' : 'assets/'}
+              </span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              {t('assets_section_desc')}
+            </div>
+            <div>
+              <button
+                type="button"
+                className="ab-btn"
+                data-testid="import-asset-btn"
+                disabled={!currentProject || importingAsset}
+                onClick={() => {
+                  handleImportAsset().catch(() => {})
+                }}
+              >
+                {t('assets_import_btn')}
+              </button>
+            </div>
+            {assets.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t('assets_empty')}</div>
+            ) : (
+              <div className="asset-list" data-testid="inspector-asset-list">
+                {assets.map((asset) => {
+                  const thumbSrc = previewBaseUrl
+                    ? `${previewBaseUrl}${asset.previewUrl}`
+                    : asset.previewUrl
+                  return (
+                    <div key={asset.fileName} className="asset-item">
+                      <img src={thumbSrc} alt={asset.fileName} className="asset-thumb" />
+                      <div className="asset-meta">
+                        <div className="asset-name">{asset.fileName}</div>
+                        <div className="asset-sub mono tabular">
+                          {formatAssetSize(asset.sizeBytes)} · {asset.previewUrl}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ab-btn"
+                        data-testid="copy-asset-path-btn"
+                        onClick={() => {
+                          handleCopyAssetPath(asset.previewUrl).catch(() => {})
+                        }}
+                      >
+                        {t('assets_copy_path')}
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </StudioTabs.Content>
 

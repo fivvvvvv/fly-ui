@@ -4,5 +4,6 @@ out/
 dist/
 coverage/
 .fly-ui/
+resources/preview-runtime/.vite-cache/
 *.log
 npm-debug.log*

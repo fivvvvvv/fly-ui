@@ -85,6 +85,29 @@ export const OpenProjectInputSchema = z.object({
 export const MountRepoInputSchema = z.object({
   repoPath: z.string().trim().min(1),
   name: z.string().trim().min(1).max(120).optional(),
+  activeSkillSlug: z.string().trim().min(1).default('superdesign'),
+  addToGitignore: z.boolean().default(false),
+})
+
+export const InspectRepoInputSchema = z.object({
+  repoPath: z.string().trim().min(1),
+})
+
+export const EnsureGitignoreInputSchema = z.object({
+  repoPath: z.string().trim().min(1),
+})
+
+export const StartRepoDevInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  scriptName: z.string().trim().min(1).max(120).optional(),
+})
+
+export const StopRepoDevInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+})
+
+export const GetRepoDevStatusInputSchema = z.object({
+  projectId: z.string().trim().min(1),
 })
 
 export const UpdateTokensInputSchema = z.object({
@@ -98,6 +121,23 @@ export const PickDirectoryInputSchema = z
     title: z.string().trim().min(1).max(120).optional(),
   })
   .optional()
+
+export const PickImageInputSchema = z
+  .object({
+    defaultPath: z.string().trim().min(1).optional(),
+    title: z.string().trim().min(1).max(120).optional(),
+  })
+  .optional()
+
+export const ImportProjectAssetInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  sourcePath: z.string().trim().min(1).max(2000),
+  targetName: z.string().trim().min(1).max(120).optional(),
+})
+
+export const ListProjectAssetsInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+})
 
 export const SwitchSkillInputSchema = z.object({
   projectId: z.string().trim().min(1),
@@ -149,6 +189,7 @@ export const StartBriefInputSchema = z.object({
   skillSlug: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(50000),
   attachments: z.array(PromptAttachmentInputSchema).default([]),
+  artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),
   targetMode: z.enum(['new', 'iterate']).default('new'),
   targetArtboardId: z.string().trim().min(1).optional(),
   targetLoc: z.string().trim().min(1).optional(),
@@ -158,9 +199,10 @@ export const ConfirmBriefInputSchema = z.object({
   briefId: z.string().trim().min(1),
   projectId: z.string().trim().min(1),
   accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
-  direction: z.string().trim().min(1).max(80).default('editorial'),
+  direction: z.string().trim().min(1).max(500).default('editorial'),
   variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   fastSkip: z.boolean(),
+  artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),
   controlValues: z.record(z.string(), z.unknown()).optional(),
   targetMode: z.enum(['new', 'iterate']).optional(),
   targetArtboardId: z.string().trim().min(1).optional(),
@@ -174,6 +216,7 @@ export const SendPromptInputSchema = z.object({
   attachments: z.array(PromptAttachmentInputSchema).default([]),
   cdpAudit: z.boolean().default(true),
   fastSkip: z.boolean().default(false),
+  artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),
   targetMode: z.enum(['new', 'iterate']).default('new'),
   targetArtboardId: z.string().trim().min(1).optional(),
   targetLoc: z.string().trim().min(1).optional(),
@@ -197,9 +240,14 @@ export const ListArtboardsInputSchema = z.object({
   projectId: z.string().trim().min(1),
 })
 
+export const ArtifactTierSchema = z.enum(['static', 'app-runtime', 'source-tree'])
+
+export const ArtifactEngineSchema = z.enum(['auto', 'static', 'app-runtime'])
+
 export const ForkVariantInputSchema = z.object({
   projectId: z.string().trim().min(1),
   sourceArtboardId: z.string().trim().min(1),
+  snapshotId: z.string().trim().min(1).optional(),
   label: z.string().trim().min(1).max(80).optional(),
 })
 

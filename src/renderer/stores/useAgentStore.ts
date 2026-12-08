@@ -108,6 +108,9 @@ interface AgentState {
   handleStreamEvent: (ev: AgentStreamEvent) => void
 }
 
+let sessionLoadSeq = 0
+let lastLoadedProjectId: string | null = null
+
 export const useAgentStore = create<AgentState>((set, get) => ({
   draftText: '',
   attachments: [],
@@ -164,7 +167,24 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   toggleCdpCapsule: () => set((s) => ({ cdpCapsuleOpen: !s.cdpCapsuleOpen })),
 
   loadSession: async (projectId) => {
+    const seq = ++sessionLoadSeq
+    const switchedProject = lastLoadedProjectId !== null && lastLoadedProjectId !== projectId
+    lastLoadedProjectId = projectId
+    // Synchronously clear previous project state so newly created or switched projects
+    // never flash or retain stale messages, briefs, or iterate mode from another project.
+    set({
+      messages: [],
+      briefDraft: null,
+      fastSkip: false,
+      targetMode: 'new',
+      activeRunId: null,
+      isGenerating: false,
+      pendingPermissions: [],
+      runtimeProgress: null,
+      ...(switchedProject ? { draftText: '', attachments: [], editingAttachmentId: null } : {}),
+    })
     const session = await window.flyApi.agent.getSession({ projectId })
+    if (seq !== sessionLoadSeq) return
     set({
       messages: (session?.messages ?? []).map((m) => ({
         id: m.id,
@@ -181,6 +201,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       })),
       briefDraft: session?.briefDraft ?? null,
       fastSkip: session?.briefDraft?.fastSkip ?? false,
+      targetMode: 'new',
       activeRunId: null,
       isGenerating: false,
       pendingPermissions: [],
@@ -266,19 +287,43 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       .getState()
       .setCompanionMood('working', i18n.t('companion_working'))
 
-    const res = await window.flyApi.agent.confirmBrief({
-      briefId: b.id,
-      projectId,
-      accent: b.accent,
-      direction: b.direction,
-      variantCount: b.variantCount,
-      fastSkip: b.fastSkip,
-      controlValues: b.controlValues,
-      targetMode,
-      ...(targetMode === 'iterate' && activeArtboardId
-        ? { targetArtboardId: activeArtboardId }
-        : {}),
-    })
+    let res: { runId: string; code?: string }
+    try {
+      res = await window.flyApi.agent.confirmBrief({
+        briefId: b.id,
+        projectId,
+        accent: b.accent,
+        direction: b.direction,
+        variantCount: b.variantCount,
+        fastSkip: b.fastSkip,
+        ...(b.artifactEngine ? { artifactEngine: b.artifactEngine } : {}),
+        controlValues: b.controlValues,
+        targetMode,
+        ...(targetMode === 'iterate' && activeArtboardId
+          ? { targetArtboardId: activeArtboardId }
+          : {}),
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        briefDraft: { ...b, confirmed: false },
+        messages: [
+          ...s.messages,
+          {
+            id: `err-confirm-${Date.now()}`,
+            role: 'system',
+            text: msg,
+            textEn: msg,
+            badge: 'ERROR',
+          },
+        ],
+      }))
+      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      useWorkbenchStore.getState().showToast(msg)
+      return ''
+    }
 
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
       set({ isGenerating: false, activeRunId: null, briefDraft: { ...b, confirmed: false } })
@@ -493,13 +538,31 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
     if (ev.type === 'cancelled' || ev.type === 'error') {
       set((s) => ({
-        isGenerating: false,
-        activeRunId: null,
+        ...(s.activeRunId === null || s.activeRunId === ev.runId
+          ? { isGenerating: false, activeRunId: null }
+          : {}),
         ...reduceSandboxStreamOverlay(
           { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
           ev,
         ),
+        ...(ev.type === 'error' && (ev.message || ev.messageEn)
+          ? {
+              messages: [
+                ...s.messages,
+                {
+                  id: `err-${ev.runId}-${s.messages.length}`,
+                  role: 'system' as const,
+                  text: ev.message,
+                  textEn: ev.messageEn,
+                  badge: 'ERROR',
+                },
+              ],
+            }
+          : {}),
       }))
+      if (ev.type === 'error' && wb.layout === 'dock') {
+        wb.setLeftDrawerOpen(true)
+      }
       // Never enter 'happy' completion state on cancel/error
       wb.setCompanionMood('idle', '')
       if (displayMsg) {

@@ -3,10 +3,18 @@ export const IPC_CHANNELS = {
   PROJECT_CREATE: 'project:create',
   PROJECT_OPEN: 'project:open',
   PROJECT_MOUNT_REPO: 'project:mountRepo',
+  PROJECT_INSPECT_REPO: 'project:inspectRepo',
+  PROJECT_ENSURE_GITIGNORE: 'project:ensureGitignore',
+  PROJECT_START_REPO_DEV: 'project:startRepoDev',
+  PROJECT_STOP_REPO_DEV: 'project:stopRepoDev',
+  PROJECT_GET_REPO_DEV_STATUS: 'project:getRepoDevStatus',
   PROJECT_LIST_RECENT: 'project:listRecent',
   PROJECT_GET_META: 'project:getMeta',
   PROJECT_UPDATE_TOKENS: 'project:updateTokens',
   PROJECT_PICK_DIRECTORY: 'project:pickDirectory',
+  PROJECT_PICK_IMAGE: 'project:pickImage',
+  PROJECT_IMPORT_ASSET: 'project:importAsset',
+  PROJECT_LIST_ASSETS: 'project:listAssets',
 
   // skill:*
   SKILL_LIST_INSTALLED: 'skill:listInstalled',
