@@ -631,7 +631,7 @@ async function run() {
       const bg2 = getComputedStyle(shell, '::before').backgroundImage;
       const ang2 = shell.style.getPropertyValue('--prism-angle');
 
-      await new Promise(r => setTimeout(r, 280));
+      await new Promise(r => setTimeout(r, 420));
       const idleAnims = shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length;
       const idleCssAnims = shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running' && a instanceof CSSAnimation).length;
       return { bg1, bg2, ang1, ang2, idleAnims, idleCssAnims };
@@ -695,7 +695,7 @@ async function run() {
     await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Studio Split'))?.click()`)
     await sleep(200)
     await cdp.eval(`document.querySelector('[data-testid="toggle-left-btn"]').click()`)
-    await sleep(200)
+    await sleep(320)
     const filmstripSplitCollapsed = await cdp.eval(`(() => {
       const comp = document.querySelector('[data-testid="prismatic-composer"]');
       return {
@@ -1371,14 +1371,69 @@ async function run() {
       5000,
       'Phase 3 Telemetry Studio active',
     )
-    // Open Left Flow Panel if collapsed in dock mode
+    // Newly created standalone project MUST start completely empty (0 Demo Artboards, 0 stale messages)
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-testid^="artboard-node-"]').length === 0 && Boolean(document.querySelector('[data-testid="canvas-empty-state"]'))`,
+      4000,
+      'clean empty standalone project state',
+    )
+    const freshEmptyFlow = await cdp.eval(`Boolean(document.querySelector('[data-testid="flow-empty-hint"]'))`)
+    assert.equal(freshEmptyFlow, true, 'Expected newly created project to have zero stale Design Flow messages')
+
+    // Verify Prismatic Composer footer layout geometry (zero wrapping, zero overlap, zero clipping) in Dock & Split
+    const assertComposerFooterGeometry = async (contextLabel) => {
+      const geom = await cdp.eval(`(() => {
+        const inner = document.querySelector('.prism-inner')?.getBoundingClientRect();
+        const footer = document.querySelector('.composer-footer');
+        if (!inner || !footer) return { ok: false, reason: 'missing composer elements' };
+        const items = Array.from(footer.querySelectorAll('button'))
+          .map(btn => ({
+            cls: btn.className,
+            text: (btn.textContent || '').trim(),
+            rect: btn.getBoundingClientRect(),
+            display: getComputedStyle(btn).display,
+          }))
+          .filter(x => x.display !== 'none' && x.rect.width > 0 && x.rect.height > 0);
+        items.sort((a, b) => a.rect.left - b.rect.left);
+        const overlaps = [];
+        const overflows = [];
+        const tallButtons = [];
+        for (let i = 0; i < items.length; i++) {
+          const cur = items[i];
+          if (cur.rect.left < inner.left - 1 || cur.rect.right > inner.right + 1) {
+            overflows.push({ cls: cur.cls, text: cur.text, left: cur.rect.left, right: cur.rect.right, innerRight: inner.right });
+          }
+          if (cur.rect.height > 32) {
+            tallButtons.push({ cls: cur.cls, text: cur.text, height: cur.rect.height });
+          }
+          if (i > 0) {
+            const prev = items[i - 1];
+            if (prev.rect.right > cur.rect.left + 1.5) {
+              overlaps.push({ prev: prev.text || prev.cls, prevRight: prev.rect.right, cur: cur.text || cur.cls, curLeft: cur.rect.left });
+            }
+          }
+        }
+        return { ok: overlaps.length === 0 && overflows.length === 0 && tallButtons.length === 0, count: items.length, overlaps, overflows, tallButtons };
+      })()`)
+      assert.equal(geom.ok, true, `Composer footer layout broken in ${contextLabel}: ${JSON.stringify(geom)}`)
+    }
+    await assertComposerFooterGeometry('Canvas Dock (drawer state before toggle)')
+    // Open Left Flow Panel if collapsed in dock mode & re-check geometry
     const drawerOpenNow = await cdp.eval(
       `document.querySelector('[data-testid="workbench-root"]').classList.contains('drawer-open')`,
     )
     if (!drawerOpenNow) {
       await cdp.eval(`document.querySelector('[data-testid="toggle-left-btn"]').click()`)
-      await sleep(200)
+      await sleep(220)
     }
+    await assertComposerFooterGeometry('Canvas Dock (drawer open)')
+    // Check Studio Split compact composer geometry then return to Canvas Dock
+    await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Studio Split'))?.click()`)
+    await sleep(220)
+    await assertComposerFooterGeometry('Studio Split')
+    await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Canvas Dock'))?.click()`)
+    await sleep(220)
 
     await cdp.setInputValue('.composer-textarea', 'PHASE3_APP_RUNTIME telemetry dashboard')
     await sleep(60)

@@ -8,20 +8,109 @@ import type { LoadedSkillPackage } from '../skill/skillLoader'
 
 const HexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/)
 
+function normalizeOptionalHex(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (/^#[0-9A-Fa-f]{6}$/.test(trimmed)) return trimmed.toUpperCase()
+  if (/^[0-9A-Fa-f]{6}$/.test(trimmed)) return `#${trimmed.toUpperCase()}`
+  if (/^#[0-9A-Fa-f]{3}$/.test(trimmed)) {
+    const [, r, g, b] = trimmed
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase()
+  }
+  return undefined
+}
+
+function optionalClampedString(maxLen: number) {
+  return z
+    .unknown()
+    .transform((val) => {
+      if (typeof val !== 'string') return undefined
+      const trimmed = val.trim()
+      return trimmed.length > 0 ? trimmed.slice(0, maxLen) : undefined
+    })
+    .optional()
+}
+
+function requiredClampedString(maxLen: number) {
+  return z
+    .string()
+    .transform((val) => val.trim())
+    .refine((val) => val.length > 0, { message: 'String cannot be empty' })
+    .transform((val) => val.slice(0, maxLen))
+}
+
+const ResilientOptionalHexSchema = z
+  .unknown()
+  .transform((val) => normalizeOptionalHex(val))
+  .optional()
+
+const ResilientOptionalRadiusSchema = z
+  .unknown()
+  .transform((val) => {
+    const n =
+      typeof val === 'number'
+        ? val
+        : typeof val === 'string'
+          ? Number.parseFloat(val)
+          : Number.NaN
+    if (!Number.isFinite(n)) return undefined
+    return Math.min(32, Math.max(0, Math.round(n)))
+  })
+  .optional()
+
+const ResilientOptionalVariantCountSchema = z
+  .unknown()
+  .transform((val): 1 | 2 | 3 | undefined => {
+    const n =
+      typeof val === 'number'
+        ? val
+        : typeof val === 'string'
+          ? Number.parseInt(val, 10)
+          : Number.NaN
+    if (!Number.isFinite(n)) return undefined
+    const clamped = Math.min(3, Math.max(1, Math.round(n)))
+    return clamped as 1 | 2 | 3
+  })
+  .optional()
+
+const ResilientOptionalArtifactEngineSchema = z
+  .unknown()
+  .transform((val): 'auto' | 'static' | 'app-runtime' | undefined => {
+    if (typeof val !== 'string') return undefined
+    const normalized = val.trim().toLowerCase()
+    if (normalized === 'auto' || normalized === 'static' || normalized === 'app-runtime') {
+      return normalized
+    }
+    return undefined
+  })
+  .optional()
+
+const ResilientOptionalKnowledgeNotesSchema = z
+  .unknown()
+  .transform((val) => {
+    if (!Array.isArray(val)) return undefined
+    const cleaned = val
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim().slice(0, 300))
+      .slice(0, 12)
+    return cleaned.length > 0 ? cleaned : undefined
+  })
+  .optional()
+
 export const Stage1BriefPayloadSchema = z.object({
-  title: z.string().trim().min(1).max(120).optional(),
-  titleEn: z.string().trim().min(1).max(120).optional(),
-  summary: z.string().trim().min(1).max(1200).optional(),
-  summaryEn: z.string().trim().min(1).max(1200).optional(),
-  accent: HexColorSchema.optional(),
-  paletteName: z.string().trim().min(1).max(80).optional(),
-  fontFamily: z.string().trim().min(1).max(200).optional(),
-  radius: z.number().min(0).max(32).optional(),
-  direction: z.string().trim().min(1).max(80).optional(),
-  variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
-  artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),
+  title: optionalClampedString(120),
+  titleEn: optionalClampedString(120),
+  summary: optionalClampedString(1200),
+  summaryEn: optionalClampedString(1200),
+  accent: ResilientOptionalHexSchema,
+  paletteName: optionalClampedString(80),
+  fontFamily: optionalClampedString(200),
+  radius: ResilientOptionalRadiusSchema,
+  direction: optionalClampedString(240),
+  variantCount: ResilientOptionalVariantCountSchema,
+  artifactEngine: ResilientOptionalArtifactEngineSchema,
   controlValues: z.record(z.string(), z.unknown()).optional(),
-  knowledgeNotes: z.array(z.string().trim().min(1).max(300)).max(12).optional(),
+  knowledgeNotes: ResilientOptionalKnowledgeNotesSchema,
 })
 
 export const DesignBriefDraftSchema: z.ZodType<DesignBriefDraft> = z.object({
@@ -82,11 +171,23 @@ export const ArtifactFileInputSchema = z.object({
 
 export const GeneratedArtboardItemSchema = z
   .object({
-    title: z.string().trim().min(1).max(120),
-    titleEn: z.string().trim().min(1).max(120).optional(),
-    variantLabel: z.string().trim().max(40).optional(),
-    themeMode: z.enum(['light', 'dark']).default('light'),
-    artifactTier: z.enum(['static', 'app-runtime', 'source-tree']).optional(),
+    title: requiredClampedString(120),
+    titleEn: optionalClampedString(120),
+    variantLabel: optionalClampedString(40),
+    themeMode: z
+      .unknown()
+      .transform((val): 'light' | 'dark' =>
+        typeof val === 'string' && val.trim().toLowerCase() === 'dark' ? 'dark' : 'light',
+      ),
+    artifactTier: z
+      .unknown()
+      .transform((val): 'static' | 'app-runtime' | 'source-tree' | undefined => {
+        if (typeof val !== 'string') return undefined
+        const norm = val.trim().toLowerCase()
+        if (norm === 'static' || norm === 'app-runtime' || norm === 'source-tree') return norm
+        return undefined
+      })
+      .optional(),
     html: z.string().min(20).optional(),
     files: z.union([z.record(z.string(), z.string()), z.array(ArtifactFileInputSchema)]).optional(),
   })
@@ -104,7 +205,10 @@ export const GeneratedArtboardItemSchema = z
 export const Stage2OutputSchema = z.object({
   summary: z.string().optional(),
   summaryEn: z.string().optional(),
-  artboards: z.array(GeneratedArtboardItemSchema).min(1).max(3),
+  artboards: z
+    .array(GeneratedArtboardItemSchema)
+    .min(1)
+    .transform((items) => items.slice(0, 3)),
 })
 
 export const GENERIC_FALLBACK_QUICK_CONTROLS: SkillPresetQuickControl[] = [

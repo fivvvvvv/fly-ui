@@ -24,6 +24,7 @@ import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
 import { SandboxApprovalManager } from '@main/sandbox/sandboxApprovalManager'
 import { SandboxExecutor } from '@main/sandbox/sandboxExecutor'
 import { AppDatabase } from '@main/storage/database'
+import { ProjectWorkspaceStore } from '@main/storage/projectWorkspaceStore'
 import { SafeStorageSecretStore, type SecretCipher } from '@main/storage/secretStore'
 
 class MockIpcRegistrar implements IpcRegistrar {
@@ -270,13 +271,33 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     const initial = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
       projectId: created.id,
     })
-    expect(initial).toHaveLength(3)
+    expect(initial).toEqual([])
+
+    const seededStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+    })
+    const seeded = seededStore.commitGeneratedArtboards({
+      projectId: created.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '品牌首页 v1',
+          titleEn: 'Brand Home v1',
+          themeMode: 'light',
+          html: '<!DOCTYPE html><html><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">Brand Refresh Hero</span></h1></body></html>',
+        },
+      ],
+    })
+    const primaryId = seeded.artboards[0].id
 
     const forked = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
       projectId: created.id,
-      sourceArtboardId: 'ab-v1',
+      sourceArtboardId: primaryId,
     })
-    expect(forked.parentId).toBe('ab-v1')
+    expect(forked.parentId).toBe(primaryId)
 
     // Simulate full Electron restart: close DB + stop preview server, then recreate both
     await server.stop()
@@ -301,12 +322,12 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
         IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
         { projectId: created.id },
       )
-      expect(restoredArtboards).toHaveLength(4)
+      expect(restoredArtboards).toHaveLength(2)
 
       const res = await fetch(`${restartedServer.getBaseUrl()}${forked.previewPath}`)
       expect(res.status).toBe(200)
       const html = await res.text()
-      expect(html).toContain('Kino Studio')
+      expect(html).toContain('Brand Refresh Hero')
       expect(html).toContain('data-fly-bridge="true"')
     } finally {
       await restartedServer.stop()
@@ -533,7 +554,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     )
     expect(picked).toEqual({ canceled: false, path: pickedDir })
 
-    // 1) Create Project A via default isolated path (never writes to docsDir)
+    // 1) Create Project A via default isolated path (never writes to docsDir, starts with 0 Artboards)
     const projA = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
       name: 'Alpha Studio',
       mode: 'standalone',
@@ -545,18 +566,41 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(existsSync(join(projA.rootPath, '.fly-ui', 'tokens.json'))).toBe(true)
     expect(existsSync(join(projA.rootPath, '.fly-ui', 'artboards.json'))).toBe(true)
     expect(existsSync(join(projA.rootPath, '.fly-ui', 'sessions', 'current.json'))).toBe(true)
-    expect(existsSync(join(projA.rootPath, 'artboards', 'ab-v1', 'index.html'))).toBe(true)
+    expect(await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: projA.id })).toEqual([])
 
-    // Patch Project A ab-v1 & move position & update structured tokens
+    const helperStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      documentsPath: docsDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+    })
+    const seededA = helperStore.commitGeneratedArtboards({
+      projectId: projA.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: 'Alpha 主页',
+          titleEn: 'Alpha Home',
+          themeMode: 'light',
+          html: '<!DOCTYPE html><html><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">ALPHA_INIT</span></h1></body></html>',
+        },
+      ],
+    })
+    const abAId = seededA.artboards[0].id
+    const abASnap1 = seededA.artboards[0].activeSnapshotId
+    expect(existsSync(join(projA.rootPath, 'artboards', abAId, 'index.html'))).toBe(true)
+    await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projA.id })
+
+    // Patch Project A artboard & move position & update structured tokens
     await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
       projectId: projA.id,
-      artboardId: 'ab-v1',
+      artboardId: abAId,
       loc: 'Hero.tsx:26:6',
       patch: { text: 'ALPHA_UNIQUE_HEADLINE' },
     })
     await ipc.invoke(IPC_CHANNELS.CANVAS_UPDATE_POSITION, {
       projectId: projA.id,
-      artboardId: 'ab-v1',
+      artboardId: abAId,
       x: 180,
       y: 220,
     })
@@ -581,7 +625,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     expect(diskTokensA.sourceSkillSlug).toBe('frontend-design')
     expect(diskTokensA.colors.accent).toBe('#0D9488')
 
-    // 2) Create Project B via picked explicit rootPath and patch its ab-v1
+    // 2) Create Project B via picked explicit rootPath and commit & patch its artboard
     const projB = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
       name: 'Beta Studio',
       mode: 'standalone',
@@ -589,37 +633,51 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
       activeSkillSlug: 'ui-ux-pro-max',
     })
     expect(projB.rootPath).toBe(pickedDir)
+    const seededB = helperStore.commitGeneratedArtboards({
+      projectId: projB.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: 'Beta 主页',
+          titleEn: 'Beta Home',
+          themeMode: 'light',
+          html: '<!DOCTYPE html><html><body><h1 data-fly-loc="Hero.tsx:26:6"><span class="editable-text">BETA_INIT</span></h1></body></html>',
+        },
+      ],
+    })
+    const abBId = seededB.artboards[0].id
+    await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projB.id })
     await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
       projectId: projB.id,
-      artboardId: 'ab-v1',
+      artboardId: abBId,
       loc: 'Hero.tsx:26:6',
       patch: { text: 'BETA_UNIQUE_HEADLINE' },
     })
 
     // While Project B is active, Project B preview returns 200 and Project A returns 404 (no cross-project leakage!)
-    const resBActive = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    const resBActive = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/${abBId}/`)
     expect(resBActive.status).toBe(200)
     expect(await resBActive.text()).toContain('BETA_UNIQUE_HEADLINE')
 
-    const resALeak = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    const resALeak = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/${abAId}/`)
     expect(resALeak.status).toBe(404)
 
     // Switch back to Project A via project:open -> Project A returns 200 with disk HTML, Project B returns 404
     await ipc.invoke(IPC_CHANNELS.PROJECT_OPEN, { projectId: projA.id })
-    const resAActive = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+    const resAActive = await fetch(`${server.getBaseUrl()}/artboard/${projA.id}/${abAId}/`)
     expect(resAActive.status).toBe(200)
     expect(await resAActive.text()).toContain('ALPHA_UNIQUE_HEADLINE')
 
-    const resBLeak = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/ab-v1/`)
+    const resBLeak = await fetch(`${server.getBaseUrl()}/artboard/${projB.id}/${abBId}/`)
     expect(resBLeak.status).toBe(404)
 
-    // Rollback snapshot on Project A ab-v1
+    // Rollback snapshot on Project A (auto-captures Pre-rollback Protection snapshot with ALPHA_UNIQUE_HEADLINE)
     const rolled = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, {
       projectId: projA.id,
-      artboardId: 'ab-v1',
-      snapshotId: 's2',
+      artboardId: abAId,
+      snapshotId: abASnap1,
     })
-    expect(rolled.activeSnapshotId).toBe('s2')
+    expect(rolled.activeSnapshotId).toBe(abASnap1)
 
     // Simulate full restart and verify Project A disk state & preview recovery
     await server.stop()
@@ -650,14 +708,14 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
         IPC_CHANNELS.CANVAS_LIST_ARTBOARDS,
         { projectId: projA.id },
       )
-      const ab1 = restoredArtboardsA.find((a) => a.id === 'ab-v1')!
+      const ab1 = restoredArtboardsA.find((a) => a.id === abAId)!
       expect(ab1.x).toBe(180)
       expect(ab1.y).toBe(220)
-      expect(ab1.activeSnapshotId).toBe('s2')
+      expect(ab1.activeSnapshotId).toBe(abASnap1)
 
-      const resRestoredA = await fetch(`${restartedServer.getBaseUrl()}/artboard/${projA.id}/ab-v1/`)
+      const resRestoredA = await fetch(`${restartedServer.getBaseUrl()}/artboard/${projA.id}/${abAId}/`)
       expect(resRestoredA.status).toBe(200)
-      expect(await resRestoredA.text()).toContain('ALPHA_UNIQUE_HEADLINE')
+      expect(await resRestoredA.text()).toContain('ALPHA_INIT')
     } finally {
       await restartedServer.stop()
       restartedDb.close()
@@ -1155,12 +1213,10 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   })
 
   it('forks a new non-overlapping Variant from any historical snapshotId via canvas:forkVariant IPC with full file tree & bilingual origin labels', async () => {
-    const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
-      name: 'Snapshot Fork Studio',
-      mode: 'standalone',
-      activeSkillSlug: 'superdesign',
+    const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+      projectId: DEMO_PROJECT_ID,
     })
-    // Patch ab-v1 so current files differ, then rollback/iterate or use workspaceStore via legacy snapshot
+    // Patch ab-v1 so current files differ, then fork directly from snapV1Id (original before mutation!)
     const ab1List = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
       projectId: proj.id,
     })

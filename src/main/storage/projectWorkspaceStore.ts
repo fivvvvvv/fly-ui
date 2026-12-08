@@ -206,7 +206,7 @@ export class ProjectWorkspaceStore {
       if (isVirtualScheme(proj.rootPath)) {
         const targetDir = this.allocateProjectDirectory(proj.name, proj.id)
         const legacyBundles = this.database.readLegacyArtboards(proj.id)
-        const bundles = legacyBundles.length > 0 ? legacyBundles : createDemoArtboards(proj.id)
+        const bundles = legacyBundles.length > 0 ? legacyBundles : []
         const migratedMeta: ProjectMeta = {
           ...proj,
           rootPath: targetDir,
@@ -298,7 +298,7 @@ export class ProjectWorkspaceStore {
       updatedAt: now,
     }
 
-    const bundles = input.mode === 'repo' ? [] : createDemoArtboards(id)
+    const bundles: Array<{ artboard: Artboard; html: string }> = []
     this.materializeWorkspace(meta, bundles)
     return this.database.upsertProjectIndex(meta)
   }
@@ -426,7 +426,12 @@ export class ProjectWorkspaceStore {
         return []
       }
       const legacy = this.database.readLegacyArtboards(projectId)
-      const bundles = legacy.length > 0 ? legacy : createDemoArtboards(projectId)
+      const bundles =
+        legacy.length > 0
+          ? legacy
+          : projectId === DEMO_PROJECT_ID
+            ? createDemoArtboards(projectId)
+            : []
       this.materializeArtboards(meta.rootPath, meta.mode, bundles)
       return bundles.map((b) => {
         const abDir = this.artboardDirPath(meta.rootPath, meta.mode, b.artboard.id)

@@ -306,18 +306,88 @@ function isLegacyHtmlArtboardList(
   })
 }
 
+function tryParseJsonString(val: unknown): unknown {
+  if (typeof val !== 'string') return val
+  const trimmed = val.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return val
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return val
+  }
+}
+
 export function parseWriteArtboardFilesToolArgs(
   args: Record<string, unknown>,
   tokens: ProjectTokens,
   options?: { requestedEngine?: ArtifactEngineChoice },
 ): StagedArtboardItem[] {
-  if (Array.isArray(args.artboards) && args.artboards.length > 0) {
-    return args.artboards.slice(0, 3).map((raw, idx) =>
+  const maybeArtboards = tryParseJsonString(args.artboards)
+  if (Array.isArray(maybeArtboards) && maybeArtboards.length > 0) {
+    return maybeArtboards.slice(0, 3).map((raw, idx) =>
       assembleArtboardItem(raw as RawArtboardInput, idx, tokens, options),
     )
   }
 
-  const rawFiles = Array.isArray(args.files) ? args.files : []
+  const maybeFiles = tryParseJsonString(args.files)
+
+  // Support plain object map { "src/App.tsx": "...", ... } for a single multi-file Artboard
+  if (maybeFiles && typeof maybeFiles === 'object' && !Array.isArray(maybeFiles)) {
+    const fileRecord: Record<string, string> = {}
+    for (const [k, v] of Object.entries(maybeFiles as Record<string, unknown>)) {
+      if (typeof v === 'string') {
+        fileRecord[normalizeSafeRelativePath(k)] = v
+      }
+    }
+    if (Object.keys(fileRecord).length > 0) {
+      return [
+        assembleArtboardItem(
+          {
+            title: typeof args.title === 'string' ? args.title : undefined,
+            titleEn: typeof args.titleEn === 'string' ? args.titleEn : undefined,
+            variantLabel: typeof args.variantLabel === 'string' ? args.variantLabel : undefined,
+            themeMode: args.themeMode === 'dark' ? 'dark' : 'light',
+            artifactTier:
+              args.artifactTier === 'static' ||
+              args.artifactTier === 'app-runtime' ||
+              args.artifactTier === 'source-tree'
+                ? args.artifactTier
+                : undefined,
+            files: fileRecord,
+          },
+          0,
+          tokens,
+          options,
+        ),
+      ]
+    }
+  }
+
+  // Support top-level single Artboard { html: "...", title: "..." }
+  if (typeof args.html === 'string' && args.html.trim().length >= 20) {
+    return [
+      assembleArtboardItem(
+        {
+          title: typeof args.title === 'string' ? args.title : undefined,
+          titleEn: typeof args.titleEn === 'string' ? args.titleEn : undefined,
+          variantLabel: typeof args.variantLabel === 'string' ? args.variantLabel : undefined,
+          themeMode: args.themeMode === 'dark' ? 'dark' : 'light',
+          artifactTier:
+            args.artifactTier === 'static' ||
+            args.artifactTier === 'app-runtime' ||
+            args.artifactTier === 'source-tree'
+              ? args.artifactTier
+              : undefined,
+          html: args.html,
+        },
+        0,
+        tokens,
+        options,
+      ),
+    ]
+  }
+
+  const rawFiles = Array.isArray(maybeFiles) ? maybeFiles : []
   if (rawFiles.length === 0) {
     throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: write_artboard_files requires non-empty artboards or files`)
   }

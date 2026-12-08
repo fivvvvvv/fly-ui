@@ -199,7 +199,7 @@ export const ConfirmBriefInputSchema = z.object({
   briefId: z.string().trim().min(1),
   projectId: z.string().trim().min(1),
   accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
-  direction: z.string().trim().min(1).max(80).default('editorial'),
+  direction: z.string().trim().min(1).max(500).default('editorial'),
   variantCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   fastSkip: z.boolean(),
   artifactEngine: z.enum(['auto', 'static', 'app-runtime']).optional(),

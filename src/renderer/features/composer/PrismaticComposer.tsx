@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUp, FileUp, Maximize2, Plus, Sparkles, Square, Zap } from 'lucide-react'
+import { ArrowUp, FastForward, FileUp, Maximize2, Plus, Sparkles, Square, Zap } from 'lucide-react'
 import { computeMcpQuotaStats } from '@shared/utils/workbenchMath'
 import {
   StudioContextMenu,
@@ -95,6 +95,8 @@ export const PrismaticComposer: React.FC = () => {
   const sendPrompt = useAgentStore((s) => s.sendPrompt)
   const cancelRun = useAgentStore((s) => s.cancelRun)
 
+  const layout = useWorkbenchStore((s) => s.layout)
+  const splitLeftOpen = useWorkbenchStore((s) => s.splitLeftOpen)
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel)
   const setExpandedPrdOpen = useWorkbenchStore((s) => s.setExpandedPrdOpen)
   const setSkillModalOpen = useWorkbenchStore((s) => s.setSkillModalOpen)
@@ -303,17 +305,25 @@ export const PrismaticComposer: React.FC = () => {
 
                   <button
                     type="button"
-                    className="compound-pill"
-                    title={t('skill_modal_title')}
+                    className="compound-pill skill-pill"
+                    title={`${activeSkill?.name ?? 'SuperDesign'} · ${t('skill_modal_title')}`}
                     onClick={() => setSkillModalOpen(true)}
                   >
-                    <Sparkles size={12} style={{ color: 'var(--accent)' }} />
+                    <Sparkles size={12} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                     <strong>{activeSkill?.name ?? 'SuperDesign'}</strong>
                   </button>
 
                   <StudioPopover.Root open={opticalPopoverOpen} onOpenChange={setOpticalPopoverOpen}>
                     <StudioPopover.Trigger asChild>
-                      <button type="button" className="compound-pill" title={t('opt_router')}>
+                      <button
+                        type="button"
+                        className="compound-pill model-pill"
+                        title={
+                          activeRoute
+                            ? `${activeRoute.modelName} · ${t('opt_router')}`
+                            : t('opt_router')
+                        }
+                      >
                         <span className="elem-badge">10Ne</span>
                         <span className="model-name-full">
                           {activeRoute ? activeRoute.modelName : t('opt_unconfigured')}
@@ -321,7 +331,7 @@ export const PrismaticComposer: React.FC = () => {
                         <span className="tier-tag">
                           {activeRoute ? t('route_status_ready') : t('route_status_setup')}
                         </span>
-                        <span style={{ opacity: 0.55, fontSize: 10 }}>▾</span>
+                        <span style={{ opacity: 0.55, fontSize: 10, flexShrink: 0 }}>▾</span>
                       </button>
                     </StudioPopover.Trigger>
                     <StudioPopover.Portal>
@@ -401,7 +411,13 @@ export const PrismaticComposer: React.FC = () => {
                     </StudioPopover.Portal>
                   </StudioPopover.Root>
 
-                  <button type="button" className="drawer-pill-btn" onClick={toggleLeftPanel}>
+                  <button
+                    type="button"
+                    className="drawer-pill-btn"
+                    title={t('pill_drawer')}
+                    onClick={toggleLeftPanel}
+                    data-testid="composer-drawer-pill-btn"
+                  >
                     <span>☰</span>
                     <span>{t('pill_drawer')}</span>
                   </button>
@@ -410,11 +426,8 @@ export const PrismaticComposer: React.FC = () => {
                 <div className="composer-right-pills">
                   <button
                     type="button"
-                    className="ghost-btn"
+                    className="ghost-btn composer-action-btn"
                     style={{
-                      height: 26,
-                      fontSize: 11,
-                      padding: '0 7px',
                       color: targetMode === 'iterate' ? 'var(--accent)' : 'var(--text-secondary)',
                     }}
                     disabled={!activeArtboardId && targetMode === 'new'}
@@ -427,36 +440,39 @@ export const PrismaticComposer: React.FC = () => {
                     data-testid="composer-target-mode-toggle"
                   >
                     <span>
-                      {targetMode === 'iterate'
-                        ? t('target_mode_iterate')
-                        : t('target_mode_new')}
+                      {layout === 'split' && splitLeftOpen
+                        ? targetMode === 'iterate'
+                          ? t('target_mode_iterate_short')
+                          : t('target_mode_new_short')
+                        : targetMode === 'iterate'
+                          ? t('target_mode_iterate')
+                          : t('target_mode_new')}
                     </span>
                   </button>
 
                   <button
                     type="button"
-                    className="ghost-btn"
+                    className="ghost-btn composer-action-btn icon-in-split"
                     style={{
-                      height: 26,
-                      fontSize: 11,
-                      padding: '0 7px',
                       color: fastSkip ? 'var(--accent)' : 'var(--text-muted)',
                     }}
+                    title={t('brief_fast_skip_pill')}
+                    aria-label={t('brief_fast_skip_pill')}
                     onClick={() => setFastSkip(!fastSkip)}
                     data-testid="composer-fast-skip-btn"
                   >
+                    <FastForward size={12} style={{ flexShrink: 0 }} />
                     <span className="cdp-pill-label">{t('brief_fast_skip_pill')}</span>
                   </button>
 
                   <button
                     type="button"
-                    className="ghost-btn"
+                    className="ghost-btn composer-action-btn icon-in-split"
                     style={{
-                      height: 26,
-                      fontSize: 11,
-                      padding: '0 7px',
                       color: cdpAuditEnabled ? 'var(--text-primary)' : 'var(--text-muted)',
                     }}
+                    title={t('cdp_auto')}
+                    aria-label={t('cdp_auto')}
                     onClick={async () => {
                       await toggleCdpAudit()
                       showToast(!cdpAuditEnabled ? t('toast_cdp_on') : t('toast_cdp_off'))
@@ -464,7 +480,10 @@ export const PrismaticComposer: React.FC = () => {
                   >
                     <Zap
                       size={12}
-                      style={{ color: cdpAuditEnabled ? 'var(--status-live)' : 'inherit' }}
+                      style={{
+                        color: cdpAuditEnabled ? 'var(--status-live)' : 'inherit',
+                        flexShrink: 0,
+                      }}
                     />
                     <span className="cdp-pill-label">{t('cdp_auto')}</span>
                   </button>

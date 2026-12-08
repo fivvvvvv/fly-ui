@@ -91,23 +91,46 @@ describe('ArtifactDetector & ProjectWorkspaceStore tier synchronization', () => 
       mode: 'standalone',
       activeSkillSlug: 'superdesign',
     })
+    expect(store.listArtboards(project.id)).toEqual([])
+    const seeded = store.commitGeneratedArtboards({
+      projectId: project.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '静态 1',
+          titleEn: 'Static 1',
+          themeMode: 'light',
+          artifactTier: 'static',
+          html: '<html><body>Static 1</body></html>',
+        },
+        {
+          title: '静态 2',
+          titleEn: 'Static 2',
+          themeMode: 'dark',
+          artifactTier: 'static',
+          html: '<html><body>Static 2</body></html>',
+        },
+      ],
+    })
+    const ab1Id = seeded.artboards[0].id
+    const ab2Id = seeded.artboards[1].id
     const initial = store.listArtboards(project.id)
     expect(initial[0]?.artboard.artifactTier).toBe('static')
 
-    // Materialize a React app-runtime directory on disk for ab-v1 while disk artboards.json omits/lags artifactTier
-    const ab1Dir = store.getArtboardDir(project.id, 'ab-v1')
+    // Materialize a React app-runtime directory on disk for ab1Id while disk artboards.json omits/lags artifactTier
+    const ab1Dir = store.getArtboardDir(project.id, ab1Id)
     mkdirSync(join(ab1Dir, 'src'), { recursive: true })
     writeFileSync(join(ab1Dir, 'src/main.tsx'), 'import "./index.css";')
     writeFileSync(join(ab1Dir, 'src/App.tsx'), 'export function App() { return <div>App</div> }')
 
-    // Also add a source-tree directory on disk for ab-v2 (after removing its index.html)
-    const ab2Dir = store.getArtboardDir(project.id, 'ab-v2')
+    // Also add a source-tree directory on disk for ab2Id (after removing its index.html)
+    const ab2Dir = store.getArtboardDir(project.id, ab2Id)
     rmSync(join(ab2Dir, 'index.html'), { force: true })
     writeFileSync(join(ab2Dir, 'Screen.swift'), 'struct Screen {}')
 
     const synced = store.listArtboards(project.id)
-    const ab1 = synced.find((item) => item.artboard.id === 'ab-v1')
-    const ab2 = synced.find((item) => item.artboard.id === 'ab-v2')
+    const ab1 = synced.find((item) => item.artboard.id === ab1Id)
+    const ab2 = synced.find((item) => item.artboard.id === ab2Id)
     expect(ab1?.artboard.artifactTier).toBe('app-runtime')
     expect(ab2?.artboard.artifactTier).toBe('source-tree')
 
@@ -115,8 +138,8 @@ describe('ArtifactDetector & ProjectWorkspaceStore tier synchronization', () => 
     const diskJson = JSON.parse(
       readFileSync(join(project.rootPath, '.fly-ui', 'artboards.json'), 'utf8'),
     ) as { artboards: Array<{ id: string; artifactTier?: string }> }
-    expect(diskJson.artboards.find((a) => a.id === 'ab-v1')?.artifactTier).toBe('app-runtime')
-    expect(diskJson.artboards.find((a) => a.id === 'ab-v2')?.artifactTier).toBe('source-tree')
+    expect(diskJson.artboards.find((a) => a.id === ab1Id)?.artifactTier).toBe('app-runtime')
+    expect(diskJson.artboards.find((a) => a.id === ab2Id)?.artifactTier).toBe('source-tree')
 
     db.close()
   })

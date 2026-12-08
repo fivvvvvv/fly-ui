@@ -452,6 +452,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
       )}
 
+      {artboards.length === 0 && !repoBaselineRunning && (
+        <div className="stage-empty-state" data-testid="canvas-empty-state">
+          <div className="stage-empty-card">
+            <Sparkles size={16} style={{ color: 'var(--text-muted)' }} />
+            <strong>{t('canvas_empty_title')}</strong>
+            <p>{t('canvas_empty_desc')}</p>
+          </div>
+        </div>
+      )}
+
       <div
         className="stage-world"
         style={{

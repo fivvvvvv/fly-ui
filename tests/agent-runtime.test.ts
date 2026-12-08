@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
-import { ERROR_CODES } from '@shared/constants/workbench'
+import { parseWriteArtboardFilesToolArgs } from '@main/agent/artifactAssembler'
+import { Stage1BriefPayloadSchema } from '@main/agent/schemas'
+import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   AgentStreamEvent,
@@ -12,6 +14,7 @@ import type {
   Artboard,
   ProjectMeta,
 } from '@shared/types/domain'
+import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
 import { AppDatabase } from '@main/storage/database'
@@ -100,6 +103,7 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     const beforeArtboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
       projectId: proj.id,
     })
+    expect(beforeArtboards).toEqual([])
 
     const sendRes = await ipc.invoke<{ runId: string; code?: string }>(
       IPC_CHANNELS.AGENT_SEND_PROMPT,
@@ -119,11 +123,14 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     expect(missingEvent?.errorCode).toBe(ERROR_CODES.MODEL_NOT_CONFIGURED)
     expect(missingEvent?.messageEn?.length).toBeGreaterThan(0)
 
+    const demoArtboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+      projectId: DEMO_PROJECT_ID,
+    })
     const scopedRes = await ipc.invoke<{ runId: string; code?: string }>(
       IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI,
       {
-        projectId: proj.id,
-        artboardId: beforeArtboards[0].id,
+        projectId: DEMO_PROJECT_ID,
+        artboardId: demoArtboards[0].id,
         loc: 'Hero.tsx:26:6',
         instruction: 'Make title bolder',
       },
@@ -754,14 +761,14 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       const artboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
         projectId: proj.id,
       })
-      expect(artboards).toHaveLength(5) // 3 initial + 2 newly generated
-      const genPrimary = artboards[3]
-      const genVariant = artboards[4]
+      expect(artboards).toHaveLength(2) // clean project + 2 newly generated
+      const genPrimary = artboards[0]
+      const genVariant = artboards[1]
       expect(genPrimary.parentId).toBeNull()
       expect(genVariant.parentId).toBe(genPrimary.id)
       // Non-overlapping coordinates
       expect(genVariant.x).toBeGreaterThanOrEqual(genPrimary.x + genPrimary.width)
-      expect(genPrimary.y).toBeGreaterThanOrEqual(artboards[0].y + artboards[0].height)
+      expect(genPrimary.y).toBe(40)
 
       // External scripts stripped and preview server serves real HTML
       const previewRes = await fetch(`${server.getBaseUrl()}${genPrimary.previewPath}`)
@@ -844,10 +851,8 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
         secretRef: 'route:iter',
       })
 
-      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
-        name: 'Iterate Snapshot Project',
-        mode: 'standalone',
-        activeSkillSlug: 'superdesign',
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+        projectId: DEMO_PROJECT_ID,
       })
       const beforeList = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
         projectId: proj.id,
@@ -1299,10 +1304,8 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
         secretRef: 'route:arch-slot',
       })
 
-      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
-        name: 'Fast Slot Routing Project',
-        mode: 'standalone',
-        activeSkillSlug: 'superdesign',
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_OPEN, {
+        projectId: DEMO_PROJECT_ID,
       })
       const artboards = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
         projectId: proj.id,
@@ -2222,5 +2225,65 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     } finally {
       await new Promise<void>((r) => llmServer.close(() => r()))
     }
+  })
+
+  it('normalizes verbose real-LLM Stage 1 Brief payloads (>80-char direction, 3-digit hex, string variantCount) and tolerates object-map / JSON-stringified Stage 2 tool args without weakening traversal guards', () => {
+    const longDirection =
+      'Warm minimalist Swiss editorial pour-over coffee landing with restrained dark roast accent, crisp hairline grid dividers, and calm vertical breathing room'
+    expect(longDirection.length).toBeGreaterThan(80)
+
+    const parsedBrief = Stage1BriefPayloadSchema.parse({
+      title: '  山隅手冲  ',
+      direction: longDirection,
+      accent: '#a62',
+      variantCount: '2',
+      radius: '14px',
+      artifactEngine: 'APP-RUNTIME',
+    })
+    expect(parsedBrief.title).toBe('山隅手冲')
+    expect(parsedBrief.direction).toBe(longDirection)
+    expect(parsedBrief.accent).toBe('#AA6622')
+    expect(parsedBrief.variantCount).toBe(2)
+    expect(parsedBrief.radius).toBe(14)
+    expect(parsedBrief.artifactEngine).toBe('app-runtime')
+
+    const fromObjectMap = parseWriteArtboardFilesToolArgs(
+      {
+        title: 'Object Map React Board',
+        files: {
+          'src/App.tsx': 'export default function App() { return <main>Coffee</main> }',
+        },
+      },
+      DEFAULT_PROJECT_TOKENS,
+      { requestedEngine: 'app-runtime' },
+    )
+    expect(fromObjectMap).toHaveLength(1)
+    expect(fromObjectMap[0].artifactTier).toBe('app-runtime')
+    expect(fromObjectMap[0].files?.['src/App.tsx']).toContain('Coffee')
+
+    const fromStringified = parseWriteArtboardFilesToolArgs(
+      {
+        artboards: JSON.stringify([
+          {
+            title: 'Stringified Board',
+            files: { 'src/App.tsx': 'export default function App() { return <div>OK</div> }' },
+          },
+        ]),
+      },
+      DEFAULT_PROJECT_TOKENS,
+      { requestedEngine: 'app-runtime' },
+    )
+    expect(fromStringified).toHaveLength(1)
+    expect(fromStringified[0].title).toBe('Stringified Board')
+
+    expect(() =>
+      parseWriteArtboardFilesToolArgs(
+        {
+          files: { '../escape.tsx': 'bad' },
+        },
+        DEFAULT_PROJECT_TOKENS,
+        { requestedEngine: 'app-runtime' },
+      ),
+    ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
   })
 })

@@ -176,50 +176,63 @@ export class DesignFlowOrchestrator {
         },
       })
 
-      tools.push({
-        definition: {
-          name: 'search_skill_knowledge',
-          description:
-            'Search active Design Skill knowledge base / CSV palettes & typography via L1 sandbox or built-in TS BM25.',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              query: { type: 'string', description: 'Search query keywords' },
-              category: { type: 'string', description: 'Optional category filter' },
-              limit: { type: 'number', description: 'Max hits (default 5)' },
+      const prefsForTools = this.deps.database.getPreferences()
+      const configuredMirrorForTools =
+        prefsForTools.pythonMirrorUrl?.trim() ||
+        this.deps.env?.FLY_UI_PYTHON_MIRROR_URL?.trim() ||
+        undefined
+      const hasLocalKnowledgeIndex =
+        existsSync(join(skill.skillDir, 'scripts', 'search.py')) ||
+        existsSync(join(skill.skillDir, 'data')) ||
+        Boolean(skill.preset?.fallbackCapabilities?.includes('ts-bm25-csv-search')) ||
+        Boolean(configuredMirrorForTools)
+
+      if (hasLocalKnowledgeIndex) {
+        tools.push({
+          definition: {
+            name: 'search_skill_knowledge',
+            description:
+              'Search active Design Skill knowledge base / CSV palettes & typography via L1 sandbox or built-in TS BM25.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                query: { type: 'string', description: 'Search query keywords' },
+                category: { type: 'string', description: 'Optional category filter' },
+                limit: { type: 'number', description: 'Max hits (default 5)' },
+              },
+              required: ['query'],
             },
-            required: ['query'],
           },
-        },
-        execute: async (args, signal) => {
-          const query = typeof args.query === 'string' ? args.query : 'design'
-          const category = typeof args.category === 'string' ? args.category : undefined
-          const limit = typeof args.limit === 'number' ? Math.min(10, Math.max(1, args.limit)) : 5
-          const prefs = this.deps.database.getPreferences()
-          const configuredMirrorUrl =
-            prefs.pythonMirrorUrl?.trim() ||
-            this.deps.env?.FLY_UI_PYTHON_MIRROR_URL?.trim() ||
-            undefined
-          const result = await runSkillScriptWithFallback({
-            skill,
-            scriptRelPath: 'scripts/search.py',
-            query,
-            category,
-            limit,
-            projectDir: project.rootPath,
-            userDataPath: this.deps.userDataPath,
-            runId,
-            trustMode: this.getTrustMode(),
-            autoInstallPython: Boolean(configuredMirrorUrl),
-            pythonMirrorUrl: configuredMirrorUrl,
-            approvalManager: this.deps.approvalManager,
-            emitEvent: this.deps.emitEvent,
-            signal,
-            hostEnv: this.deps.env,
-          })
-          return JSON.stringify(result)
-        },
-      })
+          execute: async (args, signal) => {
+            const query = typeof args.query === 'string' ? args.query : 'design'
+            const category = typeof args.category === 'string' ? args.category : undefined
+            const limit = typeof args.limit === 'number' ? Math.min(10, Math.max(1, args.limit)) : 5
+            const prefs = this.deps.database.getPreferences()
+            const configuredMirrorUrl =
+              prefs.pythonMirrorUrl?.trim() ||
+              this.deps.env?.FLY_UI_PYTHON_MIRROR_URL?.trim() ||
+              undefined
+            const result = await runSkillScriptWithFallback({
+              skill,
+              scriptRelPath: 'scripts/search.py',
+              query,
+              category,
+              limit,
+              projectDir: project.rootPath,
+              userDataPath: this.deps.userDataPath,
+              runId,
+              trustMode: this.getTrustMode(),
+              autoInstallPython: Boolean(configuredMirrorUrl),
+              pythonMirrorUrl: configuredMirrorUrl,
+              approvalManager: this.deps.approvalManager,
+              emitEvent: this.deps.emitEvent,
+              signal,
+              hostEnv: this.deps.env,
+            })
+            return JSON.stringify(result)
+          },
+        })
+      }
     }
 
     tools.push({
@@ -409,15 +422,19 @@ export class DesignFlowOrchestrator {
         ? skill.preset.quickControls
         : GENERIC_FALLBACK_QUICK_CONTROLS
 
+    const inlineSkillExcerpt = skill?.document.body
+      ? `Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md):\n${skill.document.body.slice(0, 3500)}`
+      : ''
+
     const systemPrompt = [
       `You are Fly-UI Stage 1 Design Brief Planner for Design Skill "${skillSlug}".`,
       skill ? `Skill Description: ${skill.document.frontmatter.description}` : '',
+      inlineSkillExcerpt,
       tokenContextBlock,
       visionSummary ? `Reference Image Visual Analysis: ${visionSummary}` : '',
       `Available Quick Controls Schema: ${JSON.stringify(quickControls)}`,
       `Target Mode: ${params.targetMode ?? 'new'}${params.targetArtboardId ? ` (artboard=${params.targetArtboardId})` : ''}${params.targetLoc ? ` (loc=${params.targetLoc})` : ''}.`,
-      'You may call read_skill_doc, search_skill_knowledge, or read_project_tokens as needed.',
-      'Finally, return ONLY valid JSON matching: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3, "controlValues": object, "knowledgeNotes": string[] }.',
+      'Return ONLY valid JSON immediately (only call tools if you need extra reference files or CSV knowledge lookup). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3, "controlValues": object, "knowledgeNotes": string[] }.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -435,7 +452,7 @@ export class DesignFlowOrchestrator {
       initialMessages: [{ role: 'user', content: userPrompt }],
       tools,
       maxSteps: 6,
-      stepTimeoutMs: 30_000,
+      stepTimeoutMs: 60_000,
       signal: params.signal,
     })
 
@@ -717,8 +734,16 @@ export class DesignFlowOrchestrator {
           const parsedItems = parseWriteArtboardFilesToolArgs(args, effectiveProjectTokens, {
             requestedEngine: effectiveArtifactEngine,
           })
-          stagedFiles.length = 0
-          stagedFiles.push(...parsedItems.slice(0, 3))
+          if (
+            parsedItems.length === 1 &&
+            stagedFiles.length > 0 &&
+            stagedFiles.length < effectiveVariantCount
+          ) {
+            stagedFiles.push(parsedItems[0])
+          } else {
+            stagedFiles.length = 0
+            stagedFiles.push(...parsedItems.slice(0, 3))
+          }
           lastSecurityOrValidationError = null
           return JSON.stringify({
             ok: true,
@@ -777,10 +802,10 @@ export class DesignFlowOrchestrator {
       effectiveArtifactEngine === 'app-runtime'
         ? [
             'ARTIFACT ENGINE: app-runtime (React 19 + Tailwind CSS v4 + lucide-react multi-file project).',
-            '- Output structured `artboards` with `artifactTier: "app-runtime"` and `files` map (e.g., `index.html`, `src/main.tsx`, `src/index.css`, `src/App.tsx`, and modular components under `src/components/`).',
-            '- Import icons offline from `lucide-react`; do NOT reference external http(s) scripts, CDNs, or external image URLs.',
-            '- Bind Project Tokens (`--proj-accent`, `--proj-radius`, `--proj-font`, `--proj-bg`, `--proj-surface`, `--proj-text`) and include `@import "tailwindcss" source("../");` in `src/index.css`.',
-            '- Include `data-fly-loc="..."` and `data-el-kind="text|button|container"` with `<span class="editable-text">...</span>` on key interactive/text elements.',
+            '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
+            '- Fly-UI automatically scaffolds `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — keep code crisp, production-grade, and concise.',
+            '- Import icons offline from `lucide-react` (only real Lucide icon names); do NOT reference external http(s) scripts, CDNs, or external image URLs.',
+            '- Include `data-fly-loc="App.tsx:<line>:1"` and `data-el-kind="text|button|container"` with `<span className="editable-text">...</span>` on key headings and CTAs.',
           ].join('\n')
         : effectiveArtifactEngine === 'static'
           ? [
@@ -798,8 +823,13 @@ export class DesignFlowOrchestrator {
               '- Never emit external http(s) scripts/images or traversal/absolute file paths.',
             ].join('\n')
 
+    const inlineStage2Skill = skill?.document.body
+      ? `Active SKILL.md Guidance (already loaded — call write_artboard_files directly):\n${skill.document.body.slice(0, 3000)}`
+      : ''
+
     const stage2SystemPrompt = [
       `You are Fly-UI Stage 2 Artifact Generator for Design Skill "${skillSlug}".`,
+      inlineStage2Skill,
       `Direction: ${effectiveDirection}. Accent: ${effectiveAccent}. Variant Count: ${effectiveVariantCount}. Artifact Engine: ${effectiveArtifactEngine}.`,
       `Control Values: ${JSON.stringify(effectiveControlValues)}.`,
       `Project Tokens: ${JSON.stringify(effectiveProjectTokens)}.`,
@@ -808,7 +838,7 @@ export class DesignFlowOrchestrator {
         ? `ITERATE MODE (tier=${targetTierHint || effectiveArtifactEngine}): Update the existing Artboard${targetLoc ? ` focusing on data-fly-loc="${targetLoc}"` : ''}. Existing Artboard Source:\n${targetContextSnippet}`
         : `NEW ARTBOARD MODE: Generate ${effectiveVariantCount} cohesive, distinct Artboard(s) (item 1 primary, items 2..3 Variants).`,
       engineRequirementBlock,
-      'Either call write_artboard_files tool (with `{ artboards: [...] }` or `{ files: [...] }`) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.',
+      'Call write_artboard_files immediately in your first turn (with `{ artboards: [...] }` or `{ files: [...] }`) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -817,6 +847,7 @@ export class DesignFlowOrchestrator {
 
     const stage2RoleSlot: ModelRoleSlot =
       targetMode === 'iterate' && targetLoc ? 'fast' : 'architect'
+    let lastProgressEmitMs = 0
     const reactResult = await runBoundedReActLoop({
       modelRouter: this.deps.modelRouter,
       roleSlot: stage2RoleSlot,
@@ -824,8 +855,36 @@ export class DesignFlowOrchestrator {
       initialMessages: [{ role: 'user', content: userPrompt }],
       tools: [writeArtboardTool, ...baseTools],
       maxSteps: 6,
-      stepTimeoutMs: 30_000,
+      stepTimeoutMs: 120_000,
+      maxTokens: 16_384,
       signal: params.signal,
+      shouldFinalize: () =>
+        targetMode === 'iterate'
+          ? stagedFiles.length >= 1
+          : stagedFiles.length >= effectiveVariantCount,
+      onStep: (stepIndex, toolCalls) => {
+        const names = toolCalls.map((t) => t.name).join(', ')
+        this.deps.emitEvent({
+          runId: params.runId,
+          type: 'phase',
+          message: `阶段二：第 ${stepIndex} 步执行 ${names}（已暂存 ${stagedFiles.length} 份 Artboard）...`,
+          messageEn: `Stage 2: step ${stepIndex} calling ${names} (${stagedFiles.length} Artboard(s) staged)...`,
+        })
+      },
+      onProgress: ({ textBytes, toolBytes }) => {
+        const now = Date.now()
+        const total = textBytes + toolBytes
+        if (total > 0 && now - lastProgressEmitMs >= 2500) {
+          lastProgressEmitMs = now
+          const kb = (total / 1024).toFixed(1)
+          this.deps.emitEvent({
+            runId: params.runId,
+            type: 'phase',
+            message: `阶段二：正在生成源码（已接收 ${kb} KB）...`,
+            messageEn: `Stage 2: streaming artifact code (${kb} KB received)...`,
+          })
+        }
+      },
     })
 
     if (params.signal.aborted) {

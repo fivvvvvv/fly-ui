@@ -643,15 +643,17 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
       'export const unsaved = true',
     )
 
-    // 3) Phase 2 legacy single-file HTML snapshot migration (<artboardId>/<snapshotId>.html)
-    const legacySnapFile = join(snapshotsDir, 'ab-v1', 's2.html')
-    mkdirSync(join(snapshotsDir, 'ab-v1'), { recursive: true })
+    // 3) Phase 2 legacy single-file HTML snapshot migration (<artboardId>/<snapshotId>.html) on DEMO_PROJECT_ID
+    const demoMeta = workspaceStore.getProjectMeta(DEMO_PROJECT_ID)!
+    const demoSnapshotsDir = join(demoMeta.rootPath, '.fly-ui', 'snapshots')
+    const legacySnapFile = join(demoSnapshotsDir, 'ab-v1', 's2.html')
+    mkdirSync(join(demoSnapshotsDir, 'ab-v1'), { recursive: true })
     writeFileSync(legacySnapFile, '<html><body>PHASE2_LEGACY_S2</body></html>', 'utf8')
-    const rolledLegacy = workspaceStore.rollbackSnapshot(proj.id, 'ab-v1', 's2')
+    const rolledLegacy = workspaceStore.rollbackSnapshot(DEMO_PROJECT_ID, 'ab-v1', 's2')
     expect(rolledLegacy.activeSnapshotId).toBe('s2')
     expect(existsSync(legacySnapFile)).toBe(false)
     expect(
-      workspaceStore.readArtboardFiles(proj.id, 'ab-v1')['index.html'].toString('utf8'),
+      workspaceStore.readArtboardFiles(DEMO_PROJECT_ID, 'ab-v1')['index.html'].toString('utf8'),
     ).toBe('<html><body>PHASE2_LEGACY_S2</body></html>')
 
     // 4) Full-directory atomic transaction rollback cleans partial files & restores original multi-file tree
@@ -809,5 +811,20 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
     const forkedFiles = workspaceStore.readArtboardFiles(proj.id, forked.artboard.id)
     expect(forkedFiles['assets/local-only.png']).toBeDefined()
     expect(Object.keys(forkedFiles).some((k) => k.includes('__fly_project_assets__'))).toBe(false)
+  })
+
+  it('starts newly created standalone projects completely empty without Demo Artboards or residual session history', () => {
+    const fresh = workspaceStore.createProject({
+      name: 'Clean New Standalone',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    expect(workspaceStore.listArtboards(fresh.id)).toEqual([])
+    const freshSession = workspaceStore.getSession(fresh.id)
+    expect(freshSession?.messages ?? []).toEqual([])
+    expect(freshSession?.briefDraft ?? null).toBeNull()
+    expect(existsSync(join(fresh.rootPath, 'artboards', 'ab-v1'))).toBe(false)
+    // Built-in Demo project retains its 3 demo artboards
+    expect(workspaceStore.listArtboards(DEMO_PROJECT_ID)).toHaveLength(3)
   })
 })

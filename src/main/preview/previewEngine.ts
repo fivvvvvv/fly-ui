@@ -31,6 +31,7 @@ const STATIC_PREVIEW_CSP = [
 const APP_RUNTIME_PREVIEW_CSP = [
   "default-src 'self' data: blob:",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
