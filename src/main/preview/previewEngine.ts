@@ -610,7 +610,7 @@ export class PreviewEngine {
     if (!allowList) return
     for (const record of this.pages.values()) {
       if (record.artboardDir) {
-        const resolvedDir = resolveRealOrNormalizedPath(record.artboardDir)
+        const resolvedDir = resolveRealOrNormalizedPath(record.artboardDir).replace(/\\/g, '/')
         if (!allowList.includes(resolvedDir)) {
           allowList.push(resolvedDir)
         }
@@ -681,10 +681,10 @@ export class PreviewEngine {
     const runtimeBase = resolvePreviewRuntimeBase()
     const { aliases, allowDirs } = resolveRuntimePackageAliases()
 
-    const artboardAllowDirs = new Set<string>(allowDirs)
+    const artboardAllowDirs = new Set<string>(allowDirs.map((dir) => dir.replace(/\\/g, '/')))
     for (const record of this.pages.values()) {
       if (record.projectId === projectId && record.artboardDir) {
-        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir))
+        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir).replace(/\\/g, '/'))
       }
     }
 
@@ -694,6 +694,18 @@ export class PreviewEngine {
     const flyMpaPlugin = {
       name: 'fly-ui-artboard-mpa',
       enforce: 'pre' as const,
+      resolveId: (id: string) => {
+        if (!id.startsWith('/@fs/')) return null
+        const rawTarget = id.slice('/@fs/'.length)
+        const qIdx = rawTarget.indexOf('?')
+        const filePart = qIdx === -1 ? rawTarget : rawTarget.slice(0, qIdx)
+        const queryPart = qIdx === -1 ? '' : rawTarget.slice(qIdx)
+        const normalizedFsPath = /^[A-Za-z]:\//.test(filePart) ? filePart : `/${filePart}`
+        if (this.findRecordForFile(normalizedFsPath)) {
+          return `${normalizedFsPath}${queryPart}`
+        }
+        return null
+      },
       configureServer: (server: {
         middlewares: {
           use: (

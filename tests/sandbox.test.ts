@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -729,11 +737,20 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
     const failMgr = new PythonRuntimeManager({ userDataPath: failUserData })
     const failBinDir = join(failMgr.getRuntimeDir(), 'bin')
     mkdirSync(failBinDir, { recursive: true })
-    const failPyPath = join(failBinDir, process.platform === 'win32' ? 'python.exe' : 'python3')
-    writeFileSync(failPyPath, '#!/bin/sh\necho "boom" 1>&2\nexit 1\n', { mode: 0o755 })
+    const isWin = process.platform === 'win32'
+    const failPyPath = join(failBinDir, isWin ? 'python.exe' : 'python3')
+    if (isWin) {
+      copyFileSync(process.execPath, failPyPath)
+    } else {
+      writeFileSync(failPyPath, '#!/bin/sh\necho "boom" 1>&2\nexit 1\n', { mode: 0o755 })
+    }
     writeFileSync(
       join(failMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
-      JSON.stringify({ version: 'mock', sha256: 'abc', executableRelPath: 'bin/python3' }),
+      JSON.stringify({
+        version: 'mock',
+        sha256: 'abc',
+        executableRelPath: isWin ? 'bin/python.exe' : 'bin/python3',
+      }),
       'utf8',
     )
 

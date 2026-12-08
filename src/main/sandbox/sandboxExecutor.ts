@@ -287,16 +287,6 @@ export class SandboxExecutor {
       const stderrChunks: Buffer[] = []
       const floodKillLimit = params.maxOutputBytes * 8
 
-      const child = spawn(params.executable, params.args, {
-        cwd: lockedCwd,
-        env,
-        detached: this.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      })
-
-      let timeoutTimer: NodeJS.Timeout | null = null
-
       const cleanup = () => {
         if (timeoutTimer) {
           clearTimeout(timeoutTimer)
@@ -333,6 +323,24 @@ export class SandboxExecutor {
           durationMs,
         })
       }
+
+      let child: ChildProcess
+      try {
+        child = spawn(params.executable, params.args, {
+          cwd: lockedCwd,
+          env,
+          detached: this.platform !== 'win32',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        stderrChunks.push(Buffer.from(msg, 'utf8'))
+        finish(1, null)
+        return
+      }
+
+      let timeoutTimer: NodeJS.Timeout | null = null
 
       const onAbort = () => {
         aborted = true

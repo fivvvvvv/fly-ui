@@ -77,6 +77,33 @@ function resolveExecutableBinDir(
   return null
 }
 
+function resolveWindowsCmdWrapper(
+  command: string,
+  args: string[],
+  hostEnv: NodeJS.ProcessEnv,
+  platform: string,
+): { executable: string; spawnArgs: string[] } {
+  if (platform !== 'win32') {
+    return { executable: command, spawnArgs: args }
+  }
+  const lower = command.toLowerCase()
+  const needsCmdWrapper =
+    lower === 'npm' ||
+    lower === 'pnpm' ||
+    lower === 'yarn' ||
+    lower === 'npx' ||
+    lower.endsWith('.cmd') ||
+    lower.endsWith('.bat')
+  if (!needsCmdWrapper) {
+    return { executable: command, spawnArgs: args }
+  }
+  const comspec = hostEnv.COMSPEC || hostEnv.ComSpec || 'cmd.exe'
+  return {
+    executable: comspec,
+    spawnArgs: ['/d', '/s', '/c', command, ...args],
+  }
+}
+
 function collectRuntimeBinDirs(
   command: string,
   hostEnv: NodeJS.ProcessEnv,
@@ -300,7 +327,8 @@ export class RepoDevServerManager {
       command: cmdLine,
     }
 
-    const child = spawn(command, args, {
+    const { executable, spawnArgs } = resolveWindowsCmdWrapper(command, args, hostEnv, platform)
+    const child = spawn(executable, spawnArgs, {
       cwd: resolvedRepoDir,
       env,
       detached: platform !== 'win32',
