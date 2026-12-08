@@ -25,6 +25,7 @@ import type {
   PickDirectoryInputSchema,
   PickImageInputSchema,
   PickSkillImportSourceInputSchema,
+  ReadSourceContextInputSchema,
   ResolvePermissionInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
@@ -64,6 +65,7 @@ import type {
   RepoInspectionResult,
   SkillHubSearchResult,
   SkillOperationResult,
+  SourceContextResult,
 } from '../types/domain'
 
 export interface SecretStatusResult {
@@ -131,6 +133,7 @@ export interface FlyApi {
     forkVariant(input: z.infer<typeof ForkVariantInputSchema>): Promise<Artboard>
     rollbackSnapshot(input: z.infer<typeof RollbackSnapshotInputSchema>): Promise<Artboard>
     patchElement(input: z.infer<typeof PatchElementInputSchema>): Promise<{ ok: boolean }>
+    readSourceContext(input: z.infer<typeof ReadSourceContextInputSchema>): Promise<SourceContextResult>
     selectAreaForAI(input: z.infer<typeof SelectAreaForAiInputSchema>): Promise<{ runId: string; code?: string }>
     updatePosition(input: z.infer<typeof UpdateArtboardPositionInputSchema>): Promise<{ ok: boolean }>
   }

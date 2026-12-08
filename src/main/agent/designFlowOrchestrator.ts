@@ -839,7 +839,7 @@ export class DesignFlowOrchestrator {
             '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
             '- Fly-UI automatically scaffolds `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, interactive React state (filters, tabs, toggles, mini-interactions), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
             '- Import icons offline from `lucide-react` (only real Lucide icon names); do NOT reference external http(s) scripts, CDNs, or external image URLs.',
-            '- Include `data-fly-loc="App.tsx:<line>:1"` and `data-el-kind="text|button|container"` with `<span className="editable-text">...</span>` on key headings and CTAs.',
+            '- Write clean standard React + Tailwind JSX without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
           ].join('\n')
         : effectiveArtifactEngine === 'static'
           ? [
@@ -847,7 +847,7 @@ export class DesignFlowOrchestrator {
               '- Zero external http/https <script>, <link>, or <img> dependencies.',
               '- Inline <style> binding CSS custom properties: --proj-accent, --proj-radius, --proj-font.',
               '- Inline <svg> graphics where icons/illustrations are used.',
-              '- Meaningful data-fly-loc="..." and data-el-kind="text|button|container" attributes with <span class="editable-text">...</span> on key headings/CTAs.',
+              '- Write clean semantic HTML without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
             ].join('\n')
           : [
               'ARTIFACT ENGINE: auto (choose the best fit for the user prompt & repo):',

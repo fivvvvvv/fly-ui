@@ -202,18 +202,63 @@ export interface ElementComputedSummary {
   color: string
   backgroundColor: string
   fontSize: number
+  fontFamily?: string
+  fontWeight?: string
   borderRadius: number
   paddingTop: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  boxShadow?: string
+  borderWidth?: number
+  borderColor?: string
+  imageSrc?: string
+  className?: string
   tagName: string
 }
 
 export interface SelectedElementInfo {
   artboardId: string
   loc: string
+  endLine?: number
   kind: 'text' | 'button' | 'dynamic' | 'container'
   expr?: string
+  textDynamic?: boolean
+  classDynamic?: boolean
+  srcDynamic?: boolean
+  inLoop?: boolean
+  textExpr?: string
+  classExpr?: string
   computed: ElementComputedSummary
   rect: SelectedElementRect
+}
+
+export interface SourceContextLine {
+  lineNumber: number
+  text: string
+  highlighted: boolean
+}
+
+export interface SourceContextResult {
+  ok: boolean
+  relPath: string
+  startLine: number
+  startCol: number
+  endLine: number
+  endCol: number
+  lines: SourceContextLine[]
+  snippet: string
+  textDynamic: boolean
+  classDynamic: boolean
+  srcDynamic: boolean
+  inLoop: boolean
+  textExpr?: string
+  classExpr?: string
+  error?: string
 }
 
 export type SkillSource = 'bundled' | 'skillhub.cn' | 'clawhub' | 'github' | 'local'

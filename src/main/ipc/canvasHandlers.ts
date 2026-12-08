@@ -3,10 +3,12 @@ import {
   ForkVariantInputSchema,
   ListArtboardsInputSchema,
   PatchElementInputSchema,
+  ReadSourceContextInputSchema,
   RollbackSnapshotInputSchema,
   SelectAreaForAiInputSchema,
   UpdateArtboardPositionInputSchema,
 } from '@shared/ipc/schemas'
+import { readArtboardSourceContext } from '../ast/sourceContextReader'
 import {
   type AgentRunController,
   type ResolvedIpcDependencies,
@@ -89,6 +91,20 @@ export function registerCanvasHandlers(
       }
     }
     return { ok: patched }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CANVAS_READ_SOURCE_CONTEXT, (_e, raw) => {
+    const input = parseOrThrow(ReadSourceContextInputSchema, raw)
+    const artboardDir = workspaceStore.getArtboardDir(input.projectId, input.artboardId)
+    const entry = workspaceStore
+      .listArtboards(input.projectId)
+      .find((item) => item.artboard.id === input.artboardId)
+    return readArtboardSourceContext({
+      artboardDir,
+      fallbackHtml: entry?.html,
+      loc: input.loc,
+      contextLines: input.contextLines,
+    })
   })
 
   ipcMain.handle(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, (_e, raw) => {

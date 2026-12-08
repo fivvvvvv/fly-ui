@@ -60,8 +60,14 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
   })
 
   it('escapes &, <, > and $-patterns safely in patchElementHtml and returns false for unknown loc', async () => {
+    const initialRes = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
+    const initialHtml = await initialRes.text()
+    const h1LocMatch = /<h1[^>]*data-fly-loc="(index\.html:\d+:\d+)"/.exec(initialHtml)
+    expect(h1LocMatch).not.toBeNull()
+    const h1Loc = h1LocMatch![1]
+
     const payload = `Price $1 & $' $$ <script>alert(1)</script>`
-    const ok = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', 'Hero.tsx:26:6', {
+    const ok = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', h1Loc, {
       text: payload,
     })
     expect(ok).toBe(true)
@@ -79,13 +85,32 @@ describe('StaticPreviewServer (127.0.0.1 Isolated Artboard Preview)', () => {
     expect(missing).toBe(false)
   })
 
-  it('never patches across element boundaries when target data-fly-loc lacks .editable-text', async () => {
-    const patchedDynamic = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', 'Hero.tsx:52:6', {
+  it('never patches dynamic elements or across element boundaries when legacy data-fly-loc lacks .editable-text', async () => {
+    const initialRes = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
+    const initialHtml = await initialRes.text()
+    const dynLocMatch = /data-el-kind="dynamic"[^>]*data-fly-loc="(index\.html:\d+:\d+)"|data-fly-loc="(index\.html:\d+:\d+)"[^>]*data-el-kind="dynamic"/.exec(
+      initialHtml,
+    )
+    expect(dynLocMatch).not.toBeNull()
+    const dynLoc = (dynLocMatch![1] ?? dynLocMatch![2])!
+
+    const patchedDynamic = server.patchElementHtml(DEMO_PROJECT_ID, 'ab-v1', dynLoc, {
       text: 'HIJACKED_NEXT_ELEMENT',
     })
     expect(patchedDynamic).toBe(false)
 
-    const res = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-v1/`)
+    server.registerArtboard({
+      projectId: DEMO_PROJECT_ID,
+      artboardId: 'ab-legacy-compat',
+      html: '<!DOCTYPE html><html><body><div data-fly-loc="Hero.tsx:52:6" data-el-kind="dynamic">Dynamic</div><div><span class="editable-text">0.8 ms</span></div></body></html>',
+    })
+    expect(
+      server.patchElementHtml(DEMO_PROJECT_ID, 'ab-legacy-compat', 'Hero.tsx:52:6', {
+        text: 'HIJACKED_NEXT_ELEMENT',
+      }),
+    ).toBe(false)
+
+    const res = await fetch(`${baseUrl}/artboard/${DEMO_PROJECT_ID}/ab-legacy-compat/`)
     const html = await res.text()
     expect(html).not.toContain('HIJACKED_NEXT_ELEMENT')
     expect(html).toContain('0.8 ms')

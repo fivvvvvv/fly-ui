@@ -60,21 +60,55 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     var textNode = el.querySelector('.editable-text') || el;
     var cs = window.getComputedStyle(el);
     var r = el.getBoundingClientRect();
+    var locEndAttr = el.getAttribute('data-fly-loc-end') || '';
+    var endLineParsed = parseInt(locEndAttr.split(':')[0] || '', 10);
+    var textDynamic = el.getAttribute('data-fly-text-dynamic') === 'true' || el.getAttribute('data-el-kind') === 'dynamic';
+    var classDynamic = el.getAttribute('data-fly-class-dynamic') === 'true';
+    var srcDynamic = el.getAttribute('data-fly-src-dynamic') === 'true';
+    var inLoop = el.getAttribute('data-fly-loop') === 'true';
+    var textExpr = el.getAttribute('data-fly-expr') || el.getAttribute('data-expr') || undefined;
+    var classExpr = el.getAttribute('data-fly-class-expr') || undefined;
+    var explicitKind = el.getAttribute('data-el-kind');
+    var tagLower = el.tagName.toLowerCase();
+    var resolvedKind = explicitKind || (textDynamic ? 'dynamic' : tagLower === 'button' ? 'button' : 'text');
+    var rawClassName = typeof el.className === 'string' ? el.className : (el.getAttribute('class') || '');
+    var cleanClassName = rawClassName.replace(/\\bfly-bridge-selected\\b/g, '').trim();
     post({
       type: 'FLY_ELEMENT_SELECTED',
       element: {
         artboardId: ARTBOARD_ID,
-        loc: el.getAttribute('data-fly-loc') || 'Unknown.tsx:1:1',
-        kind: el.getAttribute('data-el-kind') || 'text',
-        expr: el.getAttribute('data-expr') || undefined,
+        loc: el.getAttribute('data-fly-loc') || 'index.html:1:1',
+        endLine: isFinite(endLineParsed) && endLineParsed > 0 ? endLineParsed : undefined,
+        kind: resolvedKind,
+        expr: textExpr,
+        textDynamic: textDynamic,
+        classDynamic: classDynamic,
+        srcDynamic: srcDynamic,
+        inLoop: inLoop,
+        textExpr: textExpr,
+        classExpr: classExpr,
         computed: {
           text: (textNode.textContent || '').trim(),
           color: rgbToHex(cs.color),
           backgroundColor: rgbToHex(cs.backgroundColor),
           fontSize: Math.round(parseFloat(cs.fontSize) || 13),
+          fontFamily: cs.fontFamily || '',
+          fontWeight: String(cs.fontWeight || '400'),
           borderRadius: Math.round(parseFloat(cs.borderRadius) || 0),
           paddingTop: Math.round(parseFloat(cs.paddingTop) || 0),
-          tagName: el.tagName.toLowerCase()
+          paddingRight: Math.round(parseFloat(cs.paddingRight) || 0),
+          paddingBottom: Math.round(parseFloat(cs.paddingBottom) || 0),
+          paddingLeft: Math.round(parseFloat(cs.paddingLeft) || 0),
+          marginTop: Math.round(parseFloat(cs.marginTop) || 0),
+          marginRight: Math.round(parseFloat(cs.marginRight) || 0),
+          marginBottom: Math.round(parseFloat(cs.marginBottom) || 0),
+          marginLeft: Math.round(parseFloat(cs.marginLeft) || 0),
+          boxShadow: cs.boxShadow && cs.boxShadow !== 'none' ? cs.boxShadow : 'none',
+          borderWidth: Math.round(parseFloat(cs.borderTopWidth) || 0),
+          borderColor: rgbToHex(cs.borderTopColor),
+          imageSrc: tagLower === 'img' ? (el.getAttribute('src') || '') : undefined,
+          className: cleanClassName,
+          tagName: tagLower
         },
         rect: {
           left: r.left,
@@ -181,7 +215,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     } else if (msg.type === 'FLY_PATCH_ELEMENT' && msg.loc && msg.patch) {
       var el = document.querySelector('[data-fly-loc="' + CSS.escape(msg.loc) + '"]');
       if (!el) return;
-      if (typeof msg.patch.text === 'string' && el.getAttribute('data-el-kind') !== 'dynamic') {
+      if (typeof msg.patch.text === 'string' && el.getAttribute('data-el-kind') !== 'dynamic' && el.getAttribute('data-fly-text-dynamic') !== 'true') {
         var tn = el.querySelector('.editable-text') || el;
         tn.textContent = msg.patch.text;
       }

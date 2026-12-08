@@ -53,6 +53,7 @@ const flyApi: FlyApi = {
     forkVariant: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_FORK_VARIANT, input),
     rollbackSnapshot: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_ROLLBACK_SNAPSHOT, input),
     patchElement: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, input),
+    readSourceContext: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_READ_SOURCE_CONTEXT, input),
     selectAreaForAI: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, input),
     updatePosition: (input) => ipcRenderer.invoke(IPC_CHANNELS.CANVAS_UPDATE_POSITION, input),
   },
