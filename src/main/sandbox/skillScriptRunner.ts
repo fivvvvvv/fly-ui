@@ -19,6 +19,7 @@ export interface RunSkillScriptOptions {
   runId: string
   trustMode?: boolean
   autoInstallPython?: boolean
+  allowSystemPython?: boolean
   pythonMirrorUrl?: string
   pythonManager?: PythonRuntimeManager
   approvalManager?: SandboxApprovalManager
@@ -30,7 +31,7 @@ export interface RunSkillScriptOptions {
 
 export interface SkillScriptRunResult {
   ok: boolean
-  mode: 'python-l1' | 'ts-bm25-fallback' | 'l1-degraded'
+  mode: 'python-l1' | 'ts-bm25' | 'ts-bm25-fallback' | 'l1-degraded'
   stdout?: string
   stderr?: string
   hits?: Bm25SearchHit[]
@@ -58,7 +59,7 @@ function extractQueryFromArgs(args?: string[]): string {
   return terms.join(' ').trim()
 }
 
-function runBm25CsvFallback(
+export function searchSkillDataWithBm25(
   skillDir: string,
   query: string,
   limit = 5,
@@ -81,22 +82,66 @@ function runBm25CsvFallback(
 }
 
 /**
+ * Execute built-in TypeScript BM25 knowledge search directly as a first-class engine
+ * (used when a Design Skill ships CSV knowledge bases without a Python script).
+ */
+export function runBuiltinBm25Search(options: {
+  skillDir: string
+  query?: string
+  args?: string[]
+  category?: string
+  limit?: number
+}): SkillScriptRunResult {
+  const query = (options.query ?? extractQueryFromArgs(options.args)) || 'design'
+  const hits = searchSkillDataWithBm25(
+    options.skillDir,
+    query,
+    options.limit ?? 5,
+    options.category,
+  )
+  return {
+    ok: true,
+    mode: 'ts-bm25',
+    hits,
+    message: `已在内置 TypeScript BM25 引擎完成检索（命中 ${hits.length} 条记录）`,
+    messageEn: `Completed knowledge search with built-in TypeScript BM25 engine (${hits.length} hit(s))`,
+  }
+}
+
+/**
  * Execute a Design Skill's local Python script inside L1 SandboxExecutor,
- * automatically degrading to isomorphic TypeScript BM25 when supported or
+ * automatically falling back to isomorphic TypeScript BM25 when supported or
  * returning a clear bilingual L1 degradation result otherwise.
  */
 export async function runSkillScriptWithFallback(
   options: RunSkillScriptOptions,
 ): Promise<SkillScriptRunResult> {
+  const supportsBm25 =
+    options.skill.preset?.fallbackCapabilities?.includes('ts-bm25-csv-search') ?? false
+  const scriptPath = join(options.skill.skillDir, options.scriptRelPath)
+
+  // Built-in Design Skills (such as ui-ux-pro-max) ship CSV data with native TS BM25
+  // and no scripts/*.py; execute TS BM25 directly without spurious Python fallback notices.
+  if (!options.pythonManager && !existsSync(scriptPath) && supportsBm25) {
+    return runBuiltinBm25Search({
+      skillDir: options.skill.skillDir,
+      query: options.query,
+      args: options.args,
+      category: options.category,
+      limit: options.limit,
+    })
+  }
+
   const pythonManager =
     options.pythonManager ??
     new PythonRuntimeManager({
       userDataPath: options.userDataPath,
       mirrorBaseUrl: options.pythonMirrorUrl?.trim() || undefined,
+      allowSystemPython: options.allowSystemPython ?? true,
       env: options.hostEnv,
     })
 
-  let pythonPath = pythonManager.getInstalledPythonPath()
+  let pythonPath = pythonManager.resolveAvailablePythonPath()?.path ?? null
   let failureReason = ''
 
   if (!pythonPath && options.autoInstallPython) {
@@ -120,7 +165,8 @@ export async function runSkillScriptWithFallback(
       skillDir: options.skill.skillDir,
       userDataPath: options.userDataPath,
       trustMode: options.trustMode,
-      managedRuntimeBinDir: dirname(pythonPath),
+      managedRuntimeBinDir:
+        pythonPath.includes('/') || pythonPath.includes('\\') ? dirname(pythonPath) : undefined,
       defaultTimeoutMs: options.timeoutMs,
       hostEnv: options.hostEnv,
       requestPermission: options.approvalManager
@@ -128,7 +174,6 @@ export async function runSkillScriptWithFallback(
         : undefined,
     })
 
-    const scriptPath = join(options.skill.skillDir, options.scriptRelPath)
     if (existsSync(scriptPath)) {
       const execRes = await executor.executeScript({
         runtimeExecutable: pythonPath,
@@ -156,12 +201,9 @@ export async function runSkillScriptWithFallback(
     }
   }
 
-  const supportsBm25 =
-    options.skill.preset?.fallbackCapabilities?.includes('ts-bm25-csv-search') ?? false
-
   if (supportsBm25) {
     const query = (options.query ?? extractQueryFromArgs(options.args)) || 'design'
-    const hits = runBm25CsvFallback(
+    const hits = searchSkillDataWithBm25(
       options.skill.skillDir,
       query,
       options.limit ?? 5,

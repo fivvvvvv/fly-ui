@@ -2286,4 +2286,293 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       ),
     ).toThrow(ERROR_CODES.INVALID_PAYLOAD)
   })
+
+  it('rejects trivial single-line stub Artboards and incomplete variant counts in Stage 2, passes Design Brief spec into Stage 2, and never emits Python downgrade notices for ui-ux-pro-max', async () => {
+    let stage2Step = 0
+    let capturedStage2System = ''
+    let stubOnlyMode = false
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const toolMsgs = body.messages?.filter((m) => m.role === 'tool') ?? []
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        if (toolMsgs.length === 0) {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_s1_search',
+                        function: {
+                          name: 'search_skill_knowledge',
+                          arguments: JSON.stringify({ query: 'cobalt editorial', limit: 2 }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: JSON.stringify({
+                      title: '像素宠物门户',
+                      titleEn: 'Pixel Paws Arcade',
+                      summary: '8bit 像素宠物阵列、悬停帧动画与喂食计分板',
+                      summaryEn: '8-bit pixel pet roster with hover frames and feeding scoreboard',
+                      accent: '#2563EB',
+                      direction: 'hardware',
+                      variantCount: 2,
+                      knowledgeNotes: ['pal-cobalt-paper: #2563EB / #FAF9F6'],
+                    }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        }
+      } else {
+        capturedStage2System = sysMsg
+        stage2Step += 1
+        if (toolMsgs.length === 0) {
+          // First attempt returns a trivial blank-whiteboard stub like `test2`
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `call_stub_${stage2Step}`,
+                        function: {
+                          name: 'write_artboard_files',
+                          arguments: JSON.stringify({
+                            artboards: [
+                              {
+                                title: '像素宠物门户',
+                                titleEn: 'Pixel Pet Portal',
+                                themeMode: 'light',
+                                artifactTier: 'app-runtime',
+                                files: {
+                                  'src/App.tsx':
+                                    'export default function App() {\n  return <div className="p-10 text-2xl font-bold">Pixel Paw</div>;\n}',
+                                },
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else if (!stubOnlyMode && toolMsgs.some((m) => m.content.includes('INVALID_PAYLOAD'))) {
+          const alreadyValid = toolMsgs.some((m) => m.content.includes('"ok":true'))
+          if (!alreadyValid) {
+            // After stub rejection, LLM recovers with 2 complete interactive React Artboards
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: `call_recover_${stage2Step}`,
+                          function: {
+                            name: 'write_artboard_files',
+                            arguments: JSON.stringify({
+                              artboards: [
+                                {
+                                  title: '像素宠物门户 · 日间街机',
+                                  titleEn: 'Pixel Paws Arcade · Light',
+                                  themeMode: 'light',
+                                  artifactTier: 'app-runtime',
+                                  files: {
+                                    'src/App.tsx': `import { useState } from 'react'\nimport { Sparkles, Heart } from 'lucide-react'\nexport default function App() {\n  const [score, setScore] = useState(120)\n  return (\n    <main className="min-h-screen p-6 bg-[var(--proj-bg)] text-[var(--proj-text)]">\n      <header className="flex items-center justify-between border-b pb-4">\n        <h1 data-fly-loc="App.tsx:7:8" data-el-kind="text" className="text-2xl font-bold"><span className="editable-text">Pixel Paws Arcade</span></h1>\n        <button type="button" onClick={() => setScore((s) => s + 10)} className="px-4 py-2 bg-[var(--proj-accent)] text-white rounded flex items-center gap-2"><Sparkles className="w-4 h-4" />Feed ({score})</button>\n      </header>\n      <section className="mt-6 grid grid-cols-2 gap-4"><div className="p-4 border rounded"><Heart className="w-4 h-4" />Mochi</div><div className="p-4 border rounded">Bolt</div></section>\n    </main>\n  )\n}`,
+                                  },
+                                },
+                                {
+                                  title: '像素宠物门户 · 暗房街机',
+                                  titleEn: 'Pixel Paws Arcade · Dark',
+                                  variantLabel: 'Variant',
+                                  themeMode: 'dark',
+                                  artifactTier: 'app-runtime',
+                                  files: {
+                                    'src/App.tsx': `import { useState } from 'react'\nimport { Gamepad2 } from 'lucide-react'\nexport default function App() {\n  const [level, setLevel] = useState(3)\n  return (\n    <main className="min-h-screen p-6 bg-slate-950 text-slate-100">\n      <header className="flex items-center justify-between border-b border-slate-800 pb-4">\n        <h1 data-fly-loc="App.tsx:7:8" data-el-kind="text" className="text-2xl font-bold"><span className="editable-text">Pixel Paws Night</span></h1>\n        <button type="button" onClick={() => setLevel((l) => l + 1)} className="px-4 py-2 bg-blue-600 text-white rounded flex items-center gap-2"><Gamepad2 className="w-4 h-4" />Level {level}</button>\n      </header>\n      <section className="mt-6 grid grid-cols-2 gap-4"><div className="p-4 border border-slate-800 rounded">Nori</div><div className="p-4 border border-slate-800 rounded">Pip</div></section>\n    </main>\n  )\n}`,
+                                  },
+                                },
+                              ],
+                            }),
+                          },
+                        },
+                      ],
+                    },
+                    finish_reason: 'tool_calls',
+                  },
+                ],
+              })}\n\n`,
+            )
+          } else {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      content: JSON.stringify({
+                        summary: '已生成 2 个完整交互 Artboard',
+                        summaryEn: 'Generated 2 full interactive Artboards',
+                      }),
+                    },
+                    finish_reason: 'stop',
+                  },
+                ],
+              })}\n\n`,
+            )
+          }
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: JSON.stringify({
+                      summary: 'Unable to produce more',
+                      summaryEn: 'Unable to produce more',
+                    }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        }
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const llmUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:stub-guard-arch',
+        plaintext: 'sk-stub-guard',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Stub Guard Architect',
+        baseUrl: llmUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:stub-guard-arch',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Stub Guard Project',
+        mode: 'standalone',
+        activeSkillSlug: 'ui-ux-pro-max',
+      })
+
+      // 1) Stage 1 + Stage 2 recovery: no fallback/降级 runtime_progress, brief spec passed to Stage 2, stub rejected & recovered
+      const s1 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: '帮我设计一个像素风宠物门户网站',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        briefEv = events.find((e) => e.runId === s1.runId && e.type === 'brief')
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.brief).toBeDefined()
+      expect(
+        events.some(
+          (e) =>
+            e.runId === s1.runId &&
+            e.type === 'runtime_progress' &&
+            e.runtimeProgress?.stage === 'fallback',
+        ),
+      ).toBe(false)
+
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'hardware',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+      let completeEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        completeEv = events.find((e) => e.runId === s2.runId && e.type === 'complete')
+        if (completeEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(completeEv).toBeDefined()
+      expect(capturedStage2System).toContain('8bit 像素宠物阵列')
+      expect(capturedStage2System).toContain('pal-cobalt-paper')
+
+      const created = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).filter((a) => a.id.startsWith('ab-gen-'))
+      expect(created).toHaveLength(2)
+
+      // 2) If LLM refuses to recover from stub, Stage 2 must fail loudly instead of committing a blank whiteboard as DONE
+      stubOnlyMode = true
+      const s2Fail = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'hardware',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+      let errEv: AgentStreamEvent | undefined
+      const d3 = Date.now() + 5000
+      while (Date.now() < d3) {
+        errEv = events.find((e) => e.runId === s2Fail.runId && e.type === 'error')
+        if (errEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(errEv).toBeDefined()
+      expect(events.some((e) => e.runId === s2Fail.runId && e.type === 'complete')).toBe(false)
+      const afterFail = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).filter((a) => a.id.startsWith('ab-gen-'))
+      expect(afterFail).toHaveLength(2)
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
 })

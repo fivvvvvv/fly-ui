@@ -1,14 +1,16 @@
+import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { isHttpOrHttpsUrl } from '@shared/constants/workbench'
 import type { AgentStreamEvent, PythonRuntimeProgress } from '@shared/types/domain'
 import { extractZipBufferSafe } from '../utils/zipArchive'
@@ -30,8 +32,14 @@ export interface PythonRuntimeManagerOptions {
   arch?: string
   mirrorBaseUrl?: string
   manifestUrl?: string
+  allowSystemPython?: boolean
   fetchImpl?: typeof fetch
   env?: NodeJS.ProcessEnv
+}
+
+export interface ResolvedPythonExecutable {
+  path: string
+  source: 'managed' | 'bundled' | 'system'
 }
 
 export interface PythonInstallResult {
@@ -59,6 +67,8 @@ export class PythonRuntimeManager {
   private readonly arch: string
   private readonly mirrorBaseUrl: string
   private readonly manifestUrl?: string
+  private readonly allowSystemPython: boolean
+  private readonly env: NodeJS.ProcessEnv
   private readonly fetchImpl: typeof fetch
 
   constructor(options: PythonRuntimeManagerOptions) {
@@ -66,12 +76,18 @@ export class PythonRuntimeManager {
     this.platform = options.platform ?? process.platform
     this.arch = options.arch ?? process.arch
     const env = options.env ?? process.env
+    this.env = env
     this.mirrorBaseUrl = (
       options.mirrorBaseUrl ??
       env.FLY_UI_PYTHON_MIRROR_URL ??
       DEFAULT_PYTHON_MIRROR_URL
     ).replace(/\/+$/, '')
     this.manifestUrl = options.manifestUrl
+    // When callers explicitly pass an isolated test mirror/manifest URL without opting in,
+    // keep host Python fallback disabled so offline fallback tests stay deterministic.
+    this.allowSystemPython =
+      options.allowSystemPython ??
+      (!options.mirrorBaseUrl && !options.manifestUrl)
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
   }
 
@@ -79,15 +95,16 @@ export class PythonRuntimeManager {
     return join(this.userDataPath, 'runtimes', 'python', `${this.platform}-${this.arch}`)
   }
 
-  getInstalledPythonPath(): string | null {
-    const runtimeDir = this.getRuntimeDir()
+  private resolveRuntimeExeInDir(runtimeDir: string): string | null {
     const metaPath = join(runtimeDir, '.flyui-runtime-meta.json')
-    if (!existsSync(metaPath)) return null
-
     let meta: RuntimeMetaFile | null = null
-    try {
-      meta = JSON.parse(readFileSync(metaPath, 'utf8')) as RuntimeMetaFile
-    } catch {
+    if (existsSync(metaPath)) {
+      try {
+        meta = JSON.parse(readFileSync(metaPath, 'utf8')) as RuntimeMetaFile
+      } catch {
+        return null
+      }
+    } else {
       return null
     }
 
@@ -102,6 +119,105 @@ export class PythonRuntimeManager {
         return candidate
       }
     }
+    return null
+  }
+
+  getInstalledPythonPath(): string | null {
+    return this.resolveRuntimeExeInDir(this.getRuntimeDir())
+  }
+
+  getBundledPythonPath(): string | null {
+    const platformArch = `${this.platform}-${this.arch}`
+    const bundledRoots = [
+      process.resourcesPath ? join(process.resourcesPath, 'runtimes', 'python', platformArch) : '',
+      resolve(process.cwd(), 'resources', 'runtimes', 'python', platformArch),
+    ].filter(Boolean)
+
+    for (const dir of bundledRoots) {
+      const fromMeta = this.resolveRuntimeExeInDir(dir)
+      if (fromMeta) return fromMeta
+      const directCandidates = [
+        join(dir, 'bin', this.platform === 'win32' ? 'python.exe' : 'python3'),
+        join(dir, this.platform === 'win32' ? 'python.exe' : 'python3'),
+      ]
+      for (const exe of directCandidates) {
+        if (existsSync(exe)) return exe
+      }
+    }
+    return null
+  }
+
+  private resolveSystemPythonPath(): string | null {
+    const candidates: string[] = []
+    if (this.platform === 'win32') {
+      const localAppData = this.env.LOCALAPPDATA
+      if (localAppData) {
+        const pyRoot = join(localAppData, 'Programs', 'Python')
+        if (existsSync(pyRoot)) {
+          try {
+            for (const entry of readdirSync(pyRoot)) {
+              candidates.push(join(pyRoot, entry, 'python.exe'))
+            }
+          } catch {
+            // ignore inaccessible dir
+          }
+        }
+      }
+      const whereRes = spawnSync('where.exe', ['python'], {
+        encoding: 'utf8',
+        timeout: 2000,
+        windowsHide: true,
+      })
+      if (whereRes.status === 0 && whereRes.stdout) {
+        for (const line of whereRes.stdout.split(/\r?\n/)) {
+          const trimmed = line.trim()
+          if (trimmed && !trimmed.toLowerCase().includes('windowsapps')) {
+            candidates.push(trimmed)
+          }
+        }
+      }
+    } else {
+      candidates.push(
+        '/opt/homebrew/bin/python3',
+        '/usr/local/bin/python3',
+        '/usr/bin/python3',
+      )
+    }
+
+    for (const candidate of candidates) {
+      if ((candidate.includes('/') || candidate.includes('\\')) && !existsSync(candidate)) {
+        continue
+      }
+      const probe = spawnSync(candidate, ['--version'], {
+        timeout: 2000,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      if (probe.status === 0) {
+        return candidate
+      }
+    }
+    return null
+  }
+
+  /**
+   * Resolve the best available Python executable without mutating host PATH:
+   * 1) Managed portable Python in userDataPath,
+   * 2) App-bundled Python runtime in resources/runtimes/python/,
+   * 3) Verified read-only system Python executed strictly inside L1 SandboxExecutor.
+   */
+  resolveAvailablePythonPath(): ResolvedPythonExecutable | null {
+    const managed = this.getInstalledPythonPath()
+    if (managed) return { path: managed, source: 'managed' }
+
+    const bundled = this.getBundledPythonPath()
+    if (bundled) return { path: bundled, source: 'bundled' }
+
+    if (this.allowSystemPython) {
+      const system = this.resolveSystemPythonPath()
+      if (system) return { path: system, source: 'system' }
+    }
+
     return null
   }
 

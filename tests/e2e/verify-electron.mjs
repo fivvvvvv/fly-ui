@@ -146,6 +146,7 @@ function startLoopbackLlmStub() {
 
       const isPhase3App = String(userMsg).includes('PHASE3_APP_RUNTIME')
       const isPhase3Repo = String(userMsg).includes('PHASE3_MOUNTED_REPO_BRIEF')
+      const isPhase3SourceTreeBrief = String(userMsg).includes('PHASE3_SOURCE_TREE')
       const briefJson = JSON.stringify(
         isPhase3App
           ? {
@@ -157,7 +158,17 @@ function startLoopbackLlmStub() {
               direction: 'hardware',
               variantCount: 2,
             }
-          : isPhase3Repo
+          : isPhase3SourceTreeBrief
+            ? {
+                title: 'SwiftUI 音频控制卡',
+                titleEn: 'SwiftUI Audio Control Card',
+                summary: '生成原生 SwiftUI 代码树与设计说明文档',
+                summaryEn: 'Native SwiftUI source tree and design spec',
+                accent: '#2563EB',
+                direction: 'hardware',
+                variantCount: 1,
+              }
+            : isPhase3Repo
             ? {
                 title: 'Mounted Repo 组件方案',
                 titleEn: 'Mounted Repo Component Brief',

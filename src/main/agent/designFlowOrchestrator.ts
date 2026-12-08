@@ -20,12 +20,13 @@ import { inspectLocalRepo } from '../project/repoInspector'
 import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import { SandboxExecutor } from '../sandbox/sandboxExecutor'
 import { isPathWithin, SandboxPolicyEngine } from '../sandbox/sandboxPolicy'
-import { runSkillScriptWithFallback } from '../sandbox/skillScriptRunner'
+import { runBuiltinBm25Search, runSkillScriptWithFallback } from '../sandbox/skillScriptRunner'
 import { loadInstalledSkillPackages, type LoadedSkillPackage } from '../skill/skillLoader'
 import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import {
   assembleArtboardItem,
+  detectStubArtboardIssue,
   parseWriteArtboardFilesToolArgs,
   type StagedArtboardItem,
 } from './artifactAssembler'
@@ -104,6 +105,7 @@ export class DesignFlowOrchestrator {
     project: ProjectMeta
     skill: LoadedSkillPackage | null
     signal: AbortSignal
+    includeShellCommand?: boolean
   }): ReActToolHandler[] {
     const { project, skill, runId } = params
     const policy = new SandboxPolicyEngine({
@@ -207,6 +209,20 @@ export class DesignFlowOrchestrator {
             const query = typeof args.query === 'string' ? args.query : 'design'
             const category = typeof args.category === 'string' ? args.category : undefined
             const limit = typeof args.limit === 'number' ? Math.min(10, Math.max(1, args.limit)) : 5
+            const searchScriptAbs = join(skill.skillDir, 'scripts', 'search.py')
+            const supportsCsvBm25 =
+              Boolean(skill.preset?.fallbackCapabilities?.includes('ts-bm25-csv-search')) ||
+              existsSync(join(skill.skillDir, 'data'))
+            if (!existsSync(searchScriptAbs) && supportsCsvBm25) {
+              return JSON.stringify(
+                runBuiltinBm25Search({
+                  skillDir: skill.skillDir,
+                  query,
+                  category,
+                  limit,
+                }),
+              )
+            }
             const prefs = this.deps.database.getPreferences()
             const configuredMirrorUrl =
               prefs.pythonMirrorUrl?.trim() ||
@@ -223,6 +239,7 @@ export class DesignFlowOrchestrator {
               runId,
               trustMode: this.getTrustMode(),
               autoInstallPython: Boolean(configuredMirrorUrl),
+              allowSystemPython: !configuredMirrorUrl,
               pythonMirrorUrl: configuredMirrorUrl,
               approvalManager: this.deps.approvalManager,
               emitEvent: this.deps.emitEvent,
@@ -235,7 +252,8 @@ export class DesignFlowOrchestrator {
       }
     }
 
-    tools.push({
+    if (params.includeShellCommand !== false) {
+      tools.push({
       definition: {
         name: 'run_sandbox_command',
         description:
@@ -270,7 +288,8 @@ export class DesignFlowOrchestrator {
         })
         return JSON.stringify(res)
       },
-    })
+      })
+    }
 
     return tools
   }
@@ -734,6 +753,12 @@ export class DesignFlowOrchestrator {
           const parsedItems = parseWriteArtboardFilesToolArgs(args, effectiveProjectTokens, {
             requestedEngine: effectiveArtifactEngine,
           })
+          for (const item of parsedItems) {
+            const stubIssue = detectStubArtboardIssue(item, targetMode)
+            if (stubIssue) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${stubIssue}`)
+            }
+          }
           if (
             parsedItems.length === 1 &&
             stagedFiles.length > 0 &&
@@ -745,15 +770,23 @@ export class DesignFlowOrchestrator {
             stagedFiles.push(...parsedItems.slice(0, 3))
           }
           lastSecurityOrValidationError = null
+          const remainingCount =
+            targetMode === 'iterate'
+              ? 0
+              : Math.max(0, effectiveVariantCount - stagedFiles.length)
           return JSON.stringify({
             ok: true,
             stagedCount: stagedFiles.length,
+            requiredCount: targetMode === 'iterate' ? 1 : effectiveVariantCount,
+            remainingCount,
             tiers: stagedFiles.map((s) => s.artifactTier),
           })
         } catch (err) {
           const errorObj = err instanceof Error ? err : new Error(String(err))
           lastSecurityOrValidationError = errorObj
-          stagedFiles.length = 0
+          if (errorObj.message.includes(ERROR_CODES.SECURITY_VIOLATION)) {
+            stagedFiles.length = 0
+          }
           return JSON.stringify({
             ok: false,
             error: errorObj.message,
@@ -767,6 +800,7 @@ export class DesignFlowOrchestrator {
       project,
       skill,
       signal: params.signal,
+      includeShellCommand: false,
     })
 
     let targetContextSnippet = ''
@@ -803,7 +837,7 @@ export class DesignFlowOrchestrator {
         ? [
             'ARTIFACT ENGINE: app-runtime (React 19 + Tailwind CSS v4 + lucide-react multi-file project).',
             '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
-            '- Fly-UI automatically scaffolds `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — keep code crisp, production-grade, and concise.',
+            '- Fly-UI automatically scaffolds `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, interactive React state (filters, tabs, toggles, mini-interactions), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
             '- Import icons offline from `lucide-react` (only real Lucide icon names); do NOT reference external http(s) scripts, CDNs, or external image URLs.',
             '- Include `data-fly-loc="App.tsx:<line>:1"` and `data-el-kind="text|button|container"` with `<span className="editable-text">...</span>` on key headings and CTAs.',
           ].join('\n')
@@ -827,18 +861,28 @@ export class DesignFlowOrchestrator {
       ? `Active SKILL.md Guidance (already loaded — call write_artboard_files directly):\n${skill.document.body.slice(0, 3000)}`
       : ''
 
+    const briefSpecLines = [
+      brief?.title ? `Design Brief Title: ${brief.title}${brief.titleEn ? ` (${brief.titleEn})` : ''}` : '',
+      brief?.summary ? `Design Brief Spec: ${brief.summary}` : '',
+      brief?.summaryEn ? `Design Brief Spec (EN): ${brief.summaryEn}` : '',
+      brief?.knowledgeNotes && brief.knowledgeNotes.length > 0
+        ? `Synthesized Knowledge Notes:\n- ${brief.knowledgeNotes.join('\n- ')}`
+        : '',
+    ].filter(Boolean)
+
     const stage2SystemPrompt = [
       `You are Fly-UI Stage 2 Artifact Generator for Design Skill "${skillSlug}".`,
       inlineStage2Skill,
       `Direction: ${effectiveDirection}. Accent: ${effectiveAccent}. Variant Count: ${effectiveVariantCount}. Artifact Engine: ${effectiveArtifactEngine}.`,
       `Control Values: ${JSON.stringify(effectiveControlValues)}.`,
       `Project Tokens: ${JSON.stringify(effectiveProjectTokens)}.`,
+      ...briefSpecLines,
       brief?.visionSummary ? `Visual Reference Notes: ${brief.visionSummary}` : '',
       targetMode === 'iterate'
         ? `ITERATE MODE (tier=${targetTierHint || effectiveArtifactEngine}): Update the existing Artboard${targetLoc ? ` focusing on data-fly-loc="${targetLoc}"` : ''}. Existing Artboard Source:\n${targetContextSnippet}`
-        : `NEW ARTBOARD MODE: Generate ${effectiveVariantCount} cohesive, distinct Artboard(s) (item 1 primary, items 2..3 Variants).`,
+        : `NEW ARTBOARD MODE: Generate ALL ${effectiveVariantCount} cohesive, distinct Artboard(s) (item 1 primary, items 2..${effectiveVariantCount} Variants) with complete, richly interactive multi-section UI. NEVER write a placeholder, stub, or single-element skeleton.`,
       engineRequirementBlock,
-      'Call write_artboard_files immediately in your first turn (with `{ artboards: [...] }` or `{ files: [...] }`) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.',
+      `Call write_artboard_files immediately in your first turn with all ${targetMode === 'iterate' ? 1 : effectiveVariantCount} complete Artboard(s) ({ artboards: [...] }) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.`,
     ]
       .filter(Boolean)
       .join('\n')
@@ -906,13 +950,20 @@ export class DesignFlowOrchestrator {
         if (typeof parsed.summaryEn === 'string') summaryEn = parsed.summaryEn
         if (finalItems.length === 0) {
           const validated = Stage2OutputSchema.parse(parsed)
-          finalItems = validated.artboards
+          const assembledItems = validated.artboards
             .slice(0, effectiveVariantCount)
             .map((ab, idx) =>
               assembleArtboardItem(ab, idx, effectiveProjectTokens, {
                 requestedEngine: effectiveArtifactEngine,
               }),
             )
+          for (const item of assembledItems) {
+            const stubIssue = detectStubArtboardIssue(item, targetMode)
+            if (stubIssue) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${stubIssue}`)
+            }
+          }
+          finalItems = assembledItems
         }
       } catch (err) {
         if (finalItems.length === 0) {
@@ -933,6 +984,20 @@ export class DesignFlowOrchestrator {
         throw lastSecurityOrValidationError
       }
       throw new Error('Stage 2 produced zero Artboards')
+    }
+
+    if (targetMode === 'new') {
+      for (const item of finalItems) {
+        const stubIssue = detectStubArtboardIssue(item, targetMode)
+        if (stubIssue) {
+          throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${stubIssue}`)
+        }
+      }
+      if (finalItems.length < effectiveVariantCount) {
+        throw new Error(
+          `${ERROR_CODES.INVALID_PAYLOAD}: Stage 2 generated ${finalItems.length} of ${effectiveVariantCount} requested Artboard(s)`,
+        )
+      }
     }
 
     if (targetMode === 'iterate') {

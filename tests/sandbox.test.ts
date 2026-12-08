@@ -875,4 +875,69 @@ describe('Renderer Permission Prompt Queue & Bilingual i18n Keys', () => {
       expect(resources.en.translation[key].length).toBeGreaterThan(0)
     }
   })
+
+  it('runs built-in CSV BM25 skills directly without emitting Python fallback/downgrade notices, and resolves built-in/host Python safely in L1 sandbox', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'fly-ui-builtin-py-'))
+    try {
+      const userDataDir = join(tmp, 'userdata')
+      const projDir = join(tmp, 'proj')
+      mkdirSync(userDataDir, { recursive: true })
+      mkdirSync(projDir, { recursive: true })
+
+      const packages = loadInstalledSkillPackages({
+        userSkillsDir: join(tmp, 'user-skills'),
+      })
+      const uiUxPkg = packages.find((p) => p.summary.slug === 'ui-ux-pro-max')!
+      expect(uiUxPkg).toBeDefined()
+
+      const events: AgentStreamEvent[] = []
+      const res = await runSkillScriptWithFallback({
+        skill: uiUxPkg,
+        scriptRelPath: 'scripts/search.py',
+        query: 'editorial cobalt paper',
+        limit: 3,
+        projectDir: projDir,
+        userDataPath: userDataDir,
+        runId: 'run-builtin-bm25',
+        autoInstallPython: false,
+        emitEvent: (ev) => events.push(ev),
+      })
+
+      expect(res.ok).toBe(true)
+      expect(res.mode).toBe('ts-bm25')
+      expect(res.hits?.length).toBeGreaterThan(0)
+      expect(res.message).not.toContain('降级')
+      expect(res.messageEn.toLowerCase()).not.toContain('degrad')
+      expect(events.some((e) => e.runtimeProgress?.stage === 'fallback')).toBe(false)
+
+      // When a skill DOES ship scripts/search.py, built-in/host Python runs inside L1 SandboxExecutor
+      const mgr = new PythonRuntimeManager({ userDataPath: userDataDir })
+      const resolved = mgr.resolveAvailablePythonPath()
+      if (resolved) {
+        const pySkillDir = join(tmp, 'py-skill')
+        mkdirSync(join(pySkillDir, 'scripts'), { recursive: true })
+        writeFileSync(
+          join(pySkillDir, 'scripts', 'search.py'),
+          'import os, sys\nprint("PY_SANDBOX_OK:" + (os.environ.get("OPENAI_API_KEY") or "STRIPPED"))\n',
+          'utf8',
+        )
+        const pyEvents: AgentStreamEvent[] = []
+        const pyRes = await runSkillScriptWithFallback({
+          skill: { ...uiUxPkg, skillDir: pySkillDir },
+          scriptRelPath: 'scripts/search.py',
+          projectDir: projDir,
+          userDataPath: userDataDir,
+          runId: 'run-builtin-py-l1',
+          hostEnv: { ...process.env, OPENAI_API_KEY: 'sk-secret-must-strip' },
+          emitEvent: (ev) => pyEvents.push(ev),
+        })
+        expect(pyRes.ok).toBe(true)
+        expect(pyRes.mode).toBe('python-l1')
+        expect(pyRes.stdout).toContain('PY_SANDBOX_OK:STRIPPED')
+        expect(pyEvents.some((e) => e.runtimeProgress?.stage === 'fallback')).toBe(false)
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })

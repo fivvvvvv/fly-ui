@@ -457,3 +457,64 @@ export function parseWriteArtboardFilesToolArgs(
     ),
   ]
 }
+
+const APP_RUNTIME_SCAFFOLD_PATHS = new Set([
+  'index.html',
+  'src/main.tsx',
+  'src/main.jsx',
+  'main.tsx',
+  'main.jsx',
+  'src/index.css',
+  'index.css',
+])
+
+const TRIVIAL_SINGLE_ELEMENT_JSX_RE =
+  /return\s*\(?\s*<(div|main|section|header|h1|h2|p|span)\b[^>]*>[^<>]{0,80}<\/\1>\s*;?\s*\)?/i
+
+/**
+ * Detect blank/placeholder stub Artboards generated in `new` mode so Stage 2
+ * rejects empty whiteboards instead of persisting them as DONE.
+ */
+export function detectStubArtboardIssue(
+  item: StagedArtboardItem,
+  targetMode: 'new' | 'iterate',
+): string | null {
+  if (targetMode !== 'new') return null
+
+  if (item.artifactTier === 'app-runtime') {
+    const files = item.files ?? {}
+    const userEntries = Object.entries(files).filter(
+      ([rel]) => !APP_RUNTIME_SCAFFOLD_PATHS.has(rel.toLowerCase()),
+    )
+    if (userEntries.length === 0) {
+      return `Artboard "${item.title}" has no user source files (only scaffold files)`
+    }
+    if (userEntries.length === 1) {
+      const source = userEntries[0][1].trim()
+      const hasImport = /\bimport\b/.test(source)
+      const tagMatches = source.match(/<[a-zA-Z][a-zA-Z0-9.]*\b/g) ?? []
+      if (
+        source.length < 150 &&
+        !hasImport &&
+        (tagMatches.length <= 2 || TRIVIAL_SINGLE_ELEMENT_JSX_RE.test(source))
+      ) {
+        return `Artboard "${item.title}" contains only a minimal placeholder/stub (${source.length} chars). Write a complete, interactive multi-section React + Tailwind UI implementing the Design Brief.`
+      }
+    }
+    return null
+  }
+
+  if (item.artifactTier === 'static') {
+    const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(item.html)
+    const bodyContent = (bodyMatch ? bodyMatch[1] : item.html)
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .trim()
+    const tagMatches = bodyContent.match(/<[a-zA-Z][a-zA-Z0-9-]*\b/g) ?? []
+    if (bodyContent.length < 80 && tagMatches.length <= 2) {
+      return `Artboard "${item.title}" static HTML body is empty or a trivial placeholder (${bodyContent.length} chars). Write a complete, self-contained HTML UI implementing the Design Brief.`
+    }
+  }
+
+  return null
+}
