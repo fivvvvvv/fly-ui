@@ -599,7 +599,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
   const fontFamilyFieldId = useId()
   const fontWeightFieldId = useId()
   const imgAssetSelectId = useId()
-  const radiusRangeId = useId()
 
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
   const inspectorTab = useWorkbenchStore((s) => s.inspectorTab)
