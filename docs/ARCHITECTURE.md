@@ -3,7 +3,7 @@
 > **文档状态**：V1.1 定稿（系统架构 + UI 设计系统 + 原型 V2 完全同步版）  
 > **定位**：面向普通用户、设计师与开发者的 Local-first 桌面级 **Design Skill Studio**  
 > **目标平台**：macOS & Windows（Electron 跨平台桌面端）  
-> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) / [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
+> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) / [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) / [ADR 0006](./adr/0006-zero-pollution-preview-instrumentation-and-format-preserving-ast-patching.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
 
 ---
 
@@ -111,7 +111,7 @@ Electron 原生 `WebContentsView` 属于操作系统级原生视图，永远叠�
 | `project:*` | 项目与挂载仓生命周期 | `create`、`open`、`mountRepo`、`listRecent`、`getMeta`、`updateTokens`、`pickDirectory` |
 | `skill:*` | Skill 管理与市场拉取 | `listInstalled`、`switchActive`、`searchHub`、`install`、`importLocal`、`update`、`uninstall`、`pickImportSource` |
 | `agent:*` | 设计流编排与流式对话 | `startBrief`、`confirmBrief`、`sendPrompt`、`cancelRun`、`resolvePermission`、`getSession`、`onStreamEvent`（推送阶段/简报/切备/L2 审批/进度） |
-| `canvas:*` | 画板、预览与双向同步 | `listArtboards`、`forkVariant`、`rollbackSnapshot`、`patchElement`、`selectAreaForAI`、`updatePosition` |
+| `canvas:*` | 画板、预览与双向同步 | `listArtboards`、`forkVariant`、`rollbackSnapshot`、`patchElement`、`restoreSource`、`readSourceContext`、`selectAreaForAI`、`updatePosition` |
 | `cdp:*` | 离屏 CDP 观测与自检 | `capturePng`、`runVisualAudit`、`inspectComputedStyles` |
 | `mcp:*` | MCP 宿主与 OAuth 授权 | `listServers`、`addServer`、`connectFigmaOAuth`、`callTool`、`getFigmaQuotaHint` |
 | `export:*` | 多格式统一导出 | `toPng`、`toSvg`、`toFigmaMcp`、`toProjectZip`、`writeBackToRepo` |
@@ -270,23 +270,31 @@ Fly-UI 不限制 **Design Skill** 输出单一格式，由 `ArtifactDetector` �
 
 ### 5.3 源码双向同步机制（零污染插桩 + AST 精准写回）
 
+依据 [ADR 0006](./adr/0006-zero-pollution-preview-instrumentation-and-format-preserving-ast-patching.md)，Fly-UI 通过双解析器预览期内存插桩、格式无损区间 **Direct Patch** 与精准局部 **Scoped Iteration** 实现全链路零污染源码双向同步：
+
 ```mermaid
 flowchart LR
-  Source["磁盘真实源码 (HTML / TSX / JSX / Vue)"] -->|"仅预览期注入"| Instrument["源码插桩插件 (HTML Parser / Vite SWC-Babel)"]
-  Instrument -->|"附加 data-fly-loc=file:line:col"| PreviewDOM["iframe 实时渲染 DOM"]
-  PreviewDOM -->|"用户点击元素并修改属性"| Inspector["右侧可视化属性检查器"]
-  Inspector -->|"判断节点类型"| Branch{"是否静态可确定 AST 节点?"}
-  Branch -->|"是 (静态文案 / Tailwind 类 / 内联样式 / img src)"| AstPatch["AST 精准 Patch (保留原有代码缩进与格式)"]
-  Branch -->|"否 (动态表达式如 {item.title} / 条件样式)"| AiPatch["提示并一键委派 fast 模型定点修改"]
+  Source["磁盘真实源码 (index.html / src/**/*.tsx)"] -->|"仅预览期内存注入"| Instrument["双解析器插桩 (parse5 / Vite Babel + magic-string)"]
+  Instrument -->|"附加 Source Locator (data-fly-loc=relPath:line:col)"| PreviewDOM["iframe 实时渲染 DOM"]
+  PreviewDOM -->|"单点选中 / 拖拽框选 (Marquee)"| Inspector["右侧三标签检查器 / 就地 AI 指令框"]
+  Inspector -->|"AST 静态/动态判定"| Branch{"是否可静态确定 AST 节点?"}
+  Branch -->|"是 (静态文案 / Tailwind 类 / 内联样式 / img src)"| AstPatch["Direct Patch (magic-string + tailwind-merge, 返回 nextLoc)"]
+  Branch -->|"否 (Dynamic Guard: 动态表达式 / 三元类 / 框选区域)"| AiPatch["Scoped Iteration (fast Model Slot 精准上下文补丁)"]
   AstPatch --> Source
   AiPatch --> Source
-  Source -->|"导出工程 / 写回仓库 (跳过插桩)"| CleanExport["100% 零残留干净源码"]
+  Source -->|"导出工程 / 写回仓库 (跳过插桩)"| CleanExport["100% 零 Source Locator 干净源码"]
 ```
 
 **关键实现约定**：
-1. **属性直改覆盖的高频集合（V1）**：文本内容、文字颜色、背景色、字体与字号字重、内边距/外边距（Padding/Margin）、圆角（Radius）、阴影/边框、替换本地图片（自动拷入项目 `assets/`）；
-2. **Tailwind 冲突消解**：内置 Tailwind CSS 语义类合并器（如 `tailwind-merge` 思想）——将原 `bg-blue-500` 改为自定义色值时自动精准替换为 `bg-[#1E293B]` 而非无脑叠加冲突类；
-3. **动态节点保护**：若 AST 解析发现该元素文本是 `{props.title}` 或类名由三元表达式拼接，绝不破坏代码逻辑，而是在属性面板标出“动态绑定节点”，用户点击即可无缝转交轻量 AI 做定点源码更新。
+1. **双解析器零污染 Source Locator**：`static` HTML 在 **Preview Engine** 内存响应期由 `parse5` 注入 `index.html:<line>:<col>`；`app-runtime` 在单项目共享 Vite `flyMpaPlugin`（`enforce: 'pre'`）由 `@babel/parser` + `@babel/traverse` + `magic-string` 对 `artboardDir` 下全部 `.tsx`/`.jsx` 注入 `<relPosixPath>:<line>:<col>` 及动态特征标记；磁盘源码、**Snapshot** 与导出产物永不落盘 `data-fly-loc` 或 `.editable-text` 包装；**Mounted Repo** 外部 Dev Server 保持探索期只读基线。
+2. **高频属性 Direct Patch 与 Tailwind 语义合并**：
+   - 覆盖 V1 全套高频可视属性：文案、文字色、背景色、字体/字号/字重、Padding & Margin（统一/四向）、圆角、阴影预设、边框（线宽/色值）、以及 `<img>` 本地 `assets/` 换图；
+   - `app-runtime` 优先通过 `tailwind-merge` 语义替换静态 `className` 冲突类（如 `bg-blue-500` → `bg-[#1E293B]`、`p-4` → `p-[20px]`）；`static` HTML 已有 Tailwind 类则语义合并 `class`，否则精准合并内联 `style="..."`；
+   - 换图统一向源码写回干净相对路径 `./assets/<fileName>`，由 **Preview Engine** 在 `/artboard/<projectId>/<artboardId>/assets/<fileName>` 同源映射到项目资产目录，无缝对接 Phase 5B 离线源码包导出。
+3. **Dynamic Guard 与 `.map()` 列表规则**：AST 检测到节点文案含 `{expr}` 或 `className` 为三元/模板字符串/`clsx` 表达式时触发 **Dynamic Guard**，锁定对应高危直改入口并支持一键转入 **Scoped Iteration**；对于 `.map()` 循环体内的列表模板节点，锁定动态数据文案但允许直改静态共享样式类（同时提示“将同步应用到全部列表项”）。
+4. **字节级防抖无损 Undo/Redo 与 HMR `nextLoc` 重绑**：主进程 **Direct Patch** 返回修改前后精确文件状态及更新后的 **`nextLoc`**；连续拖拽/输入经 400–600ms 防抖合并为单步 `Undo/Redo`（字节级还原原始源码如 `bg-blue-500`，不刷爆 **Snapshot** 胶片条）；`app-runtime` 写盘触发 Vite HMR 后预览桥自动清理临时乐观样式并按 `nextLoc` 重新吸附选框。
+5. **框选与 Scoped Iteration 精准上下文改写**：支持工具切换（`M`）或 `Shift` + 画框内拖拽拉出局部蓝框选区（Marquee），收集命中顶层节点集合并按需走 **`fast` Model Slot**（未配置时回退 `architect`），仅注入命中文件精确行段上下文与 **Project Tokens**，优先通过精准局部补丁工具 `patch_artboard_source` 改写（复杂跨行重构可受控回退单文件合并更新），写盘前自动留存不可变前置 **Snapshot**。
+6. **三标签真实检查器**：`Style` 覆盖全套高频属性与 **Dynamic Guard**；`Tokens` 开放结构化 **Project Tokens**（6 组语义色、字体/字号、圆角、阴影）并实时同步写盘 `.fly-ui/tokens.json` 与 `src/index.css`；`Code` 通过只读 IPC 展示真实磁盘源码并精准高亮起止行范围（不内置重型在线编辑器）。
 
 ---
 
@@ -494,14 +502,18 @@ fly-ui/
 - **目标**：依据 [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) 将静态预览升级为单一 `127.0.0.1` 环回端口的统一 **Preview Engine**，完整落地 `ArtifactDetector`（`static` / `app-runtime` / `source-tree` 三类 **Artifact Tier**）与 `resources/preview-runtime/` 预热 React 19 + Tailwind v4 + Lucide 底座（单项目共享 Vite MPA 中间件与预优化缓存，支持多文件生成与 HMR）；实现 **Mounted Repo**（`mode: 'repo'`）零污染挂载（探测框架与 Tailwind/CSS Token、`.gitignore` 引导、探索稿隔离于 `.fly-ui/artboards/`、首次拉起仓内 Dev 脚本走 `L2` **Permission Prompt** 与环回反向代理）；落地内容寻址目录树 **Snapshot** 仓（`.fly-ui/snapshots/index.json` + SHA-256 `blobs/`，含 Phase 2 旧快照迁移、回滚前自动保护快照、多文件原子事务回滚）、任意历史 **Snapshot** `Fork` 与 **Canvas Stage** 纯中性 SVG 贝塞尔 **Variant Tree** 连线；落地 **Asset Pipeline**（离线 Lucide SVG 内联与路由、**Project Tokens** 联动矢量占位图与本地 `assets/` 图片导入）；同步收敛新建独立项目零历史隔离与真实 LLM 宽容编排加固。
 - **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 8 条工程护栏（91 源码 / 14 测试文件）、13 个测试文件共 127 项单测与主进程集成测试（CAS SHA-256 去重与迁移、多文件原子事务、新建项目零残留、离线 Lucide 与矢量占位图及安全本地资产导入、单域 Vite MPA `<3s` 秒开与 `source-tree`、**Mounted Repo** 探测与 `L2` 环回防 SSRF 代理、真实 LLM 宽容解析与中断回滚）、生产构建与实机 Electron 原生 CDP 黑盒端到端验证（`app-runtime` ~`525ms` 离线热渲染零裂图、`source-tree` 卡片、回滚保护快照与指定历史 `Fork` + 0fps 贝塞尔 **Variant Tree**、**Mounted Repo** 零污染挂载、Dock/Split Composer 与 Artboard 顶栏单行几何断言及真实默认模型两阶段实测闭环，0 Console Error / 0 弃用警告 / 三布局 `iframe` 零重载 / 双语零残留）。
 
-### Phase 4：源码双向同步（可视化直改 + 局部框选指派 AI）
-- **目标**：实现 HTML / Vite 预览期 `data-fly-loc` 源码插桩与 `fly-inspector-bridge.js`；完成右侧属性面板（文案/色值/字体/间距/圆角/阴影/换图）+ 全局 Design Token 面板 + AST 精准写回；实现动态表达式探测降级与画布局部框选指派 AI。
-- **验收标准（DoD）**：画布点选元素修改文案和颜色后毫秒级写回源码并保持原格式；动态节点准确提示转 AI 修改；导出产物中零 `data-fly-loc` 与 bridge 脚本残留。
+### Phase 4：源码双向同步（零污染插桩 + AST Direct Patch + 框选 Scoped Iteration）
+- **目标**：依据 [ADR 0006](./adr/0006-zero-pollution-preview-instrumentation-and-format-preserving-ast-patching.md) 实现 `parse5`（`static`）+ Vite `@babel/*` & `magic-string`（`app-runtime`）双解析器预览期内存 **Source Locator** 插桩与升级版 `flyPreviewBridge`（支持 HMR `nextLoc` 选框重绑与蓝框区域框选）；落地格式无损区间 AST **Direct Patch** 引擎（含 `tailwind-merge` 语义类替换、干净 `./assets/<fileName>` 换图路径映射、`.map()` 循环节点提示与字节级防抖无损 `Undo/Redo`）；升级右侧三标签检查器（全套高频 `Style` 属性 + 完整结构化 `Project Tokens` 面板 + 真实磁盘源码高亮 `Code` 面板）；打通 **Dynamic Guard** 与画布框选驱动的 **Scoped Iteration**（优先 `fast` **Model Slot**、精准行段上下文注入与 `patch_artboard_source` 受控局部补丁 + 前置 **Snapshot** 保护），并彻底移除生成提示词与 Demo 中的手写 `data-fly-loc` / `.editable-text` 污染。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——在 `static` 与 `app-runtime` 两类 **Artboard** 上点选任意自动插桩元素修改文案/颜色/字体字重/间距/圆角/阴影/边框/本地换图均毫秒级无损写回真实磁盘源码并保留缩进注释，Tailwind 冲突类精准替换且 `Cmd+Z` 字节级恢复原类名，`app-runtime` 经 Vite HMR 无闪烁刷新且选框按 `nextLoc` 精准吸附；动态表达式与三元类名准确触发 **Dynamic Guard** 并可一键转入 **Scoped Iteration**；画布拖拽框选多元素可发起精准局部 AI 改写并自动留存前置 **Snapshot**；磁盘源码与导出源码验证 0 `data-fly-loc` / 0 桥接脚本残留，0 Console Error / 双语零残留。
 
-### Phase 5：直连 CDP 观测自检与全链路导出（含 MCP-Native Figma 打通）
-- **目标**：实现离屏 `WebContentsView` + 原生直连 CDP 引擎，打通 1x/2x/3x 高清 PNG 导出与可开关的 1 轮 AI 视觉自检自愈；内置 MCP Client Host，完成官方 Figma 远程 MCP（OAuth PKCE + `generate_figma_design` / `use_figma` + 配额提示）与自定义本地 MCP 挂载；打通离线 SVG、干净工程 ZIP 与挂载仓 Diff 回写导出及外链图片自动本地化。
-- **验收标准（DoD）**：刻意制造排版溢出或 JS 报错页面可被 CDP 视觉自检自动定位并修复；一键导出 2x 高清 PNG、离线 SVG、可独立运行的源码工程包，并成功经 Figma 官方 MCP 将当前画板输出为可编辑 Figma 图层。
+### Phase 5A：原生直连 CDP 观测与 AI 视觉自检自愈
+- **目标**：在主进程构建可复用的离屏隔离 `WebContentsView` 池与原生 `webContents.debugger` 直连 **CDP Engine**（零 Playwright/Puppeteer 依赖），落地三大核心能力：1x/2x/3x 高清整页长图与按 **Source Locator** / 选择器精准裁切 PNG 截图；单次批量 JS 注入结构化视觉健康体检（Console/运行时异常、裂图 `naturalWidth === 0`、横向溢出、疑似文本截断/重叠）；将视觉体检报告与截屏接入 **Design Flow** 可开关的默认 1 轮（可配 0–3 轮）`vision` **Model Slot** 自动自愈闭环，并在对话流以折叠胶囊清晰呈现修复记录。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——实机 CDP 引擎在隔离 Partition 下稳定输出 1x/2x/3x 高清 PNG 与精准体检 JSON；刻意制造横向溢出、裂图或 JS 报错的 **Artboard** 可被视觉自检闭环自动定位并自愈修复，且无遗留离屏页面或调试器句柄泄漏。
 
-### Phase 6：打包分发、稳定性压测与 V1 发布准备
-- **目标**：完善首次启动零门槛配置向导、崩溃自动恢复、Electron Builder 跨平台（macOS & Windows）签名打包配置与端到端冒烟测试。
-- **验收标准（DoD）**：全新环境安装打包产物后，不依赖宿主 Node/Python，在 3 分钟内完成“配 Key → 选设计流 → 出图微调 → 导出 PNG/Figma/代码工程”完整闭环。
+### Phase 5B：全链路统一导出中心、MCP-Native Figma 打通与 Mounted Repo Diff 回写
+- **目标**：将占位导出弹窗升级为完整统一导出中心，打通高清 PNG（复用 Phase 5A CDP 引擎）、离线高保真 SVG、100% 干净可独立运行代码工程 ZIP（携带 `./assets/`、标准 `package.json` 与 0 **Source Locator** / 0 桥接脚本验证，含可选外链图片本地化）以及 **Mounted Repo** 可视化 Diff 审阅与业务源码安全回写；在主进程落地标准 **MCP Client Host**（`Streamable HTTP / SSE` + `stdio` + 凭证入 `safeStorage`），开箱集成官方 Figma 远程 MCP（系统浏览器 OAuth PKCE、`generate_figma_design` / `use_figma` 与月度配额提示引导）并支持在 MCP 管理中心自由挂载第三方/本地桥接 MCP 供 Agent Runtime 按项目启用。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——一键导出 2x 高清 PNG、离线 SVG 与解压即可 `npm install && npm run build` 的干净工程包；**Mounted Repo** Diff 审阅与选择性回写精准无误；Figma MCP OAuth/工具调用契约与第三方 `stdio` MCP 挂载通过集成与实机 E2E 验证。
+
+### Phase 6：开箱体验打磨、稳定性压测与 V1 跨平台打包发布
+- **目标**：打磨首次启动零门槛配置向导（2 步连通性体验、离线预热与异常自诊）、主/渲染进程崩溃自动恢复与诊断日志脱敏导出；完善 `electron-builder` macOS（arm64 / x64）与 Windows（x64）签名与离线分发配置（完整打包 `resources/skills/`、`resources/preview-runtime/` 与原生依赖，确保 0 宿主 Node/Python 环境要求）；完成全新干净环境下的端到端冷启动稳定性与性能压测。
+- **验收标准（DoD）**：全新环境安装打包产物后，不依赖宿主 Node/Python，在 3 分钟内完成“配 Key → 选 **Design Skill** → 出图直改/框选迭代 → CDP 视觉自检 → 导出 PNG/SVG/Figma/代码工程”全流程闭环。
