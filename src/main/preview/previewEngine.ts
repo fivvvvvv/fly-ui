@@ -2,12 +2,17 @@ import { lookup, type LookupAddress, type LookupOptions } from 'node:dns'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, LookupFunction } from 'node:net'
-import { extname, join, posix, resolve } from 'node:path'
+import { extname, join, posix, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import type { ArtifactTier } from '@shared/types/domain'
 import { sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
+import {
+  findHtmlElementInnerSpanByLoc,
+  instrumentHtmlSource,
+  instrumentJsxSource,
+} from '../ast/sourceInstrumentation'
 import { resolveConfinedAssetFile } from '../assets/assetValidation'
 import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideIconResolver'
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
@@ -520,24 +525,48 @@ export class PreviewEngine {
     const record = this.pages.get(k)
     if (!record || !record.html) return false
 
-    const span = findElementInnerSpan(record.html, loc)
-    if (!span) return false
+    const legacySpan = findElementInnerSpan(record.html, loc)
+    if (legacySpan) {
+      if (typeof patch.text !== 'string') {
+        return true
+      }
+      const innerHtml = record.html.slice(legacySpan.innerStart, legacySpan.innerEnd)
+      const editableRegex = /(<span class="editable-text">)([\s\S]*?)(<\/span>)/
+      if (!editableRegex.test(innerHtml)) {
+        return false
+      }
+      const sanitized = escapeHtmlText(patch.text)
+      const patchedInner = innerHtml.replace(
+        editableRegex,
+        (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
+      )
+      record.html = `${record.html.slice(0, legacySpan.innerStart)}${patchedInner}${record.html.slice(legacySpan.innerEnd)}`
+      return true
+    }
+
+    const astSpan = findHtmlElementInnerSpanByLoc(record.html, loc)
+    if (!astSpan || astSpan.isDynamic) return false
     if (typeof patch.text !== 'string') {
       return true
     }
 
-    const innerHtml = record.html.slice(span.innerStart, span.innerEnd)
+    const innerHtml = record.html.slice(astSpan.innerStart, astSpan.innerEnd)
     const editableRegex = /(<span class="editable-text">)([\s\S]*?)(<\/span>)/
-    if (!editableRegex.test(innerHtml)) {
+    const sanitized = escapeHtmlText(patch.text)
+    if (editableRegex.test(innerHtml)) {
+      const patchedInner = innerHtml.replace(
+        editableRegex,
+        (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
+      )
+      record.html = `${record.html.slice(0, astSpan.innerStart)}${patchedInner}${record.html.slice(astSpan.innerEnd)}`
+      return true
+    }
+
+    if (astSpan.hasElementChildren) {
       return false
     }
 
-    const sanitized = escapeHtmlText(patch.text)
-    const patchedInner = innerHtml.replace(
-      editableRegex,
-      (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
-    )
-    record.html = `${record.html.slice(0, span.innerStart)}${patchedInner}${record.html.slice(span.innerEnd)}`
+    record.html = `${record.html.slice(0, astSpan.innerStart)}${sanitized}${record.html.slice(astSpan.innerEnd)}`
     return true
   }
 
@@ -719,7 +748,22 @@ export class PreviewEngine {
         if (!/\.(?:tsx|ts|jsx|js|css)$/i.test(cleanId)) return null
         const record = this.findRecordForFile(cleanId)
         if (!record) return null
-        const sanitized = sanitizeSourceAssetReferences(code, record.tokens)
+
+        let nextCode = code
+        if (
+          record.artifactTier === 'app-runtime' &&
+          record.artboardDir &&
+          /\.(?:tsx|jsx)$/i.test(cleanId)
+        ) {
+          const realArtboardDir = resolveRealOrNormalizedPath(record.artboardDir)
+          const realCleanId = resolveRealOrNormalizedPath(cleanId)
+          const relPosixPath = relative(realArtboardDir, realCleanId).split(sep).join('/')
+          if (relPosixPath && !relPosixPath.startsWith('..') && !posix.isAbsolute(relPosixPath)) {
+            nextCode = instrumentJsxSource(nextCode, relPosixPath)
+          }
+        }
+
+        const sanitized = sanitizeSourceAssetReferences(nextCode, record.tokens)
         if (sanitized !== code) {
           return { code: sanitized, map: null }
         }
@@ -921,6 +965,12 @@ export class PreviewEngine {
         return
       }
 
+      if (restRaw === 'assets' || restRaw.startsWith('assets/')) {
+        const assetFileName = restRaw.slice('assets/'.length)
+        this.serveConfinedProjectAsset(projectId, assetFileName, method, res)
+        return
+      }
+
       // Subpath under app-runtime artboard (e.g. ./src/main.tsx, ./src/App.tsx, ./src/index.css)
       if (record.artifactTier === 'app-runtime' && record.artboardDir) {
         const resolvedFile = this.resolveArtboardSubpath(record.artboardDir, restRaw)
@@ -949,28 +999,29 @@ export class PreviewEngine {
     res.end('Artboard Not Found')
   }
 
-  private tryServeProjectAsset(pathname: string, method: string, res: ServerResponse): boolean {
-    const assetMatch = /^\/assets\/([a-zA-Z0-9_-]+)\/([^/]+)$/.exec(pathname)
-    if (!assetMatch) return false
-
-    const [, assetProjectId, fileName] = assetMatch
-    if (this.activeProjectId !== null && assetProjectId !== this.activeProjectId) {
+  private serveConfinedProjectAsset(
+    projectId: string,
+    fileName: string,
+    method: string,
+    res: ServerResponse,
+  ): void {
+    if (this.activeProjectId !== null && projectId !== this.activeProjectId) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Asset Not Found')
-      return true
+      return
     }
-    const assetsDir = this.projectAssetsDirs.get(assetProjectId)
+    const assetsDir = this.projectAssetsDirs.get(projectId)
     if (!assetsDir) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Asset Not Found')
-      return true
+      return
     }
     const resolved = resolveConfinedAssetFile(assetsDir, fileName)
     if (!resolved.ok) {
       const status = resolved.reason === 'forbidden' ? 403 : 404
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end(status === 403 ? 'Forbidden' : 'Asset Not Found')
-      return true
+      return
     }
     const headers: Record<string, string> = {
       'Content-Type': resolved.mimeType,
@@ -983,9 +1034,17 @@ export class PreviewEngine {
     res.writeHead(200, headers)
     if (method === 'HEAD') {
       res.end()
-      return true
+      return
     }
     res.end(readFileSync(resolved.realPath))
+  }
+
+  private tryServeProjectAsset(pathname: string, method: string, res: ServerResponse): boolean {
+    const assetMatch = /^\/assets\/([a-zA-Z0-9_-]+)\/([^/]+)$/.exec(pathname)
+    if (!assetMatch) return false
+
+    const [, assetProjectId, fileName] = assetMatch
+    this.serveConfinedProjectAsset(assetProjectId, fileName, method, res)
     return true
   }
 
@@ -1009,7 +1068,8 @@ export class PreviewEngine {
   }
 
   private serveStaticHtml(res: ServerResponse, method: string, record: InternalArtboardRecord): void {
-    const withOfflineIcons = inlineLucideIconsInHtml(record.html)
+    const withLocators = instrumentHtmlSource(record.html, 'index.html')
+    const withOfflineIcons = inlineLucideIconsInHtml(withLocators)
     const instrumented = injectPreviewBridge(withOfflineIcons, record.artboardId)
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

@@ -271,6 +271,13 @@ export const PatchElementInputSchema = z.object({
   }),
 })
 
+export const ReadSourceContextInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  loc: z.string().trim().min(1).max(500),
+  contextLines: z.number().int().min(0).max(100).default(12),
+})
+
 export const SelectAreaForAiInputSchema = z.object({
   projectId: z.string().trim().min(1),
   artboardId: z.string().trim().min(1),

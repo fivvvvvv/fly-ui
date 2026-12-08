@@ -97,13 +97,6 @@ function sanitizeHtmlCore(
 
   html = injectProjectTokenStyleIntoHtml(html, tokens)
 
-  if (options.selfContained && !html.includes('data-fly-loc=')) {
-    html = html.replace(
-      /<(h1|h2|p|main|section)\b/i,
-      (_m, tag: string) => `<${tag} data-fly-loc="Generated.tsx:1:2" data-el-kind="text"`,
-    )
-  }
-
   return html
 }
 

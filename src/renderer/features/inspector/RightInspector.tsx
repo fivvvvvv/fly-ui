@@ -1,6 +1,7 @@
-import React, { useId, useState } from 'react'
+import React, { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_ACCENT_COLOR } from '@shared/constants/workbench'
+import type { SourceContextResult } from '@shared/types/domain'
 import {
   ColorField,
   ScrubNumberInput,
@@ -75,7 +76,53 @@ export const RightInspector: React.FC = () => {
   const applyElementPatchToCanvas = useCanvasStore((s) => s.applyElementPatch)
   const setInlineAiOpen = useCanvasStore((s) => s.setInlineAiOpen)
 
-  const isDynamic = selectedElement?.kind === 'dynamic'
+  const [sourceContext, setSourceContext] = useState<SourceContextResult | null>(null)
+  const [sourceContextLoading, setSourceContextLoading] = useState(false)
+
+  useEffect(() => {
+    if (!selectedElement || !currentProject || inspectorTab !== 'code') {
+      if (!selectedElement) {
+        setSourceContext(null)
+      }
+      return
+    }
+    let active = true
+    setSourceContextLoading(true)
+    window.flyApi.canvas
+      .readSourceContext({
+        projectId: currentProject.id,
+        artboardId: selectedElement.artboardId,
+        loc: selectedElement.loc,
+        contextLines: 12,
+      })
+      .then((res) => {
+        if (!active) return
+        setSourceContext(res)
+      })
+      .catch(() => {
+        if (!active) return
+        setSourceContext(null)
+      })
+      .finally(() => {
+        if (active) setSourceContextLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [currentProject, inspectorTab, selectedElement])
+
+  const isDynamic = Boolean(selectedElement?.textDynamic || selectedElement?.kind === 'dynamic')
+  const dynamicExprDisplay = selectedElement?.textExpr ?? selectedElement?.expr ?? '{expr}'
+
+  const handleCopySourceText = async (text: string, toastMessage: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      // ignore clipboard unavailability in headless environments
+    }
+    showToast(toastMessage)
+  }
 
   const applyElementPatch = (patch: ElementPatchValues) => {
     if (!selectedElement || !currentProject) return
@@ -110,10 +157,32 @@ export const RightInspector: React.FC = () => {
     }).catch(() => {})
   }
 
-  const targetLine = selectedElement
-    ? parseInt(selectedElement.loc.split(':')[1] ?? '38', 10) || 38
-    : 38
-  const filePart = selectedElement ? selectedElement.loc.split(':')[0] : 'Hero.tsx'
+  const lineRangeLabel = sourceContext?.ok
+    ? sourceContext.startLine === sourceContext.endLine
+      ? `L${sourceContext.startLine}`
+      : `L${sourceContext.startLine}-${sourceContext.endLine}`
+    : selectedElement
+      ? `L${parseInt(selectedElement.loc.split(':')[1] ?? '1', 10) || 1}`
+      : ''
+
+  const codeStatusBadge = (() => {
+    const inLoop = sourceContext?.ok ? sourceContext.inLoop : Boolean(selectedElement?.inLoop)
+    const isDyn = sourceContext?.ok
+      ? sourceContext.textDynamic || sourceContext.classDynamic || sourceContext.srcDynamic
+      : Boolean(
+          selectedElement?.textDynamic ||
+            selectedElement?.classDynamic ||
+            selectedElement?.srcDynamic ||
+            selectedElement?.kind === 'dynamic',
+        )
+    if (inLoop) {
+      return { className: 'tag warn', label: t('code_badge_loop') }
+    }
+    if (isDyn) {
+      return { className: 'tag accent', label: t('code_badge_dynamic') }
+    }
+    return { className: 'tag live', label: t('code_badge_static') }
+  })()
 
   return (
     <aside
@@ -158,7 +227,7 @@ export const RightInspector: React.FC = () => {
                       {t('dyn_title')}
                     </div>
                     <div style={{ color: 'var(--text-secondary)' }}>
-                      {t('dyn_desc', { expr: selectedElement.expr ?? '{expr}' })}
+                      {t('dyn_desc', { expr: dynamicExprDisplay })}
                     </div>
                     <button
                       type="button"
@@ -351,33 +420,93 @@ export const RightInspector: React.FC = () => {
         </StudioTabs.Content>
 
         <StudioTabs.Content value="code" className="insp-body">
-          <div className="insp-section">
-            <div className="insp-section-title">
-              <span>{`src/components/${filePart}`}</span>
-              <span className="tag accent">Phase 4 AST</span>
+          {!selectedElement ? (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              {t('code_empty')}
             </div>
-            <div className="code-viewer">
-              {[
-                { ln: targetLine - 2, code: 'export function StudioSection() {' },
-                { ln: targetLine - 1, code: '  return (' },
-                {
-                  ln: targetLine,
-                  code: `    <${selectedElement?.computed.tagName ?? 'button'}>${(selectedElement?.computed.text ?? '...').slice(0, 24)}</${selectedElement?.computed.tagName ?? 'button'}>`,
-                  hl: true,
-                },
-                { ln: targetLine + 1, code: '  );' },
-                { ln: targetLine + 2, code: '}' },
-              ].map((line) => (
-                <div key={line.ln} className={`code-line ${line.hl ? 'hl' : ''}`}>
-                  <span className="code-ln">{line.ln}</span>
-                  <span>{line.code}</span>
+          ) : (
+            <div className="insp-section">
+              <div className="code-toolbar">
+                <div className="code-path-pill" title={sourceContext?.relPath || selectedElement.loc}>
+                  <span className="code-path-text" data-testid="code-rel-path">
+                    {sourceContext?.ok ? sourceContext.relPath : selectedElement.loc.split(':')[0]}
+                  </span>
+                  <span className="mono tabular" style={{ color: 'var(--accent)', flexShrink: 0 }}>
+                    {lineRangeLabel}
+                  </span>
                 </div>
-              ))}
+                <span className={codeStatusBadge.className} data-testid="code-status-badge">
+                  {codeStatusBadge.label}
+                </span>
+              </div>
+
+              {sourceContext?.ok && (sourceContext.textExpr || sourceContext.classExpr) && (
+                <div className="code-expr-note" title={sourceContext.textExpr ?? sourceContext.classExpr}>
+                  {sourceContext.textExpr ?? sourceContext.classExpr}
+                </div>
+              )}
+
+              <div className="code-actions">
+                <button
+                  type="button"
+                  className="ab-btn"
+                  data-testid="code-copy-path-btn"
+                  disabled={!sourceContext?.ok}
+                  onClick={() => {
+                    if (!sourceContext?.ok) return
+                    handleCopySourceText(
+                      sourceContext.relPath,
+                      t('toast_code_path_copied', { path: sourceContext.relPath }),
+                    ).catch(() => {})
+                  }}
+                >
+                  {t('code_copy_path')}
+                </button>
+                <button
+                  type="button"
+                  className="ab-btn"
+                  data-testid="code-copy-snippet-btn"
+                  disabled={!sourceContext?.ok || !sourceContext.snippet}
+                  onClick={() => {
+                    if (!sourceContext?.ok || !sourceContext.snippet) return
+                    handleCopySourceText(
+                      sourceContext.snippet,
+                      t('toast_code_snippet_copied'),
+                    ).catch(() => {})
+                  }}
+                >
+                  {t('code_copy_snippet')}
+                </button>
+              </div>
+
+              {sourceContextLoading ? (
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '8px 0' }}>
+                  {t('code_loading')}
+                </div>
+              ) : sourceContext?.ok ? (
+                <div className="code-viewer" data-testid="code-source-viewer">
+                  {sourceContext.lines.map((line) => (
+                    <div
+                      key={line.lineNumber}
+                      className={`code-line ${line.highlighted ? 'hl' : ''}`}
+                      data-highlighted={line.highlighted ? 'true' : 'false'}
+                    >
+                      <span className="code-ln">{line.lineNumber}</span>
+                      <span>{line.text || ' '}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                  {t('code_unavailable')}
+                </div>
+              )}
+
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {t('code_clean_note')}
+              </div>
             </div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {t('code_clean_note')}
-            </div>
-          </div>
+          )}
         </StudioTabs.Content>
       </StudioTabs.Root>
     </aside>
