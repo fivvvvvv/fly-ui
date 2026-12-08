@@ -254,11 +254,19 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
 
-    const promptText = `Scoped edit on ${params.artboardId} (${params.loc}): ${params.instruction}`
+    const locs = params.locs && params.locs.length > 0 ? params.locs : [params.loc]
+    const targetSummary =
+      params.regionSummary && params.regionSummary.count > 1
+        ? params.regionSummary.relPath && params.regionSummary.startLine && params.regionSummary.endLine
+          ? `${params.regionSummary.count} elements (${params.regionSummary.relPath}:${params.regionSummary.startLine}-${params.regionSummary.endLine})`
+          : `${params.regionSummary.count} elements (${locs.join(', ')})`
+        : params.loc
+
+    const promptText = `Scoped edit on ${params.artboardId} (${targetSummary}): ${params.instruction}`
     this.deps.workspaceStore.appendSessionMessage(params.projectId, {
       role: 'user',
-      text: `局部 AI 迭代 (${params.loc})：${params.instruction}`,
-      textEn: `Scoped AI iteration (${params.loc}): ${params.instruction}`,
+      text: `局部 AI 迭代 (${targetSummary})：${params.instruction}`,
+      textEn: `Scoped AI iteration (${targetSummary}): ${params.instruction}`,
     })
 
     return this.launchBackgroundRun({
@@ -275,6 +283,8 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetMode: 'iterate',
           targetArtboardId: params.artboardId,
           targetLoc: params.loc,
+          targetLocs: locs,
+          regionSummary: params.regionSummary,
           signal,
         })
       },

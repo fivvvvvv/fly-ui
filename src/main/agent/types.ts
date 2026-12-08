@@ -1,6 +1,7 @@
 import type {
   DesignBriefDraft,
   PromptAttachmentInput,
+  RegionSelectionSummary,
 } from '@shared/types/domain'
 
 export interface AgentProviderCapabilities {
@@ -53,6 +54,8 @@ export interface AgentScopedEditParams {
   projectId: string
   artboardId: string
   loc: string
+  locs?: string[]
+  regionSummary?: RegionSelectionSummary
   instruction: string
 }
 

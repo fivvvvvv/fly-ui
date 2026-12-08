@@ -51,6 +51,7 @@ export interface ShortcutKeyLike {
   metaKey: boolean
   ctrlKey: boolean
   shiftKey: boolean
+  altKey?: boolean
 }
 
 export interface ShortcutHandlers {
@@ -63,10 +64,12 @@ export interface ShortcutHandlers {
   onUndo: () => void
   onRedo: () => void
   onEscape: () => void
+  onToggleMarqueeMode?: () => void
 }
 
 export interface ShortcutDispatchOptions {
   modalOpen?: boolean
+  inInput?: boolean
 }
 
 export function dispatchGlobalShortcut(
@@ -119,6 +122,13 @@ export function dispatchGlobalShortcut(
   }
   if (mod && !e.shiftKey && lower === 'y') {
     handlers.onRedo()
+    return true
+  }
+  if (!mod && !e.shiftKey && !e.altKey && lower === 'm') {
+    if (options.modalOpen || options.inInput) {
+      return false
+    }
+    handlers.onToggleMarqueeMode?.()
     return true
   }
   if (e.key === 'Escape') {

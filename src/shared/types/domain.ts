@@ -221,6 +221,23 @@ export interface ElementComputedSummary {
   tagName: string
 }
 
+export type CanvasToolMode = 'select' | 'marquee'
+
+export interface RegionSelectionSummary {
+  count: number
+  relPath?: string
+  startLine?: number
+  endLine?: number
+  label?: string
+}
+
+export interface MarqueeRegionSelection {
+  artboardId: string
+  locs: string[]
+  rect: SelectedElementRect
+  regionSummary: RegionSelectionSummary
+}
+
 export interface SelectedElementInfo {
   artboardId: string
   loc: string
@@ -565,6 +582,7 @@ export interface CdpAuditSummary {
 /** Messages exchanged between Parent Workbench and isolated Artboard iframe */
 export type ParentToIframeMessage =
   | { type: 'FLY_SET_MODE'; mode: CanvasMode }
+  | { type: 'FLY_SET_TOOL_MODE'; toolMode: CanvasToolMode }
   | { type: 'FLY_APPLY_TOKENS'; tokens: Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> }
   | {
       type: 'FLY_PATCH_ELEMENT'
@@ -584,6 +602,13 @@ export type ParentToIframeMessage =
 export type IframeToParentMessage =
   | { type: 'FLY_IFRAME_READY'; artboardId: string; loadedAt: number }
   | { type: 'FLY_ELEMENT_SELECTED'; element: SelectedElementInfo }
+  | {
+      type: 'FLY_REGION_SELECTED'
+      artboardId: string
+      locs: string[]
+      rect: SelectedElementRect
+      regionSummary: RegionSelectionSummary
+    }
   | { type: 'FLY_DESELECT'; artboardId: string }
   | { type: 'FLY_EXIT_INTERACT'; artboardId: string }
   | { type: 'FLY_IFRAME_POINTER_ENTER'; artboardId: string }

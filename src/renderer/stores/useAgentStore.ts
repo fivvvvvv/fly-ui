@@ -10,6 +10,7 @@ import type {
   PermissionPromptRequest,
   PromptAttachmentInput,
   PythonRuntimeProgress,
+  RegionSelectionSummary,
 } from '@shared/types/domain'
 import {
   reduceSandboxStreamOverlay,
@@ -98,6 +99,10 @@ interface AgentState {
     artboardId: string,
     loc: string,
     instruction: string,
+    options?: {
+      locs?: string[]
+      regionSummary?: RegionSelectionSummary
+    },
   ) => Promise<{ runId: string; code?: string }>
   cancelRun: () => Promise<void>
   resolvePermission: (
@@ -335,11 +340,15 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     return res.runId
   },
 
-  runScopedEdit: async (projectId, artboardId, loc, instruction) => {
+  runScopedEdit: async (projectId, artboardId, loc, instruction, options) => {
+    const locs = options?.locs && options.locs.length > 0 ? options.locs : undefined
+    const regionSummary = options?.regionSummary
     const res = await window.flyApi.canvas.selectAreaForAI({
       projectId,
       artboardId,
       loc,
+      ...(locs ? { locs } : {}),
+      ...(regionSummary ? { regionSummary } : {}),
       instruction,
     })
 
@@ -349,6 +358,13 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return res
     }
 
+    const summaryTag =
+      regionSummary && regionSummary.count > 1
+        ? regionSummary.relPath && regionSummary.startLine && regionSummary.endLine
+          ? `${regionSummary.count} elements · ${regionSummary.relPath}:${regionSummary.startLine}-${regionSummary.endLine}`
+          : `${regionSummary.count} elements`
+        : loc
+
     set((s) => ({
       isGenerating: true,
       activeRunId: res.runId,
@@ -357,14 +373,14 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         {
           id: `user-${Date.now()}`,
           role: 'user',
-          text: `局部 AI 迭代 (${loc})：${instruction}`,
-          textEn: `Scoped AI iteration (${loc}): ${instruction}`,
+          text: `局部 AI 迭代 (${summaryTag})：${instruction}`,
+          textEn: `Scoped AI iteration (${summaryTag}): ${instruction}`,
         },
       ],
     }))
     useWorkbenchStore
       .getState()
-      .setCompanionMood('working', i18n.t('companion_inline_ai', { loc }))
+      .setCompanionMood('working', i18n.t('companion_inline_ai', { loc: summaryTag }))
     return res
   },
 

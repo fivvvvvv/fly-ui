@@ -6,6 +6,7 @@ import {
   FolderPlus,
   LayoutPanelTop,
   MessageSquareText,
+  MousePointer2,
   Palette,
   PanelLeft,
   PanelRight,
@@ -13,6 +14,7 @@ import {
   Settings,
   ShieldAlert,
   Square,
+  SquareDashedMousePointer,
   Upload,
 } from 'lucide-react'
 import {
@@ -21,6 +23,7 @@ import {
   type ViewportPreset,
   type WorkbenchLayout,
 } from '@shared/constants/workbench'
+import type { CanvasToolMode } from '@shared/types/domain'
 import { SegmentedControl, StudioPopover } from '../../components/ui/StudioPrimitives'
 import { useCanvasStore } from '../../stores/useCanvasStore'
 import { useProjectStore } from '../../stores/useProjectStore'
@@ -59,6 +62,8 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const zoom = useCanvasStore((s) => s.zoom)
   const viewportPreset = useCanvasStore((s) => s.viewportPreset)
   const setViewportPreset = useCanvasStore((s) => s.setViewportPreset)
+  const canvasToolMode = useCanvasStore((s) => s.canvasToolMode)
+  const setCanvasToolMode = useCanvasStore((s) => s.setCanvasToolMode)
 
   const preferences = useSettingsStore((s) => s.preferences)
   const platform = useSettingsStore((s) => s.runtime.platform)
@@ -234,6 +239,31 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
             { value: 'desktop', label: t('vp_desktop') },
             { value: 'tablet', label: t('vp_tablet') },
             { value: 'mobile', label: t('vp_mobile') },
+          ]}
+        />
+
+        <div className="divider-v" />
+
+        <SegmentedControl<CanvasToolMode>
+          ariaLabel={t('aria_canvas_tool_mode')}
+          value={canvasToolMode}
+          onChange={(nextMode) => {
+            setCanvasToolMode(nextMode)
+            showToast(t(nextMode === 'marquee' ? 'toast_marquee_mode_on' : 'toast_marquee_mode_off'))
+          }}
+          options={[
+            {
+              value: 'select',
+              label: t('tool_select'),
+              title: t('tool_select_title'),
+              icon: <MousePointer2 size={12} />,
+            },
+            {
+              value: 'marquee',
+              label: `${t('tool_marquee')} (M)`,
+              title: t('tool_marquee_title'),
+              icon: <SquareDashedMousePointer size={12} />,
+            },
           ]}
         />
       </div>

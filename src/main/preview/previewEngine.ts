@@ -81,6 +81,13 @@ interface ViteServerLike {
   middlewares: (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => void
   transformIndexHtml: (url: string, html: string, originalUrl?: string) => Promise<string>
   close: () => Promise<void>
+  moduleGraph?: {
+    getModulesByFile?: (file: string) => Set<unknown> | undefined
+    invalidateModule?: (mod: unknown) => void
+  }
+  ws?: {
+    send?: (payload: { type: string; path?: string }) => void
+  }
   config?: {
     webSocketToken?: string
     server?: {
@@ -513,6 +520,37 @@ export class PreviewEngine {
 
   getRawHtml(projectId: string, artboardId: string): string | null {
     return this.pages.get(this.key(projectId, artboardId))?.html ?? null
+  }
+
+  invalidateArtboardFiles(projectId: string, artboardId: string, relPaths?: string[]): void {
+    if (!this.viteServer || this.viteProjectId !== projectId) return
+    const record = this.pages.get(this.key(projectId, artboardId))
+    if (!record || record.artifactTier !== 'app-runtime' || !record.artboardDir) return
+    const mg = this.viteServer.moduleGraph
+    if (!mg?.getModulesByFile || !mg.invalidateModule) return
+
+    const realBase = resolveRealOrNormalizedPath(record.artboardDir)
+    const targets =
+      relPaths && relPaths.length > 0
+        ? relPaths.map((rel) => resolve(realBase, rel))
+        : ['index.html', 'src/App.tsx', 'src/main.tsx', 'src/index.css'].map((rel) =>
+            resolve(realBase, rel),
+          )
+
+    let invalidated = false
+    for (const targetFile of targets) {
+      const realTarget = resolveRealOrNormalizedPath(targetFile)
+      if (!isPathWithin(realTarget, realBase)) continue
+      const mods = mg.getModulesByFile(realTarget)
+      if (!mods) continue
+      for (const mod of mods) {
+        mg.invalidateModule(mod)
+        invalidated = true
+      }
+    }
+    if (invalidated) {
+      this.viteServer.ws?.send?.({ type: 'full-reload' })
+    }
   }
 
   patchElementHtml(

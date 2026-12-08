@@ -8,7 +8,12 @@ export function buildPreviewBridgeScript(artboardId: string): string {
 (function () {
   var ARTBOARD_ID = ${safeId};
   var mode = 'design';
+  var toolMode = 'select';
   var selectedEl = null;
+  var marqueeSelectedEls = [];
+  var marqueeState = null;
+  var marqueeBox = null;
+  var suppressNextClick = false;
 
   var parentOrigin = '*';
   try {
@@ -23,11 +28,13 @@ export function buildPreviewBridgeScript(artboardId: string): string {
   style.setAttribute('data-fly-bridge-style', 'true');
   style.textContent = [
     'html[data-fly-mode="design"] [data-fly-loc] { cursor: pointer !important; transition: outline-color 80ms ease; }',
+    'html[data-fly-mode="design"][data-fly-tool="marquee"], html[data-fly-mode="design"][data-fly-tool="marquee"] * { cursor: crosshair !important; user-select: none !important; }',
     'html[data-fly-mode="design"] [data-fly-loc]:hover { outline: 1px dashed #3B82F6 !important; outline-offset: 2px; }',
     'html[data-fly-mode="design"] [data-fly-loc].fly-bridge-selected { outline: 1.5px solid #2563EB !important; outline-offset: 2px; }'
   ].join('\\n');
   document.head.appendChild(style);
   document.documentElement.setAttribute('data-fly-mode', mode);
+  document.documentElement.setAttribute('data-fly-tool', toolMode);
 
   function post(payload) {
     if (window.parent && window.parent !== window) {
@@ -49,6 +56,109 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       selectedEl.classList.remove('fly-bridge-selected');
       selectedEl = null;
     }
+    for (var i = 0; i < marqueeSelectedEls.length; i++) {
+      marqueeSelectedEls[i].classList.remove('fly-bridge-selected');
+    }
+    marqueeSelectedEls = [];
+  }
+
+  function removeMarqueeBox() {
+    if (marqueeBox && marqueeBox.remove) {
+      marqueeBox.remove();
+    }
+    marqueeBox = null;
+  }
+
+  function cancelMarquee() {
+    marqueeState = null;
+    removeMarqueeBox();
+  }
+
+  function ensureMarqueeBox() {
+    if (marqueeBox) return marqueeBox;
+    var box = document.createElement('div');
+    box.setAttribute('data-fly-bridge', 'true');
+    box.style.position = 'fixed';
+    box.style.border = '1.5px solid #2563EB';
+    box.style.backgroundColor = 'rgba(37, 99, 235, 0.12)';
+    box.style.borderRadius = '3px';
+    box.style.pointerEvents = 'none';
+    box.style.zIndex = '2147483647';
+    document.body.appendChild(box);
+    marqueeBox = box;
+    return box;
+  }
+
+  function rectsIntersect(a, b) {
+    if (!a || !b || a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+    return a.left <= b.left + b.width && a.left + a.width >= b.left && a.top <= b.top + b.height && a.top + a.height >= b.top;
+  }
+
+  function rectStrictlyEncloses(outer, inner) {
+    return outer.left <= inner.left - 2 && outer.top <= inner.top - 2 && (outer.left + outer.width) >= (inner.left + inner.width + 2) && (outer.top + outer.height) >= (inner.top + inner.height + 2);
+  }
+
+  function computeMarqueeSelection(rect) {
+    var nodes = Array.prototype.slice.call(document.querySelectorAll('[data-fly-loc]'));
+    var items = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var r = el.getBoundingClientRect();
+      if (rectsIntersect(r, rect)) {
+        items.push({ el: el, rect: r });
+      }
+    }
+    if (items.length === 0) return [];
+    var nonEnclosing = items.filter(function (item) {
+      if (!rectStrictlyEncloses(item.rect, rect)) return true;
+      var hasMatchedChild = items.some(function (other) {
+        return other.el !== item.el && item.el.contains(other.el);
+      });
+      return !hasMatchedChild;
+    });
+    var pool = nonEnclosing.length > 0 ? nonEnclosing : items;
+    return pool.filter(function (item) {
+      return !pool.some(function (other) {
+        return other.el !== item.el && other.el.contains(item.el);
+      });
+    });
+  }
+
+  function summarizeMarqueeElements(matchedItems) {
+    var locs = [];
+    var files = {};
+    var fileCount = 0;
+    var singleRelPath = undefined;
+    var minLine = Infinity;
+    var maxLine = 0;
+    for (var i = 0; i < matchedItems.length; i++) {
+      var el = matchedItems[i].el;
+      var loc = el.getAttribute('data-fly-loc');
+      if (!loc) continue;
+      locs.push(loc);
+      var m = /^(.+):(\\d+):(\\d+)$/.exec(loc.trim());
+      if (m) {
+        var rel = m[1];
+        var startLn = parseInt(m[2], 10) || 1;
+        if (!files[rel]) {
+          files[rel] = true;
+          fileCount++;
+          if (!singleRelPath) singleRelPath = rel;
+        }
+        if (startLn < minLine) minLine = startLn;
+        var locEnd = el.getAttribute('data-fly-loc-end') || '';
+        var endLn = parseInt(locEnd.split(':')[0] || '', 10);
+        var effectiveEnd = isFinite(endLn) && endLn >= startLn ? endLn : startLn;
+        if (effectiveEnd > maxLine) maxLine = effectiveEnd;
+      }
+    }
+    var summary = { count: locs.length };
+    if (fileCount === 1 && singleRelPath && isFinite(minLine) && maxLine > 0) {
+      summary.relPath = singleRelPath;
+      summary.startLine = minLine;
+      summary.endLine = maxLine;
+    }
+    return { locs: locs, regionSummary: summary };
   }
 
   function emitSelection(el) {
@@ -124,8 +234,76 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     post({ type: 'FLY_IFRAME_POINTER_ENTER', artboardId: ARTBOARD_ID });
   });
 
+  document.addEventListener('mousedown', function (e) {
+    if (mode !== 'design') return;
+    if (e.button !== 0) return;
+    if (toolMode !== 'marquee' && !e.shiftKey) return;
+    e.preventDefault();
+    marqueeState = { startX: e.clientX, startY: e.clientY, didDrag: false };
+  }, true);
+
+  document.addEventListener('mousemove', function (e) {
+    if (!marqueeState || mode !== 'design') return;
+    var left = Math.min(marqueeState.startX, e.clientX);
+    var top = Math.min(marqueeState.startY, e.clientY);
+    var width = Math.abs(e.clientX - marqueeState.startX);
+    var height = Math.abs(e.clientY - marqueeState.startY);
+    if (width >= 4 || height >= 4) {
+      marqueeState.didDrag = true;
+      var box = ensureMarqueeBox();
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+      box.style.width = width + 'px';
+      box.style.height = height + 'px';
+    }
+  }, true);
+
+  document.addEventListener('mouseup', function (e) {
+    if (!marqueeState) return;
+    var st = marqueeState;
+    marqueeState = null;
+    removeMarqueeBox();
+    if (!st.didDrag) return;
+    var left = Math.min(st.startX, e.clientX);
+    var top = Math.min(st.startY, e.clientY);
+    var width = Math.abs(e.clientX - st.startX);
+    var height = Math.abs(e.clientY - st.startY);
+    if (width < 4 || height < 4) return;
+    suppressNextClick = true;
+    var rect = { left: left, top: top, width: width, height: height };
+    var matchedItems = computeMarqueeSelection(rect);
+    clearSelected();
+    if (matchedItems.length === 0) {
+      post({ type: 'FLY_DESELECT', artboardId: ARTBOARD_ID });
+      return;
+    }
+    for (var i = 0; i < matchedItems.length; i++) {
+      matchedItems[i].el.classList.add('fly-bridge-selected');
+      marqueeSelectedEls.push(matchedItems[i].el);
+    }
+    var built = summarizeMarqueeElements(matchedItems);
+    post({
+      type: 'FLY_REGION_SELECTED',
+      artboardId: ARTBOARD_ID,
+      locs: built.locs,
+      rect: rect,
+      regionSummary: built.regionSummary
+    });
+  }, true);
+
   document.addEventListener('click', function (e) {
     if (mode !== 'design') return;
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (toolMode === 'marquee') {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.target && e.target.closest && e.target.closest('[data-fly-interactive="true"]')) return;
     var target = e.target && e.target.closest ? e.target.closest('[data-fly-loc]') : null;
     e.preventDefault();
@@ -159,6 +337,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       if (mode === 'interact') {
         post({ type: 'FLY_EXIT_INTERACT', artboardId: ARTBOARD_ID });
       } else {
+        cancelMarquee();
         clearSelected();
         post({
           type: 'FLY_SHORTCUT',
@@ -169,6 +348,20 @@ export function buildPreviewBridgeScript(artboardId: string): string {
           shiftKey: false
         });
       }
+      return;
+    }
+    var activeTag = document.activeElement && document.activeElement.tagName ? document.activeElement.tagName : '';
+    var inEditable = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
+    if (!inEditable && mode === 'design' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'm' || e.key === 'M')) {
+      e.preventDefault();
+      post({
+        type: 'FLY_SHORTCUT',
+        key: e.key,
+        code: e.code,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false
+      });
       return;
     }
     if (e.code === 'Space' && mode === 'design') {
@@ -206,7 +399,16 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     if (msg.type === 'FLY_SET_MODE') {
       mode = msg.mode === 'interact' ? 'interact' : 'design';
       document.documentElement.setAttribute('data-fly-mode', mode);
-      if (mode === 'interact') clearSelected();
+      if (mode === 'interact') {
+        cancelMarquee();
+        clearSelected();
+      }
+    } else if (msg.type === 'FLY_SET_TOOL_MODE') {
+      toolMode = msg.toolMode === 'marquee' ? 'marquee' : 'select';
+      document.documentElement.setAttribute('data-fly-tool', toolMode);
+      if (toolMode !== 'marquee') {
+        cancelMarquee();
+      }
     } else if (msg.type === 'FLY_APPLY_TOKENS' && msg.tokens) {
       var root = document.documentElement;
       if (msg.tokens.accent) root.style.setProperty('--proj-accent', msg.tokens.accent);

@@ -1825,6 +1825,14 @@ select:focus-visible {
   width: 310px;
 }
 
+.marquee-floating-bar {
+  z-index: 52;
+}
+
+.marquee-ai-box {
+  width: 360px;
+}
+
 .inline-ai-input {
   flex: 1;
   border: none;
