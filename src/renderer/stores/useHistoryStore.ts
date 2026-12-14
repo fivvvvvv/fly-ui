@@ -79,12 +79,15 @@ async function applyEntry(entry: HistoryEntry, direction: 'undo' | 'redo'): Prom
     })
 
     const canvasState = useCanvasStore.getState()
+    canvasState.clearArtboardLocCache(entry.artboardId)
+    canvasState.bumpSourceRevision(entry.artboardId)
+
     const currentSelected = canvasState.selectedElement
-    const prevLoc =
-      currentSelected && currentSelected.artboardId === entry.artboardId
-        ? currentSelected.loc
-        : focusLoc
-    if (currentSelected && currentSelected.artboardId === entry.artboardId) {
+    const hasSelectedOnTarget = Boolean(
+      currentSelected && currentSelected.artboardId === entry.artboardId,
+    )
+    const prevLoc = hasSelectedOnTarget ? currentSelected!.loc : focusLoc
+    if (hasSelectedOnTarget && currentSelected) {
       useCanvasStore.setState({
         selectedElement: {
           ...currentSelected,
@@ -98,15 +101,17 @@ async function applyEntry(entry: HistoryEntry, direction: 'undo' | 'redo'): Prom
       .artboards.find((a) => a.id === entry.artboardId)
     const artifactTier = artboard?.artifactTier ?? 'static'
     if (artifactTier === 'app-runtime') {
-      postToArtboardIframe(entry.artboardId, {
-        type: 'FLY_PATCH_COMMITTED',
-        prevLoc,
-        nextLoc: focusLoc,
-        artifactTier,
-        hmrExpected: true,
-      })
+      if (hasSelectedOnTarget) {
+        postToArtboardIframe(entry.artboardId, {
+          type: 'FLY_PATCH_COMMITTED',
+          prevLoc,
+          nextLoc: focusLoc,
+          artifactTier,
+          hmrExpected: true,
+        })
+      }
     } else {
-      if (currentSelected && currentSelected.artboardId === entry.artboardId) {
+      if (hasSelectedOnTarget) {
         canvasState.setPendingSelectLoc(entry.artboardId, focusLoc)
       }
       useProjectStore.getState().reloadArtboardPreview(entry.artboardId)

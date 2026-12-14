@@ -28,8 +28,20 @@ export function buildPreviewBridgeScript(artboardId: string): string {
 
   var parentOrigin = '*';
   try {
-    if (document.referrer && /^https?:\\/\\//i.test(document.referrer)) {
-      parentOrigin = new URL(document.referrer).origin;
+    var ancestors = window.location && window.location.ancestorOrigins;
+    if (ancestors && ancestors.length > 0) {
+      var topOrigin = ancestors[0];
+      if (topOrigin && /^https?:\\/\\//i.test(topOrigin)) {
+        parentOrigin = topOrigin;
+      } else {
+        parentOrigin = '*';
+      }
+    } else if (document.referrer && /^https?:\\/\\//i.test(document.referrer)) {
+      var refOrigin = new URL(document.referrer).origin;
+      var curOrigin = window.location && window.location.origin ? window.location.origin : '';
+      if (!curOrigin || refOrigin !== curOrigin) {
+        parentOrigin = refOrigin;
+      }
     }
   } catch (err) {
     parentOrigin = '*';
@@ -469,6 +481,11 @@ export function buildPreviewBridgeScript(artboardId: string): string {
 
   window.addEventListener('message', function (e) {
     if (e.source !== window.parent) return;
+    if (e.origin && /^https?:\\/\\//i.test(e.origin)) {
+      parentOrigin = e.origin;
+    } else if (e.origin === 'file://' || e.origin === 'null') {
+      parentOrigin = '*';
+    }
     var msg = e.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'FLY_SET_MODE') {
@@ -564,7 +581,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       if (msg.artifactTier === 'app-runtime' || msg.hmrExpected) {
         pendingHmrRebind = { prevLoc: msg.prevLoc, nextLoc: nextLoc };
         if (hmrFallbackTimer) clearTimeout(hmrFallbackTimer);
-        hmrFallbackTimer = setTimeout(finishHmrRebind, 350);
+        hmrFallbackTimer = setTimeout(finishHmrRebind, 700);
       } else {
         pendingOptimistic = null;
         if (nextLoc && selectedEl && selectedEl.getAttribute('data-fly-loc') !== nextLoc) {

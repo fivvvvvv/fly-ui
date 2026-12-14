@@ -77,6 +77,11 @@ export function registerCanvasHandlers(
         artboardDir: item.artboardDir ?? workspaceStore.getArtboardDir(input.projectId, item.artboard.id),
         tokens: meta?.tokens,
       })
+      if (item.artboard.artifactTier === 'app-runtime') {
+        previewServer.invalidateArtboardFiles(input.projectId, item.artboard.id, undefined, {
+          sendReload: false,
+        })
+      }
     }
     return updated
   })

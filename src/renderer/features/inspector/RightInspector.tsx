@@ -588,11 +588,7 @@ export const TokensTabPanel: React.FC<TokensTabPanelProps> = ({
   )
 }
 
-export interface RightInspectorProps {
-  onRequestScopedAI?: () => void
-}
-
-export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedAI }) => {
+export const RightInspector: React.FC = () => {
   const { t, i18n } = useTranslation()
   const isZh = i18n.language === 'zh'
   const textFieldId = useId()
@@ -646,13 +642,19 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
   }
 
   const selectedElement = useCanvasStore((s) => s.selectedElement)
+  const sourceRevisions = useCanvasStore((s) => s.sourceRevisions)
   const applyElementPatchToCanvas = useCanvasStore((s) => s.applyElementPatch)
   const setInlineAiOpen = useCanvasStore((s) => s.setInlineAiOpen)
 
   const [sourceContext, setSourceContext] = useState<SourceContextResult | null>(null)
   const [sourceContextLoading, setSourceContextLoading] = useState(false)
+  const activeSourceRevision = selectedElement
+    ? (sourceRevisions[selectedElement.artboardId] ?? 0)
+    : 0
 
   useEffect(() => {
+    // Re-read disk source context whenever sourceRevisions bumps for this Artboard
+    void activeSourceRevision
     if (!selectedElement || !currentProject || inspectorTab !== 'code') {
       if (!selectedElement) {
         setSourceContext(null)
@@ -683,7 +685,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
     return () => {
       active = false
     }
-  }, [currentProject, inspectorTab, selectedElement])
+  }, [activeSourceRevision, currentProject, inspectorTab, selectedElement])
 
   const isTextDynamic = Boolean(selectedElement?.textDynamic || selectedElement?.kind === 'dynamic')
   const isClassDynamic = Boolean(selectedElement?.classDynamic)
@@ -848,11 +850,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                       data-testid="inspector-delegate-ai-btn"
                       style={{ height: 25, fontSize: 11 }}
                       onClick={() => {
-                        if (onRequestScopedAI) {
-                          onRequestScopedAI()
-                        } else {
-                          setInlineAiOpen(true)
-                        }
+                        setInlineAiOpen(true)
                       }}
                     >
                       ✨ {t('dyn_btn')}
@@ -952,6 +950,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                 <ColorField
                   label={t('prop_color')}
                   value={selectedElement.computed.color}
+                  testId="inspector-color-input"
                   disabled={isClassDynamic}
                   onChange={(hex) => applyElementPatch({ color: hex })}
                 />
@@ -959,6 +958,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                 <ColorField
                   label={t('prop_bg')}
                   value={selectedElement.computed.backgroundColor}
+                  testId="inspector-bg-input"
                   disabled={isClassDynamic}
                   onChange={(hex) => applyElementPatch({ backgroundColor: hex })}
                 />
@@ -968,6 +968,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                   value={selectedElement.computed.borderRadius}
                   min={0}
                   max={120}
+                  testId="inspector-radius-input"
                   disabled={isClassDynamic}
                   onChange={(v) => applyElementPatch({ borderRadius: v })}
                 />
@@ -977,6 +978,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                   value={selectedElement.computed.borderWidth ?? 0}
                   min={0}
                   max={24}
+                  testId="inspector-border-width-input"
                   disabled={isClassDynamic}
                   onChange={(v) => applyElementPatch({ borderWidth: v })}
                 />
@@ -984,6 +986,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                 <ColorField
                   label={t('prop_border_color')}
                   value={selectedElement.computed.borderColor ?? '#CBD5E1'}
+                  testId="inspector-border-color-input"
                   disabled={isClassDynamic}
                   onChange={(hex) => applyElementPatch({ borderColor: hex })}
                 />
@@ -991,6 +994,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                 <div className="prop-row">
                   <span className="prop-label">{t('prop_shadow')}</span>
                   <div
+                    data-testid="inspector-shadow-control"
                     style={{
                       opacity: isClassDynamic ? 0.55 : 1,
                       pointerEvents: isClassDynamic ? 'none' : 'auto',
@@ -1048,6 +1052,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                   value={selectedElement.computed.fontSize}
                   min={8}
                   max={120}
+                  testId="inspector-font-size-input"
                   disabled={isClassDynamic}
                   onChange={(v) => applyElementPatch({ fontSize: v })}
                 />
@@ -1104,6 +1109,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                     value={selectedElement.computed.paddingTop}
                     min={0}
                     max={160}
+                    testId="inspector-padding-input"
                     disabled={isClassDynamic}
                     onChange={(v) => applyElementPatch({ padding: v })}
                   />
@@ -1140,6 +1146,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ onRequestScopedA
                     value={selectedElement.computed.marginTop ?? 0}
                     min={0}
                     max={160}
+                    testId="inspector-margin-input"
                     disabled={isClassDynamic}
                     onChange={(v) => applyElementPatch({ margin: v })}
                   />

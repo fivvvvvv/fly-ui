@@ -53,10 +53,12 @@ function startLoopbackLlmStub() {
   </style>
 </head>
 <body>
+  <!-- Preserved Static Header Comment -->
   <main>
     <svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="var(--proj-accent)" /></svg>
-    <h1 data-fly-loc="GenHero.tsx:10:4" data-el-kind="text"><span class="editable-text">${title}</span></h1>
-    <button class="cta" data-fly-loc="GenHero.tsx:14:4" data-el-kind="button"><span class="editable-text">Explore Studio</span></button>
+    <h1>${title}</h1>
+    <button class="cta">Explore Studio</button>
+    <img src="https://offline-blocked.example.com/static-hero.png" alt="Static Hero" width="240" height="100" />
   </main>
 </body>
 </html>`
@@ -147,6 +149,7 @@ function startLoopbackLlmStub() {
       const isPhase3App = String(userMsg).includes('PHASE3_APP_RUNTIME')
       const isPhase3Repo = String(userMsg).includes('PHASE3_MOUNTED_REPO_BRIEF')
       const isPhase3SourceTreeBrief = String(userMsg).includes('PHASE3_SOURCE_TREE')
+      const isPhase4StaticBrief = String(userMsg).includes('PHASE4_STATIC_SYNC')
       const briefJson = JSON.stringify(
         isPhase3App
           ? {
@@ -158,6 +161,16 @@ function startLoopbackLlmStub() {
               direction: 'hardware',
               variantCount: 2,
             }
+          : isPhase4StaticBrief
+            ? {
+                title: 'Phase 4 静态同步页',
+                titleEn: 'Phase 4 Static Sync Page',
+                summary: '生成零污染静态 HTML 测试页面',
+                summaryEn: 'Zero-pollution static HTML Artboard for Phase 4 verification',
+                accent: '#2563EB',
+                direction: 'editorial',
+                variantCount: 1,
+              }
           : isPhase3SourceTreeBrief
             ? {
                 title: 'SwiftUI 音频控制卡',
@@ -198,19 +211,117 @@ function startLoopbackLlmStub() {
       return
     }
 
-    // Stage 2: write_artboard_files tool call -> final summary
+    // Stage 2: patch_artboard_source / write_artboard_files tool call -> final summary
+    const isScopedIterationStage2 = String(sysMsg).includes('ITERATE MODE (SCOPED ITERATION')
     const isIterateStage2 = String(sysMsg).includes('ITERATE MODE')
     const isPhase3IterReact =
       isIterateStage2 &&
       (String(userMsg).includes('PHASE3_ITERATE_REACT') || String(sysMsg).includes('tier=app-runtime'))
     const isPhase3SourceTree = String(userMsg).includes('PHASE3_SOURCE_TREE')
+    const isPhase4StaticStage2 = String(userMsg).includes('PHASE4_STATIC_SYNC')
     const isPhase3AppStage2 =
-      String(sysMsg).includes('Artifact Engine: app-runtime') ||
-      String(userMsg).includes('PHASE3_APP_RUNTIME')
+      !isPhase4StaticStage2 &&
+      (String(sysMsg).includes('Artifact Engine: app-runtime') ||
+        String(userMsg).includes('PHASE3_APP_RUNTIME'))
+
+    if (!hasToolReply && isScopedIterationStage2) {
+      let patchArgs
+      if (String(userMsg).includes('PHASE4_DELEGATE_SCOPED_PATCH')) {
+        patchArgs = {
+          patches: [
+            {
+              filePath: 'src/App.tsx',
+              targetText:
+                '<p data-testid="dyn-metric" className="text-sm font-medium">{metricLabel}</p>',
+              replacementText:
+                '<p data-testid="dyn-metric" className="text-sm font-semibold text-emerald-600">{metricLabel} · LIVE</p>',
+            },
+          ],
+          summary: '已完成动态表达式节点定点改写',
+          summaryEn: 'Patched dynamic expression node via Scoped Iteration',
+        }
+      } else {
+        patchArgs = {
+          patches: [
+            {
+              filePath: 'src/App.tsx',
+              targetText:
+                '<h1 className="text-xl font-bold bg-blue-500 text-white p-4 rounded-lg border border-slate-200 shadow-sm">PHASE3_REACT_HERO</h1>',
+              replacementText:
+                '<h1 className="text-xl font-bold bg-blue-500 text-white p-4 rounded-lg border border-slate-200 shadow-sm">PHASE4_MARQUEE_REWRITTEN_HERO</h1>',
+            },
+          ],
+          summary: '已完成框选区域局部迭代',
+          summaryEn: 'Completed marquee scoped region rewrite',
+        }
+      }
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_e2e_patch',
+                    function: {
+                      name: 'patch_artboard_source',
+                      arguments: JSON.stringify(patchArgs),
+                    },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+      return
+    }
 
     if (!hasToolReply) {
       let toolArgs
-      if (isPhase3SourceTree) {
+      if (isPhase4StaticStage2) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'Phase 4 静态同步页',
+              titleEn: 'Phase 4 Static Sync Page',
+              themeMode: 'light',
+              artifactTier: 'static',
+              html: [
+                '<!DOCTYPE html>',
+                '<html lang="en">',
+                '<head>',
+                '  <meta charset="UTF-8" />',
+                '  <title>Phase 4 Static Sync</title>',
+                '  <style>',
+                '    :root {',
+                '      --proj-accent: #2563EB;',
+                '      --proj-bg: #FAF9F6;',
+                '      --proj-radius: 10px;',
+                "      --proj-font: 'Inter', sans-serif;",
+                '    }',
+                '    body { margin: 0; padding: 24px; background: var(--proj-bg); color: #141413; font-family: var(--proj-font); }',
+                '    .hero-btn { background: var(--proj-accent); color: #ffffff; border-radius: var(--proj-radius); padding: 10px 18px; border: none; }',
+                '  </style>',
+                '</head>',
+                '<body>',
+                '  <!-- Preserved Static Header Comment -->',
+                '  <main style="padding: 16px;">',
+                '    <h1 class="hero-title" style="color: #141413; font-size: 24px;">PHASE4_STATIC_HERO</h1>',
+                '    <button class="hero-btn" type="button">Launch Static</button>',
+                '    <img src="https://offline-blocked.example.com/static-hero.png" alt="Static Cover" width="240" height="100" />',
+                '  </main>',
+                '</body>',
+                '</html>',
+              ].join('\n'),
+            },
+          ],
+        }
+      } else if (isPhase3SourceTree) {
         toolArgs = {
           artboards: [
             {
@@ -247,7 +358,7 @@ function startLoopbackLlmStub() {
                   '        <Sparkles className="w-5 h-5" style={{ color: "var(--proj-accent)" }} />',
                   '        <TelemetryBadge text="V2 LIVE" />',
                   '      </div>',
-                  '      <h1 data-fly-loc="App.tsx:8:6" data-el-kind="text" className="text-xl font-semibold"><span className="editable-text">PHASE3_REACT_V2</span></h1>',
+                  '      <h1 className="text-xl font-semibold">PHASE3_REACT_V2</h1>',
                   '      <img src="https://offline-blocked.example.com/v2.png" alt="Telemetry V2" width={280} height={120} />',
                   '    </main>',
                   '  )',
@@ -271,6 +382,14 @@ function startLoopbackLlmStub() {
                 'src/App.tsx': [
                   "import { Sparkles } from 'lucide-react'",
                   "import { TelemetryBadge } from './components/TelemetryBadge'",
+                  '',
+                  '// Preserved Phase 4 header comment',
+                  'const metricLabel = "99.4% Uptime"',
+                  'const telemetryRows = [',
+                  '  { id: "r1", label: "CoreAudio Bus" },',
+                  '  { id: "r2", label: "DSP Pipeline" },',
+                  ']',
+                  '',
                   'export default function App() {',
                   '  return (',
                   '    <main className="min-h-screen p-6 space-y-4 bg-[var(--proj-bg)] text-[var(--proj-text)]">',
@@ -278,7 +397,13 @@ function startLoopbackLlmStub() {
                   '        <Sparkles className="w-5 h-5" style={{ color: "var(--proj-accent)" }} />',
                   '        <TelemetryBadge text="OFFLINE READY" />',
                   '      </div>',
-                  '      <h1 data-fly-loc="App.tsx:8:6" data-el-kind="text" className="text-xl font-semibold"><span className="editable-text">PHASE3_REACT_HERO</span></h1>',
+                  '      <h1 className="text-xl font-bold bg-blue-500 text-white p-4 rounded-lg border border-slate-200 shadow-sm">PHASE3_REACT_HERO</h1>',
+                  '      <p data-testid="dyn-metric" className="text-sm font-medium">{metricLabel}</p>',
+                  '      <ul data-testid="telemetry-list" className="space-y-1">',
+                  '        {telemetryRows.map((row) => (',
+                  '          <li key={row.id} className="text-xs">{row.label}</li>',
+                  '        ))}',
+                  '      </ul>',
                   '      <img src="https://offline-blocked.example.com/hero.png" alt="Studio Cover" width={280} height={120} />',
                   '    </main>',
                   '  )',
@@ -299,7 +424,7 @@ function startLoopbackLlmStub() {
                   '  return (',
                   '    <main className="min-h-screen p-6 bg-slate-950 text-slate-100">',
                   '      <Terminal className="w-5 h-5" />',
-                  '      <h1 data-fly-loc="App.tsx:6:6" data-el-kind="text"><span className="editable-text">PHASE3_REACT_DARK_VARIANT</span></h1>',
+                  '      <h1 className="text-xl font-semibold">PHASE3_REACT_DARK_VARIANT</h1>',
                   '    </main>',
                   '  )',
                   '}',
@@ -577,6 +702,16 @@ class CdpClient {
     })()`)
   }
 
+  async setSelectValue(selector, value) {
+    await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) throw new Error('Select not found: ' + ${JSON.stringify(selector)});
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+      setter.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`)
+  }
+
   close() {
     this.ws.close()
   }
@@ -742,7 +877,9 @@ async function run() {
       await sleep(100)
       assert.equal(await cdp.eval(`Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`), false)
 
-      await iframeCdp.eval(`document.querySelector('[data-fly-loc="Hero.tsx:38:8"]')?.click()`)
+      const ab1Loc = await iframeCdp.eval(`document.querySelector('#ctaMainBtn')?.getAttribute('data-fly-loc')`)
+      assert.match(ab1Loc || '', /^index\.html:\d+:\d+$/)
+      await iframeCdp.eval(`document.querySelector('#ctaMainBtn')?.click()`)
       await sleep(250)
       assert.equal(await cdp.eval(`Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`), true)
 
@@ -757,8 +894,7 @@ async function run() {
       await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(2)')
       await sleep(150)
       const accentEdit = await cdp.eval(`(async () => {
-        const inputs = Array.from(document.querySelectorAll('[data-testid="right-inspector"] input.prop-input'));
-        const accentInput = inputs[inputs.length - 1];
+        const accentInput = document.querySelector('[data-testid="token-color-accent"]');
         accentInput.focus();
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
         setter.call(accentInput, '#0D9');
@@ -787,18 +923,31 @@ async function run() {
       await sleep(150)
       assert.equal(await cdp.eval(`Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`), false)
 
-      await iframeCdp.eval(`document.querySelector('[data-fly-loc="Hero.tsx:38:8"]')?.click()`)
-      await sleep(200)
+      await iframeCdp.eval(`document.querySelector('#ctaMainBtn')?.click()`)
+      await waitForCondition(
+        cdp,
+        `Boolean(document.querySelector('[data-testid="inspector-text-input"]'))`,
+        3000,
+        'inspector-text-input visible',
+      )
       const origText = await cdp.eval(`document.querySelector('[data-testid="inspector-text-input"]').value`)
       await cdp.setInputValue('[data-testid="inspector-text-input"]', 'Updated CTA Label')
-      await sleep(150)
+      await sleep(200)
       assert.equal(await cdp.eval(`document.querySelector('[data-testid="inspector-text-input"]').value`), 'Updated CTA Label')
       await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }))`)
-      await sleep(150)
-      assert.equal(await cdp.eval(`document.querySelector('[data-testid="inspector-text-input"]').value`), origText)
+      await waitForCondition(
+        cdp,
+        `document.querySelector('[data-testid="inspector-text-input"]')?.value === ${JSON.stringify(origText)}`,
+        4000,
+        'Phase 1 static undo restores text',
+      )
       await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))`)
-      await sleep(150)
-      assert.equal(await cdp.eval(`document.querySelector('[data-testid="inspector-text-input"]').value`), 'Updated CTA Label')
+      await waitForCondition(
+        cdp,
+        `document.querySelector('[data-testid="inspector-text-input"]')?.value === 'Updated CTA Label'`,
+        4000,
+        'Phase 1 static redo restores Updated CTA Label',
+      )
 
       await cdp.eval(`document.querySelector('[data-testid="toggle-right-btn"]').click()`)
       await sleep(150)
@@ -1048,11 +1197,15 @@ async function run() {
     assert.ok(genTarget?.webSocketDebuggerUrl, `Missing iframe CDP target for ${genPrimary.id}`)
     const genIframeCdp = new CdpClient(genTarget.webSocketDebuggerUrl)
     await genIframeCdp.connect()
+    const genHeadingLoc = await genIframeCdp.eval(
+      `document.querySelector('main h1')?.getAttribute('data-fly-loc')`,
+    )
+    assert.match(genHeadingLoc || '', /^index\.html:\d+:\d+$/)
     const genHeadingText = await genIframeCdp.eval(
-      `document.querySelector('[data-fly-loc="GenHero.tsx:10:4"]')?.textContent?.trim()`,
+      `document.querySelector('main h1')?.textContent?.trim()`,
     )
     assert.equal(genHeadingText, 'Generated E2E Hero')
-    await genIframeCdp.eval(`document.querySelector('[data-fly-loc="GenHero.tsx:10:4"]')?.click()`)
+    await genIframeCdp.eval(`document.querySelector('main h1')?.click()`)
     await waitForCondition(
       cdp,
       `Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`,
@@ -1143,7 +1296,7 @@ async function run() {
       assert.equal(lastVal, expectedText)
     }
 
-    await waitForIframeText(genPrimary.id, '[data-fly-loc="GenHero.tsx:10:4"]', 'Iterated E2E Hero V2')
+    await waitForIframeText(genPrimary.id, 'main h1', 'Iterated E2E Hero V2')
 
     // Open Snapshot Filmstrip for genPrimary and restore the Pre-edit Snapshot
     await cdp.eval(`document.querySelector('[data-testid="history-btn-${genPrimary.id}"]').click()`)
@@ -1173,7 +1326,7 @@ async function run() {
       'Expected original Generated E2E Hero HTML restored on disk after Snapshot rollback',
     )
 
-    await waitForIframeText(genPrimary.id, '[data-fly-loc="GenHero.tsx:10:4"]', 'Generated E2E Hero')
+    await waitForIframeText(genPrimary.id, 'main h1', 'Generated E2E Hero')
 
     // Close Snapshot filmstrip and return composer target mode back to New Artboard
     await cdp.eval(`document.querySelector('[data-testid="snapshot-filmstrip"] .icon-btn')?.click()`)
@@ -1496,12 +1649,13 @@ async function run() {
         try {
           await tmpCdp.connect()
           const check = await tmpCdp.eval(`(() => {
-            const h1 = document.querySelector('[data-fly-loc="App.tsx:8:6"]');
+            const h1 = document.querySelector('main h1');
             const img = document.querySelector('img');
             const svgs = Array.from(document.querySelectorAll('svg'));
             const maxSvgWidth = svgs.reduce((acc, s) => Math.max(acc, s.getBoundingClientRect().width), 0);
             if (!h1 || !h1.textContent.includes('PHASE3_REACT_HERO')) return null;
             return {
+              loc: h1.getAttribute('data-fly-loc') || '',
               text: h1.textContent.trim(),
               imgComplete: Boolean(img && img.complete),
               imgNaturalWidth: img ? img.naturalWidth : 0,
@@ -1529,12 +1683,13 @@ async function run() {
     console.log(`   app-runtime hot render elapsed: ${renderElapsedMs}ms`)
     assert.ok(appRendered, 'Expected app-runtime iframe to hot-render React + Tailwind content')
     assert.ok(renderElapsedMs < 5000, `Expected fast hot render, took ${renderElapsedMs}ms`)
+    assert.match(appRendered.loc, /^src\/App\.tsx:\d+:\d+$/)
     assert.ok(appRendered.imgNaturalWidth > 0, 'Expected Token-linked vector placeholder image naturalWidth > 0')
     assert.ok(appRendered.imgSrc.startsWith('data:image/svg+xml'), 'Expected sanitized offline SVG data URI')
     assert.ok(appRendered.maxSvgWidth > 0, 'Expected offline Lucide icon SVG rendered with width > 0')
 
     // Design Mode click inside app-runtime iframe
-    await iframeCdp.eval(`document.querySelector('[data-fly-loc="App.tsx:8:6"]')?.click()`)
+    await iframeCdp.eval(`document.querySelector('main h1')?.click()`)
     await waitForCondition(
       cdp,
       `Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`,
@@ -1542,7 +1697,7 @@ async function run() {
       'Design Mode floating action bar on app-runtime element',
     )
     const floatingLoc = await cdp.eval(`document.querySelector('.f-loc-tag')?.textContent?.trim()`)
-    assert.equal(floatingLoc, 'App.tsx:8')
+    assert.match(floatingLoc || '', /^src\/App\.tsx:\d+$/)
     iframeCdp.close()
     iframeCdp = null
 
@@ -1627,7 +1782,13 @@ async function run() {
       'Snapshot Fork added new Variant node to Canvas Stage',
     )
     await cdp.eval(`document.querySelector('[data-testid="snapshot-filmstrip"] .icon-btn')?.click()`)
-    await sleep(150)
+    // Allow 120ms CSS transitions on highlighted Variant Tree paths to settle, then verify 0fps idle
+    await waitForCondition(
+      cdp,
+      `Array.from(document.querySelectorAll('.lineage-svg .lineage-path')).reduce((acc, p) => acc + p.getAnimations().filter(a => a.playState === 'running').length, 0) === 0`,
+      2000,
+      'Variant Tree links settle to 0fps idle without continuous animation',
+    )
 
     // Verify neutral SVG Bezier Variant Tree links & 0fps idle guarantee
     const treeCheck = await cdp.eval(`(() => {
@@ -1696,9 +1857,620 @@ async function run() {
     assert.equal(sourceTreeVerified, true, 'Expected source-tree read-only file tree & Markdown preview card')
 
     // ========================================================================
+    // PHASE 4: ZERO-POLLUTION AST DIRECT PATCH, BYTE-LEVEL UNDO/REDO, TOKENS/CODE/ASSETS,
+    //          DYNAMIC GUARD & .MAP() PROTECTION, M / SHIFT+DRAG MARQUEE SCOPED ITERATION
+    // ========================================================================
+    console.log('12) Testing Phase 4 zero-pollution AST Direct Patch, Undo/Redo, Tokens/Code/Assets, Dynamic Guard & Marquee Scoped Iteration...')
+    const activePhase4Proj = await cdp.eval(`(async () => {
+      const recent = await window.flyApi.project.listRecent();
+      const active = recent.find(p => p.name === 'Phase 3 Telemetry Studio');
+      return active ? { id: active.id, rootPath: active.rootPath } : null;
+    })()`)
+    assert.ok(activePhase4Proj, 'Expected Phase 3 Telemetry Studio project metadata')
+
+    // Prepare a real 1x1 PNG local asset and import it into the active project, then reopen project via UI switcher so RightInspector lists it
+    const coverPngPath = join(userDataDir, 'e2e-cover.png')
+    writeFileSync(
+      coverPngPath,
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    const importedCover = await cdp.eval(`window.flyApi.project.importAsset({
+      projectId: ${JSON.stringify(activePhase4Proj.id)},
+      sourcePath: ${JSON.stringify(coverPngPath)}
+    })`)
+    assert.equal(importedCover.fileName, 'e2e-cover.png')
+    assert.equal(importedCover.relativePath, 'assets/e2e-cover.png')
+
+    // Re-open project through Project Switcher so Zustand assets list & preview state hydrate cleanly
+    await cdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
+    await sleep(120)
+    await cdp.eval(`document.querySelector('[data-testid="project-item-kino-audio-studio"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="project-switcher-trigger"]')?.textContent?.includes('Kino Audio Studio')`,
+      4000,
+      'switched briefly to Kino Audio Studio',
+    )
+    await cdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
+    await sleep(120)
+    await cdp.eval(`document.querySelector('[data-testid="project-item-${activePhase4Proj.id}"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="project-switcher-trigger"]')?.textContent?.includes('Phase 3 Telemetry Studio')`,
+      5000,
+      'switched back to Phase 3 Telemetry Studio',
+    )
+
+    // Helper to connect to an Artboard iframe by id when loaded
+    const connectArtboardIframe = async (artboardId, readyCheckExpr = 'true', timeoutMs = 8000) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const targets = await listCdpTargets(CDP_PORT)
+        const target = targets.find((t) => t.url && t.url.includes(`/${artboardId}/`))
+        if (target?.webSocketDebuggerUrl) {
+          const client = new CdpClient(target.webSocketDebuggerUrl)
+          try {
+            await client.connect()
+            const ok = await client.eval(readyCheckExpr)
+            if (ok) return client
+            client.close()
+          } catch {
+            try {
+              client.close()
+            } catch {
+              // ignore
+            }
+          }
+        }
+        await sleep(120)
+      }
+      throw new Error(`Timed out connecting to iframe for ${artboardId} (${readyCheckExpr})`)
+    }
+
+    // 12a) Generate a clean static HTML Artboard (zero manual data-fly-loc) and verify static Direct Patch + ./assets/ img + Undo/Redo
+    await cdp.setInputValue('.composer-textarea', 'PHASE4_STATIC_SYNC clean static landing')
+    await sleep(60)
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]')).some(n => n.textContent.includes('Phase 4 Static Sync Page'))`,
+      8000,
+      'Phase 4 Static Sync Page generated',
+    )
+    const staticBoardId = await cdp.eval(`(() => {
+      const n = Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]'))
+        .find(el => el.textContent.includes('Phase 4 Static Sync Page'));
+      return n ? n.getAttribute('data-testid').replace('artboard-node-', '') : null;
+    })()`)
+    assert.ok(staticBoardId, 'Expected staticBoardId for Phase 4 Static Sync Page')
+
+    const staticIndexHtmlPath = join(activePhase4Proj.rootPath, 'artboards', staticBoardId, 'index.html')
+    assert.equal(existsSync(staticIndexHtmlPath), true)
+    const initialStaticDisk = readFileSync(staticIndexHtmlPath, 'utf8')
+    assert.equal(initialStaticDisk.includes('data-fly-loc'), false, 'Static source on disk must have 0 data-fly-loc')
+    assert.equal(initialStaticDisk.includes('data-fly-bridge'), false, 'Static source on disk must have 0 bridge scripts')
+
+    let staticIframeCdp = await connectArtboardIframe(
+      staticBoardId,
+      `Boolean(document.querySelector('h1.hero-title')?.getAttribute('data-fly-loc'))`,
+    )
+    const staticH1Loc = await staticIframeCdp.eval(`document.querySelector('h1.hero-title')?.getAttribute('data-fly-loc')`)
+    assert.match(staticH1Loc || '', /^index\.html:\d+:\d+$/)
+
+    await staticIframeCdp.eval(`document.querySelector('h1.hero-title')?.click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="inspector-text-input"]')?.value === 'PHASE4_STATIC_HERO'`,
+      4000,
+      'static h1 selected in RightInspector',
+    )
+    await sleep(600)
+    await cdp.setInputValue('[data-testid="inspector-text-input"]', 'PHASE4_STATIC_PATCHED')
+    await cdp.setInputValue('[data-testid="inspector-bg-input"]', '#EEF2FF')
+    await cdp.setInputValue('[data-testid="inspector-radius-input"]', '12')
+    await sleep(300)
+
+    const patchedStaticDisk = readFileSync(staticIndexHtmlPath, 'utf8')
+    assert.ok(patchedStaticDisk.includes('<!-- Preserved Static Header Comment -->'), 'Static patch must preserve comments')
+    assert.ok(patchedStaticDisk.includes('PHASE4_STATIC_PATCHED'), 'Static patch must write updated text to disk')
+    assert.ok(patchedStaticDisk.includes('#EEF2FF') || patchedStaticDisk.includes('background-color: #EEF2FF'))
+    assert.equal(patchedStaticDisk.includes('data-fly-loc'), false, 'Patched static disk must have 0 data-fly-loc')
+    assert.equal(patchedStaticDisk.includes('data-fly-bridge'), false, 'Patched static disk must have 0 bridge script')
+
+    // Replace <img> in static Artboard with local ./assets/e2e-cover.png
+    await staticIframeCdp.eval(`document.querySelector('main img')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="inspector-img-asset-select"]'))`,
+      4000,
+      'static img selected in RightInspector',
+    )
+    await cdp.setSelectValue('[data-testid="inspector-img-asset-select"]', 'e2e-cover.png')
+    await waitForCondition(
+      staticIframeCdp,
+      `(() => {
+        const img = document.querySelector('main img');
+        return Boolean(img && img.getAttribute('src') === './assets/e2e-cover.png' && img.complete && img.naturalWidth > 0);
+      })()`,
+      4000,
+      'static img replaced with ./assets/e2e-cover.png and rendered without broken image',
+    )
+    assert.ok(readFileSync(staticIndexHtmlPath, 'utf8').includes('src="./assets/e2e-cover.png"'))
+    staticIframeCdp.close()
+    staticIframeCdp = null
+
+    // 12b) app-runtime auto-instrumentation + full Direct Patch + Vite HMR flicker-free refresh + optimistic style cleanup + Undo/Redo
+    assert.equal(readFileSync(primaryAppSrcFile, 'utf8').includes('data-fly-loc'), false)
+    assert.equal(readFileSync(primaryAppSrcFile, 'utf8').includes('data-fly-bridge'), false)
+
+    let appIframeCdp = await connectArtboardIframe(
+      primaryAppId,
+      `Boolean(document.querySelector('main h1')?.textContent?.includes('PHASE3_REACT_HERO') && document.querySelector('main h1')?.getAttribute('data-fly-loc') && document.documentElement.getAttribute('data-fly-mode') === 'design')`,
+    )
+
+    // First verify single-step byte-level Cmd+Z / Cmd+Shift+Z restores original Tailwind class (bg-blue-500)
+    await appIframeCdp.eval(`document.querySelector('main h1')?.click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="inspector-text-input"]')?.value === 'PHASE3_REACT_HERO'`,
+      4000,
+      'app-runtime h1 selected in RightInspector',
+    )
+    await sleep(600)
+    const appIframeLoadsBefore = await cdp.eval(
+      `Number(document.querySelector('[data-testid="artboard-node-${primaryAppId}"]')?.getAttribute('data-iframe-loads') || 0)`,
+    )
+    await cdp.setInputValue('[data-testid="inspector-bg-input"]', '#DC2626')
+    const waitDiskContains = async (filePath, needle, present = true, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const content = readFileSync(filePath, 'utf8')
+        if (present ? content.includes(needle) : !content.includes(needle)) return content
+        await sleep(80)
+      }
+      throw new Error(`Timed out waiting for ${filePath} ${present ? 'to contain' : 'not to contain'} "${needle}"`)
+    }
+    await waitDiskContains(primaryAppSrcFile, 'bg-[#DC2626]', true)
+    assert.equal(readFileSync(primaryAppSrcFile, 'utf8').includes('bg-blue-500'), false)
+
+    // Blur focused input so global Cmd+Z triggers byte-level source undo
+    await cdp.eval(`document.activeElement?.blur()`)
+    await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }))`)
+    await waitDiskContains(primaryAppSrcFile, 'bg-blue-500', true)
+    assert.equal(readFileSync(primaryAppSrcFile, 'utf8').includes('bg-[#DC2626]'), false)
+    await waitForCondition(
+      appIframeCdp,
+      `Boolean(document.querySelector('main h1')?.className?.includes('bg-blue-500'))`,
+      4000,
+      'app-runtime iframe restored bg-blue-500 via Vite HMR on Cmd+Z',
+    )
+
+    // Redo (Cmd+Shift+Z) -> re-applies bg-[#DC2626] -> Undo back to clean bg-blue-500
+    await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))`)
+    await waitDiskContains(primaryAppSrcFile, 'bg-[#DC2626]', true)
+    await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }))`)
+    await waitDiskContains(primaryAppSrcFile, 'bg-blue-500', true)
+    await waitForCondition(
+      appIframeCdp,
+      `Boolean(document.querySelector('main h1')?.className?.includes('bg-blue-500'))`,
+      4000,
+      'app-runtime iframe restored bg-blue-500 again',
+    )
+
+    // Now exercise ALL Direct Patch properties on app-runtime <h1> in one coalesced burst
+    await sleep(600)
+    await cdp.setInputValue('[data-testid="inspector-text-input"]', 'PHASE4_DIRECT_PATCHED_HERO')
+    await cdp.setInputValue('[data-testid="inspector-color-input"]', '#F8FAFC')
+    await cdp.setInputValue('[data-testid="inspector-bg-input"]', '#1E293B')
+    await cdp.setSelectValue('[data-testid="inspector-font-family-select"]', 'Inter, sans-serif')
+    await cdp.setInputValue('[data-testid="inspector-font-size-input"]', '28')
+    await cdp.setSelectValue('[data-testid="inspector-font-weight-select"]', '600')
+    await cdp.setInputValue('[data-testid="inspector-padding-input"]', '20')
+    await cdp.setInputValue('[data-testid="inspector-margin-input"]', '12')
+    await cdp.setInputValue('[data-testid="inspector-radius-input"]', '14')
+    await cdp.setInputValue('[data-testid="inspector-border-width-input"]', '2')
+    await cdp.setInputValue('[data-testid="inspector-border-color-input"]', '#0D9488')
+    await cdp.eval(`document.querySelectorAll('[data-testid="inspector-shadow-control"] .seg-btn')[3]?.click()`)
+
+    const diskAfterFullPatch = await waitDiskContains(primaryAppSrcFile, 'PHASE4_DIRECT_PATCHED_HERO', true, 5000)
+    assert.ok(diskAfterFullPatch.includes('// Preserved Phase 4 header comment'), 'Must preserve comments on TSX patch')
+    assert.ok(diskAfterFullPatch.includes('bg-[#1E293B]'))
+    assert.equal(diskAfterFullPatch.includes('bg-blue-500'), false)
+    assert.ok(diskAfterFullPatch.includes('text-[#F8FAFC]'))
+    assert.ok(diskAfterFullPatch.includes('text-[28px]'))
+    assert.ok(diskAfterFullPatch.includes('font-semibold'))
+    assert.ok(diskAfterFullPatch.includes('p-[20px]'))
+    assert.ok(diskAfterFullPatch.includes('m-[12px]'))
+    assert.ok(diskAfterFullPatch.includes('rounded-[14px]'))
+    assert.ok(diskAfterFullPatch.includes('border-2'))
+    assert.ok(diskAfterFullPatch.includes('border-[#0D9488]'))
+    assert.ok(diskAfterFullPatch.includes('shadow-lg'))
+    assert.equal(diskAfterFullPatch.includes('data-fly-loc'), false, 'Zero data-fly-loc on disk after TSX patch')
+    assert.equal(diskAfterFullPatch.includes('data-fly-bridge'), false, 'Zero bridge script on disk after TSX patch')
+
+    // Verify Vite HMR flicker-free update: iframeLoadCounts unchanged + optimistic inline style cleaned + selection rebound
+    await waitForCondition(
+      appIframeCdp,
+      `(() => {
+        const h1 = document.querySelector('main h1');
+        return Boolean(
+          h1 &&
+          h1.textContent?.trim() === 'PHASE4_DIRECT_PATCHED_HERO' &&
+          !h1.getAttribute('style') &&
+          h1.classList.contains('fly-bridge-selected')
+        );
+      })()`,
+      5000,
+      'app-runtime Vite HMR updated h1, cleared optimistic inline style, and rebound selection',
+    )
+    const appIframeLoadsAfterPatch = await cdp.eval(
+      `Number(document.querySelector('[data-testid="artboard-node-${primaryAppId}"]')?.getAttribute('data-iframe-loads') || 0)`,
+    )
+    assert.equal(appIframeLoadsAfterPatch, appIframeLoadsBefore, 'app-runtime Vite HMR must NOT trigger full iframe reload')
+
+    // Undo back to clean PHASE3_REACT_HERO (handle potential split across 500ms coalesce window during 12-prop burst)
+    await cdp.eval(`document.activeElement?.blur()`)
+    for (let i = 0; i < 6; i++) {
+      if (readFileSync(primaryAppSrcFile, 'utf8').includes('PHASE3_REACT_HERO') &&
+          readFileSync(primaryAppSrcFile, 'utf8').includes('bg-blue-500')) {
+        break
+      }
+      await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }))`)
+      await sleep(220)
+    }
+    await waitDiskContains(primaryAppSrcFile, 'PHASE3_REACT_HERO', true)
+    assert.ok(readFileSync(primaryAppSrcFile, 'utf8').includes('bg-blue-500'))
+    await waitForCondition(
+      appIframeCdp,
+      `document.querySelector('main h1')?.textContent?.trim() === 'PHASE3_REACT_HERO'`,
+      4000,
+      'app-runtime h1 restored to PHASE3_REACT_HERO after undo',
+    )
+
+    // Replace <img> in app-runtime Artboard with local ./assets/e2e-cover.png & assert 0 broken images
+    await appIframeCdp.eval(`document.querySelector('main img')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="inspector-img-asset-select"]'))`,
+      4000,
+      'app-runtime img selected in RightInspector',
+    )
+    await cdp.setSelectValue('[data-testid="inspector-img-asset-select"]', 'e2e-cover.png')
+    await waitDiskContains(primaryAppSrcFile, './assets/e2e-cover.png', true)
+    await waitForCondition(
+      appIframeCdp,
+      `(() => {
+        const img = document.querySelector('main img');
+        return Boolean(img && img.getAttribute('src') === './assets/e2e-cover.png' && img.complete && img.naturalWidth > 0);
+      })()`,
+      4000,
+      'app-runtime img replaced with ./assets/e2e-cover.png and rendered without broken image',
+    )
+
+    // 12c) Tokens tab full semantic colors / typography / radius / shadows real-time sync + .fly-ui/tokens.json + src/index.css + clean ./assets/ path
+    await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(2)')
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="token-color-accent"]'))`,
+      3000,
+      'Tokens tab visible',
+    )
+    const assetSubText = await cdp.eval(
+      `document.querySelector('[data-testid="inspector-asset-list"] .asset-sub')?.textContent || ''`,
+    )
+    assert.ok(assetSubText.includes('./assets/e2e-cover.png'), `Expected clean ./assets/e2e-cover.png in asset list, got: ${assetSubText}`)
+    const assetThumbOk = await cdp.eval(
+      `(() => { const img = document.querySelector('[data-testid="inspector-asset-list"] .asset-thumb'); return Boolean(img && img.complete && img.naturalWidth > 0); })()`,
+    )
+    assert.equal(assetThumbOk, true, 'Expected asset thumbnail in Tokens tab to render cleanly')
+
+    await cdp.setInputValue('[data-testid="token-color-accent"]', '#7C3AED')
+    await cdp.setInputValue('[data-testid="token-color-background"]', '#F1F5F9')
+    await cdp.setInputValue('[data-testid="token-color-surface"]', '#FFFFFF')
+    await cdp.setInputValue('[data-testid="token-color-text"]', '#0F172A')
+    await cdp.setInputValue('[data-testid="token-color-muted"]', '#475569')
+    await cdp.setInputValue('[data-testid="token-color-border"]', '#CBD5E1')
+    await cdp.setSelectValue('[data-testid="token-font-body"]', "'JetBrains Mono', 'SF Mono', ui-monospace, monospace")
+    await cdp.setInputValue('[data-testid="token-base-size"]', '16')
+    await cdp.setInputValue('[data-testid="token-radius-lg"]', '22')
+    await sleep(300)
+
+    const tokensJsonOnDisk = JSON.parse(
+      readFileSync(join(activePhase4Proj.rootPath, '.fly-ui', 'tokens.json'), 'utf8'),
+    )
+    assert.equal(tokensJsonOnDisk.colors.accent, '#7C3AED')
+    assert.equal(tokensJsonOnDisk.colors.background, '#F1F5F9')
+    assert.equal(tokensJsonOnDisk.colors.text, '#0F172A')
+    assert.equal(tokensJsonOnDisk.typography.baseSizePx, 16)
+    assert.equal(tokensJsonOnDisk.radiusTokens.lgPx, 22)
+
+    const entryCssOnDisk = readFileSync(join(activePhase4Proj.rootPath, 'artboards', primaryAppId, 'src', 'index.css'), 'utf8')
+    assert.ok(entryCssOnDisk.includes('--proj-accent: #7C3AED;'))
+    assert.ok(entryCssOnDisk.includes('--proj-bg: #F1F5F9;'))
+    assert.ok(entryCssOnDisk.includes('--proj-font-size-base: 16px;'))
+    assert.ok(entryCssOnDisk.includes('--proj-radius-lg: 22px;'))
+
+    // Verify real-time token propagation to multiple Artboard iframes (primaryAppId + secondAppId + staticBoardId)
+    await waitForCondition(
+      appIframeCdp,
+      `getComputedStyle(document.documentElement).getPropertyValue('--proj-accent').trim().toUpperCase() === '#7C3AED'`,
+      3000,
+      'primary app-runtime iframe synced --proj-accent',
+    )
+    const secondAppCdp = await connectArtboardIframe(appRuntimeBoards[1])
+    await waitForCondition(
+      secondAppCdp,
+      `getComputedStyle(document.documentElement).getPropertyValue('--proj-accent').trim().toUpperCase() === '#7C3AED'`,
+      3000,
+      'second app-runtime iframe synced --proj-accent',
+    )
+    secondAppCdp.close()
+
+    // 12d) Code tab real disk source display & exact start..end line highlighting
+    await appIframeCdp.eval(`document.querySelector('main h1')?.click()`)
+    await sleep(150)
+    await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(3)')
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="code-source-viewer"]'))`,
+      4000,
+      'Code tab source viewer loaded',
+    )
+    const codeTabState = await cdp.eval(`(() => {
+      const relPath = document.querySelector('[data-testid="code-rel-path"]')?.textContent?.trim() || '';
+      const badge = document.querySelector('[data-testid="code-status-badge"]')?.textContent?.trim() || '';
+      const viewer = document.querySelector('[data-testid="code-source-viewer"]');
+      const highlighted = Array.from(viewer?.querySelectorAll('[data-highlighted="true"]') || []).map(el => el.textContent || '');
+      const text = viewer?.textContent || '';
+      return { relPath, badge, highlighted, text };
+    })()`)
+    assert.equal(codeTabState.relPath, 'src/App.tsx')
+    assert.ok(codeTabState.badge.length > 0)
+    assert.ok(codeTabState.highlighted.some((line) => line.includes('PHASE3_REACT_HERO')))
+    assert.equal(codeTabState.text.includes('data-fly-loc'), false, 'Code tab must show clean disk source without data-fly-loc')
+
+    // 12e) Dynamic Guard & .map() list item protection + 1-click Delegate to AI (Scoped Iteration)
+    await appIframeCdp.eval(`document.querySelector('[data-testid="telemetry-list"] li')?.click()`)
+    await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(1)')
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="inspector-loop-notice"]'))`,
+      4000,
+      '.map() loop guard notice visible in Style tab',
+    )
+    assert.equal(
+      await cdp.eval(`Boolean(document.querySelector('[data-testid="inspector-text-input"]')?.disabled)`),
+      true,
+      '.map() item text input must be locked',
+    )
+
+    await appIframeCdp.eval(`document.querySelector('[data-testid="dyn-metric"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="inspector-dynamic-guard"]'))`,
+      4000,
+      'Dynamic Guard card visible for {metricLabel}',
+    )
+    assert.equal(
+      await cdp.eval(`Boolean(document.querySelector('[data-testid="inspector-text-input"]')?.disabled)`),
+      true,
+      'Dynamic expression text input must be locked',
+    )
+    await cdp.eval(`document.querySelector('[data-testid="inspector-delegate-ai-btn"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="inline-ai-box"]'))`,
+      3000,
+      'inline-ai-box opened from Dynamic Guard Delegate to AI button',
+    )
+    await cdp.setInputValue('[data-testid="inline-ai-input"]', 'PHASE4_DELEGATE_SCOPED_PATCH')
+    await cdp.eval(`document.querySelector('[data-testid="inline-ai-run-btn"]')?.click()`)
+
+    await waitDiskContains(primaryAppSrcFile, '{metricLabel} · LIVE', true, 8000)
+    assert.equal(readFileSync(primaryAppSrcFile, 'utf8').includes('data-fly-loc'), false)
+    assert.ok(readFileSync(primaryAppSrcFile, 'utf8').includes('// Preserved Phase 4 header comment'))
+    await waitForCondition(
+      cdp,
+      `!document.querySelector('[data-testid="floating-action-bar"]')`,
+      4000,
+      'floating-action-bar cleared cleanly after Scoped Iteration completion',
+    )
+    appIframeCdp.close()
+    appIframeCdp = null
+
+    // 12f) M shortcut guard in focused input + M toggle + Shift+drag blue marquee -> Scoped Iteration -> Pre-edit Snapshot rollback
+    // Focus primaryAppId cleanly on stage first
+    await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Dialogue Focus'))?.click()`)
+    await sleep(220)
+    await cdp.eval(`document.querySelector('[data-testid="focus-rail-card-${primaryAppId}"]')?.click()`)
+    await sleep(320)
+
+    appIframeCdp = await connectArtboardIframe(
+      primaryAppId,
+      `Boolean(document.querySelector('main h1')?.textContent?.includes('PHASE3_REACT_HERO'))`,
+    )
+
+    // Pressing M inside focused text input must NOT toggle marquee mode
+    await cdp.eval(`document.querySelector('.composer-textarea')?.focus()`)
+    await cdp.pressKey('m', 'KeyM', 77)
+    await sleep(120)
+    assert.equal(
+      await appIframeCdp.eval(`document.documentElement.getAttribute('data-fly-tool')`),
+      'select',
+      'Pressing M inside focused input must NOT activate marquee mode',
+    )
+
+    // Blur input and press M -> enters marquee mode -> press M again -> exits marquee mode
+    await cdp.eval(`document.activeElement?.blur()`)
+    await cdp.pressKey('m', 'KeyM', 77)
+    await waitForCondition(
+      appIframeCdp,
+      `document.documentElement.getAttribute('data-fly-tool') === 'marquee'`,
+      3000,
+      'M shortcut activates marquee mode',
+    )
+    await cdp.pressKey('m', 'KeyM', 77)
+    await waitForCondition(
+      appIframeCdp,
+      `document.documentElement.getAttribute('data-fly-tool') === 'select'`,
+      3000,
+      'M shortcut returns to select mode',
+    )
+
+    // Real Shift+drag blue marquee spanning <h1> and <p data-testid="dyn-metric"> inside app-runtime iframe
+    const iframeScreenRect = await cdp.eval(`(() => {
+      const r = document.querySelector('[data-testid="artboard-iframe-${primaryAppId}"]').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    })()`)
+    const marqueeBoundsInIframe = await appIframeCdp.eval(`(() => {
+      const r1 = document.querySelector('main h1').getBoundingClientRect();
+      const r2 = document.querySelector('[data-testid="dyn-metric"]').getBoundingClientRect();
+      return {
+        left: Math.max(4, Math.min(r1.left, r2.left) - 6),
+        top: Math.max(4, r1.top - 6),
+        right: Math.max(r1.right, r2.right) + 6,
+        bottom: r2.bottom + 6,
+      };
+    })()`)
+    const scaleX = iframeScreenRect.width / 560
+    const scaleY = iframeScreenRect.height / 520
+    const dragStartX = Math.round(iframeScreenRect.left + marqueeBoundsInIframe.left * scaleX)
+    const dragStartY = Math.round(iframeScreenRect.top + marqueeBoundsInIframe.top * scaleY)
+    const dragEndX = Math.round(iframeScreenRect.left + marqueeBoundsInIframe.right * scaleX)
+    const dragEndY = Math.round(iframeScreenRect.top + marqueeBoundsInIframe.bottom * scaleY)
+
+    await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragStartX, y: dragStartY, modifiers: 8 })
+    await cdp.call('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: dragStartX,
+      y: dragStartY,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+      modifiers: 8,
+    })
+    await cdp.call('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: dragEndX,
+      y: dragEndY,
+      button: 'left',
+      buttons: 1,
+      modifiers: 8,
+    })
+    await cdp.call('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: dragEndX,
+      y: dragEndY,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+      modifiers: 8,
+    })
+
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="marquee-inline-ai-bar"]'))`,
+      4000,
+      'marquee-inline-ai-bar visible after Shift+drag',
+    )
+    const marqueeSummaryTag = await cdp.eval(
+      `document.querySelector('[data-testid="marquee-summary-tag"]')?.textContent?.trim() || ''`,
+    )
+    assert.ok(marqueeSummaryTag.includes('src/App.tsx:'), `Expected src/App.tsx range in marquee summary, got: ${marqueeSummaryTag}`)
+    assert.match(marqueeSummaryTag, /[2-9]\d*/)
+
+    await cdp.setInputValue('[data-testid="marquee-ai-input"]', 'PHASE4_MARQUEE_SCOPED_REWRITE')
+    await cdp.eval(`document.querySelector('[data-testid="marquee-ai-run-btn"]')?.click()`)
+
+    await waitDiskContains(primaryAppSrcFile, 'PHASE4_MARQUEE_REWRITTEN_HERO', true, 8000)
+    assert.equal(readFileSync(primaryAppSrcFile, 'utf8').includes('data-fly-loc'), false)
+    assert.ok(readFileSync(primaryAppSrcFile, 'utf8').includes('// Preserved Phase 4 header comment'))
+    appIframeCdp.close()
+    appIframeCdp = null
+
+    // Roll back via the Pre-edit Snapshot recorded before the Marquee Scoped Iteration
+    await cdp.eval(`document.querySelector('[data-testid="history-btn-${primaryAppId}"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="snapshot-filmstrip"]'))`,
+      3000,
+      'snapshot-filmstrip open for marquee rollback',
+    )
+    await cdp.eval(`(() => {
+      const cards = Array.from(document.querySelectorAll('[data-testid="snapshot-filmstrip"] .snap-card'));
+      const preCards = cards.filter(c => c.textContent.includes('Pre-edit Snapshot') || c.textContent.includes('迭代前留存'));
+      const latestPre = preCards[preCards.length - 1];
+      latestPre?.querySelector('.snap-actions .ab-btn:first-child')?.click();
+    })()`)
+    await waitDiskContains(primaryAppSrcFile, 'PHASE4_MARQUEE_REWRITTEN_HERO', false, 5000)
+    assert.ok(readFileSync(primaryAppSrcFile, 'utf8').includes('PHASE3_REACT_HERO'))
+    await cdp.eval(`document.querySelector('[data-testid="snapshot-filmstrip"] .icon-btn')?.click()`)
+    const rolledBackCdp = await connectArtboardIframe(
+      primaryAppId,
+      `Boolean(document.querySelector('main h1')?.textContent?.includes('PHASE3_REACT_HERO') && document.querySelector('main h1')?.getAttribute('data-fly-loc'))`,
+    )
+    rolledBackCdp.close()
+    await sleep(600)
+
+    // 12g) Post-Phase-4 3-layout zero iframe reload + English 0-CJK on populated Inspector + idle 0fps
+    const loadsBeforeLayouts = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]')).map(n => Number(n.getAttribute('data-iframe-loads')))`,
+    )
+    await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Studio Split'))?.click()`)
+    await sleep(220)
+    await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Dialogue Focus'))?.click()`)
+    await sleep(220)
+    await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Canvas Dock'))?.click()`)
+    await sleep(220)
+    const loadsAfterLayouts = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]')).map(n => Number(n.getAttribute('data-iframe-loads')))`,
+    )
+    assert.deepEqual(loadsAfterLayouts, loadsBeforeLayouts, '3-layout switch must incur 0 iframe reloads')
+
+    appIframeCdp = await connectArtboardIframe(
+      primaryAppId,
+      `Boolean(document.querySelector('main h1')?.textContent?.includes('PHASE3_REACT_HERO'))`,
+    )
+    await appIframeCdp.eval(`document.querySelector('main h1')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="inspector-text-input"]'))`,
+      4000,
+      'RightInspector populated in English mode',
+    )
+    await checkNoChinese('Phase 4 Populated RightInspector (Style)')
+    await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(2)')
+    await sleep(120)
+    await checkNoChinese('Phase 4 Populated RightInspector (Tokens)')
+    await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(3)')
+    await sleep(150)
+    await checkNoChinese('Phase 4 Populated RightInspector (Code)')
+    await cdp.eval(`document.querySelector('[data-testid="toggle-right-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const shell = document.querySelector('[data-testid="prism-shell"]');
+        return shell ? shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length === 0 : false;
+      })()`,
+      2000,
+      'RightInspector toggle transitions settle to 0fps idle',
+    )
+    appIframeCdp.close()
+    appIframeCdp = null
+
+    const idlePhase4Anims = await cdp.eval(`(() => {
+      const shell = document.querySelector('[data-testid="prism-shell"]');
+      return shell ? shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length : 0;
+    })()`)
+    assert.equal(idlePhase4Anims, 0, 'Expected strict 0fps idle after Phase 4 interactions')
+
+    // ========================================================================
     // PHASE 3C: MOUNTED REPO ZERO-POLLUTION, TOKEN EXTRACTION, .GITIGNORE & L2 PROXY
     // ========================================================================
-    console.log('12) Testing Mounted Repo zero-pollution mount, Token extraction, .gitignore & L2 loopback proxy...')
+    console.log('13) Testing Mounted Repo zero-pollution mount, Token extraction, .gitignore & L2 loopback proxy...')
     const mockRepoDir = join(userDataDir, 'mock-vite-react-repo')
     mkdirSync(join(mockRepoDir, 'src'), { recursive: true })
     const originalRepoSrc = 'export function BusinessApp() { return <div>MOCK_REPO_SRC_UNTOUCHED</div> }\n'
@@ -1818,9 +2590,11 @@ async function run() {
       5000,
       'Repo dev server stopped cleanly',
     )
-    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3: ${cdp.errors.join('; ')}`)
+    const passiveWarningsEnd = cdp.warnings.filter((w) => w.toLowerCase().includes('passive'))
+    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3/4: ${cdp.errors.join('; ')}`)
+    assert.equal(passiveWarningsEnd.length, 0, `Passive warnings in Phase 3/4: ${passiveWarningsEnd.join('; ')}`)
 
-    console.log('ALL FLY-UI PHASE 1 + PHASE 2 + PHASE 3 BLACKBOX CDP E2E VERIFICATIONS PASSED!')
+    console.log('ALL FLY-UI PHASE 1 + PHASE 2 + PHASE 3 + PHASE 4 BLACKBOX CDP E2E VERIFICATIONS PASSED!')
   } finally {
     if (iframeCdp) iframeCdp.close()
     if (cdp) cdp.close()

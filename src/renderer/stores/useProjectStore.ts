@@ -126,6 +126,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const canvasState = useCanvasStore.getState()
       canvasState.exitInteractMode()
       canvasState.setSelectedElement(null)
+      canvasState.setMarqueeSelection(null)
+      canvasState.clearArtboardLocCache()
       canvasState.toggleFilmstrip(null)
       useHistoryStore.getState().clear()
     }
@@ -415,6 +417,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       artboardId,
       snapshotId,
     })
+    const canvasState = useCanvasStore.getState()
+    canvasState.clearArtboardTransientState(artboardId)
+    canvasState.bumpSourceRevision(artboardId)
     set((s) => ({
       artboards: s.artboards.map((a) => (a.id === artboardId ? updatedAb : a)),
       artboardRevisions: {
@@ -468,6 +473,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           : s.recentProjects,
       }
     })
+    if (result.iteratedArtboardId) {
+      const canvasState = useCanvasStore.getState()
+      canvasState.clearArtboardTransientState(result.iteratedArtboardId)
+      canvasState.bumpSourceRevision(result.iteratedArtboardId)
+    }
     if (result.tokens) {
       applyProjectTokensCss(result.tokens)
     }

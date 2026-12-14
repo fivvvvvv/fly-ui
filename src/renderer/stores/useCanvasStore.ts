@@ -76,6 +76,7 @@ interface CanvasState {
   spacePressed: boolean
   isPanning: boolean
   iframeLoadCounts: Record<string, number>
+  sourceRevisions: Record<string, number>
 
   setTransform: (zoom: number, panX: number, panY: number) => void
   fitStage: (viewportWidth: number, viewportHeight: number, artboards: Artboard[], bottomReserve: number) => void
@@ -87,6 +88,9 @@ interface CanvasState {
   setSelectedElement: (el: SelectedElementInfo | null) => void
   setMarqueeSelection: (sel: MarqueeRegionSelection | null) => void
   setPendingSelectLoc: (artboardId: string, loc: string | null) => void
+  bumpSourceRevision: (artboardId: string) => void
+  clearArtboardLocCache: (artboardId?: string) => void
+  clearArtboardTransientState: (artboardId: string) => void
   updateSelectedElementComputed: (patch: Partial<SelectedElementInfo['computed']>) => void
   applyElementPatch: (params: {
     projectId: string
@@ -117,6 +121,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   spacePressed: false,
   isPanning: false,
   iframeLoadCounts: {},
+  sourceRevisions: {},
 
   setTransform: (zoom, panX, panY) => {
     const clampedZoom = Math.min(2.0, Math.max(0.35, Number(zoom.toFixed(3))))
@@ -218,6 +223,42 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       return { pendingSelectLocs: next }
     }),
 
+  bumpSourceRevision: (artboardId) =>
+    set((s) => ({
+      sourceRevisions: {
+        ...s.sourceRevisions,
+        [artboardId]: (s.sourceRevisions[artboardId] ?? 0) + 1,
+      },
+    })),
+
+  clearArtboardLocCache: (artboardId) => {
+    if (!artboardId) {
+      latestNextLocByTarget.clear()
+      return
+    }
+    const prefix = `${artboardId}:`
+    for (const key of [...latestNextLocByTarget.keys()]) {
+      if (key.startsWith(prefix)) {
+        latestNextLocByTarget.delete(key)
+      }
+    }
+  },
+
+  clearArtboardTransientState: (artboardId) => {
+    get().clearArtboardLocCache(artboardId)
+    set((s) => {
+      const nextPending = { ...s.pendingSelectLocs }
+      delete nextPending[artboardId]
+      const clearSelected = s.selectedElement?.artboardId === artboardId
+      const clearMarquee = s.marqueeSelection?.artboardId === artboardId
+      return {
+        pendingSelectLocs: nextPending,
+        ...(clearSelected ? { selectedElement: null, inlineAiOpen: false } : {}),
+        ...(clearMarquee ? { marqueeSelection: null } : {}),
+      }
+    })
+  },
+
   updateSelectedElementComputed: (patch) => {
     const cur = get().selectedElement
     if (!cur) return
@@ -288,6 +329,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
           artifactTier,
           hmrExpected: artifactTier === 'app-runtime',
         })
+        get().bumpSourceRevision(artboardId)
 
         if (
           recordHistory &&
