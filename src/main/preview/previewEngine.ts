@@ -15,6 +15,7 @@ import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideI
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
 import { escapeHtmlText, injectProjectTokenStyleIntoHtml } from '../utils/cssTokenStyles'
 import { isPathWithin, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
+import { collectArtboardRelativeFiles } from './artifactDetector'
 import { injectPreviewBridge } from './flyPreviewBridge'
 import { resolvePreviewRuntimeBase, resolveRuntimePackageAliases } from './previewRuntimeBase'
 import { renderSourceTreeHtml } from './sourceTreeRenderer'
@@ -436,17 +437,18 @@ export class PreviewEngine {
         record.artifactTier === 'app-runtime' &&
         record.artboardDir &&
         this.viteServer &&
-        this.viteProjectId === projectId &&
-        this.viteServer.moduleGraph?.getModulesByFile &&
-        this.viteServer.moduleGraph?.invalidateModule
+        this.viteProjectId === projectId
       ) {
+        const clientGraph = this.viteServer.environments?.client?.moduleGraph
+        const rootGraph = this.viteServer.moduleGraph
         const realAbDir = resolveRealOrNormalizedPath(record.artboardDir)
         for (const relCss of ['src/index.css', 'index.css', 'src/styles.css', 'src/app.css']) {
           const fullCss = resolveRealOrNormalizedPath(join(realAbDir, relCss))
-          const mods = this.viteServer.moduleGraph.getModulesByFile(fullCss)
+          const mods = clientGraph?.getModulesByFile(fullCss) ?? rootGraph?.getModulesByFile(fullCss)
           if (mods) {
             for (const mod of mods) {
-              this.viteServer.moduleGraph.invalidateModule(mod)
+              clientGraph?.invalidateModule(mod)
+              rootGraph?.invalidateModule(mod)
             }
           }
         }
@@ -499,7 +501,12 @@ export class PreviewEngine {
     return this.pages.get(this.key(projectId, artboardId))?.html ?? null
   }
 
-  invalidateArtboardFiles(projectId: string, artboardId: string, relPaths?: string[]): void {
+  invalidateArtboardFiles(
+    projectId: string,
+    artboardId: string,
+    relPaths?: string[],
+    options?: { sendReload?: boolean },
+  ): void {
     if (!this.viteServer || this.viteProjectId !== projectId) return
     const record = this.pages.get(this.key(projectId, artboardId))
     if (!record || record.artifactTier !== 'app-runtime' || !record.artboardDir) return
@@ -508,12 +515,14 @@ export class PreviewEngine {
     if (!mg?.getModulesByFile || !mg.invalidateModule) return
 
     const realBase = resolveRealOrNormalizedPath(record.artboardDir)
-    const targets =
+    const fallbackRelPaths = collectArtboardRelativeFiles(realBase)
+    const targetRelPaths =
       relPaths && relPaths.length > 0
-        ? relPaths.map((rel) => resolve(realBase, rel))
-        : ['index.html', 'src/App.tsx', 'src/main.tsx', 'src/index.css'].map((rel) =>
-            resolve(realBase, rel),
-          )
+        ? relPaths
+        : fallbackRelPaths.length > 0
+          ? fallbackRelPaths
+          : ['index.html', 'src/App.tsx', 'src/main.tsx', 'src/index.css']
+    const targets = targetRelPaths.map((rel) => resolve(realBase, rel))
 
     let invalidated = false
     for (const targetFile of targets) {
@@ -526,7 +535,7 @@ export class PreviewEngine {
         invalidated = true
       }
     }
-    if (invalidated) {
+    if (invalidated && options?.sendReload !== false) {
       this.viteServer.ws?.send({ type: 'full-reload' })
     }
   }

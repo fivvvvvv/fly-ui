@@ -831,20 +831,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </div>
 
             {inlineAiOpen && (
-              <div className="inline-ai-box">
+              <div className="inline-ai-box" data-testid="inline-ai-box">
                 <input
                   className="inline-ai-input"
+                  data-testid="inline-ai-input"
                   autoFocus
                   value={inlinePrompt}
                   onChange={(e) => setInlinePrompt(e.target.value)}
                   placeholder={t('inline_ai_ph')}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleRunInlineAi().catch(() => {})
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleRunInlineAi().catch(() => {})
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setInlineAiOpen(false)
+                    }
                   }}
                 />
                 <button
                   type="button"
                   className="accent-btn"
+                  data-testid="inline-ai-run-btn"
                   style={{ height: 24, padding: '0 9px', fontSize: 11 }}
                   onClick={() => handleRunInlineAi().catch(() => {})}
                 >
