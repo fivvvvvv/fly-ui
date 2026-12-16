@@ -61,6 +61,88 @@ function buildOptimisticComputedPatch(
   return next
 }
 
+function buildRollbackFromSnapshot(
+  snapshot: SelectedElementInfo['computed'],
+  patch: ElementPatchValues,
+): {
+  computedPatch: Partial<SelectedElementInfo['computed']>
+  elementPatch: ElementPatchValues
+} {
+  const computedPatch: Partial<SelectedElementInfo['computed']> = {}
+  const elementPatch: ElementPatchValues = {}
+
+  if (patch.text !== undefined) {
+    computedPatch.text = snapshot.text
+    elementPatch.text = snapshot.text
+  }
+  if (patch.color !== undefined) {
+    computedPatch.color = snapshot.color
+    elementPatch.color = snapshot.color
+  }
+  if (patch.backgroundColor !== undefined) {
+    computedPatch.backgroundColor = snapshot.backgroundColor
+    elementPatch.backgroundColor = snapshot.backgroundColor
+  }
+  if (patch.fontFamily !== undefined && snapshot.fontFamily !== undefined) {
+    computedPatch.fontFamily = snapshot.fontFamily
+    elementPatch.fontFamily = snapshot.fontFamily
+  }
+  if (patch.fontWeight !== undefined && snapshot.fontWeight !== undefined) {
+    computedPatch.fontWeight = snapshot.fontWeight
+    elementPatch.fontWeight = snapshot.fontWeight
+  }
+  if (patch.fontSize !== undefined) {
+    computedPatch.fontSize = snapshot.fontSize
+    elementPatch.fontSize = snapshot.fontSize
+  }
+  if (patch.borderRadius !== undefined) {
+    computedPatch.borderRadius = snapshot.borderRadius
+    elementPatch.borderRadius = snapshot.borderRadius
+  }
+  if (patch.boxShadow !== undefined && snapshot.boxShadow !== undefined) {
+    computedPatch.boxShadow = snapshot.boxShadow
+    elementPatch.boxShadow = snapshot.boxShadow
+  }
+  if (patch.borderWidth !== undefined) {
+    computedPatch.borderWidth = snapshot.borderWidth
+    elementPatch.borderWidth = snapshot.borderWidth ?? 0
+  }
+  if (patch.borderColor !== undefined && snapshot.borderColor !== undefined) {
+    computedPatch.borderColor = snapshot.borderColor
+    elementPatch.borderColor = snapshot.borderColor
+  }
+  if (patch.imageSrc !== undefined && snapshot.imageSrc !== undefined) {
+    computedPatch.imageSrc = snapshot.imageSrc
+    elementPatch.imageSrc = snapshot.imageSrc
+  }
+  if (patch.padding !== undefined) {
+    computedPatch.paddingTop = snapshot.paddingTop
+    computedPatch.paddingRight = snapshot.paddingRight
+    computedPatch.paddingBottom = snapshot.paddingBottom
+    computedPatch.paddingLeft = snapshot.paddingLeft
+    elementPatch.padding = {
+      top: snapshot.paddingTop,
+      right: snapshot.paddingRight ?? snapshot.paddingTop,
+      bottom: snapshot.paddingBottom ?? snapshot.paddingTop,
+      left: snapshot.paddingLeft ?? snapshot.paddingTop,
+    }
+  }
+  if (patch.margin !== undefined) {
+    computedPatch.marginTop = snapshot.marginTop
+    computedPatch.marginRight = snapshot.marginRight
+    computedPatch.marginBottom = snapshot.marginBottom
+    computedPatch.marginLeft = snapshot.marginLeft
+    elementPatch.margin = {
+      top: snapshot.marginTop ?? 0,
+      right: snapshot.marginRight ?? 0,
+      bottom: snapshot.marginBottom ?? 0,
+      left: snapshot.marginLeft ?? 0,
+    }
+  }
+
+  return { computedPatch, elementPatch }
+}
+
 interface CanvasState {
   zoom: number
   panX: number
@@ -272,15 +354,21 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   applyElementPatch: ({ projectId, artboardId, loc, patch, recordHistory = true }) => {
     const resolvedLoc = latestNextLocByTarget.get(`${artboardId}:${loc}`) ?? loc
+    const cur = get().selectedElement
+    const matchedCur =
+      cur && cur.artboardId === artboardId && (cur.loc === loc || cur.loc === resolvedLoc)
+        ? cur
+        : null
+    const prePatchSnapshot = matchedCur ? { ...matchedCur.computed } : null
+
     postToArtboardIframe(artboardId, {
       type: 'FLY_PATCH_ELEMENT',
       loc: resolvedLoc,
       patch,
     })
 
-    const cur = get().selectedElement
-    if (cur && cur.artboardId === artboardId && (cur.loc === loc || cur.loc === resolvedLoc)) {
-      get().updateSelectedElementComputed(buildOptimisticComputedPatch(cur, patch))
+    if (matchedCur) {
+      get().updateSelectedElementComputed(buildOptimisticComputedPatch(matchedCur, patch))
     }
 
     const prevTask = patchQueueByArtboard.get(artboardId) ?? Promise.resolve()
@@ -294,7 +382,37 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
           loc: effectiveLoc,
           patch,
         })
+        const artboard = useProjectStore
+          .getState()
+          .artboards.find((a) => a.id === artboardId)
+        const artifactTier = artboard?.artifactTier ?? 'static'
+
         if (!res.ok) {
+          const rollback = prePatchSnapshot ? buildRollbackFromSnapshot(prePatchSnapshot, patch) : null
+          const latestSelected = get().selectedElement
+          if (
+            rollback &&
+            latestSelected &&
+            latestSelected.artboardId === artboardId &&
+            (latestSelected.loc === effectiveLoc || latestSelected.loc === loc)
+          ) {
+            get().updateSelectedElementComputed(rollback.computedPatch)
+          }
+          if (rollback && Object.keys(rollback.elementPatch).length > 0) {
+            postToArtboardIframe(artboardId, {
+              type: 'FLY_PATCH_ELEMENT',
+              loc: effectiveLoc,
+              patch: rollback.elementPatch,
+            })
+          }
+          postToArtboardIframe(artboardId, {
+            type: 'FLY_PATCH_COMMITTED',
+            prevLoc: effectiveLoc,
+            nextLoc: effectiveLoc,
+            artifactTier,
+            hmrExpected: false,
+            reverted: true,
+          })
           return res
         }
 
@@ -316,11 +434,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
             },
           })
         }
-
-        const artboard = useProjectStore
-          .getState()
-          .artboards.find((a) => a.id === artboardId)
-        const artifactTier = artboard?.artifactTier ?? 'static'
 
         postToArtboardIframe(artboardId, {
           type: 'FLY_PATCH_COMMITTED',

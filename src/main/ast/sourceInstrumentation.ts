@@ -3,26 +3,18 @@ import traverseImport, { type NodePath } from '@babel/traverse'
 import * as t from '@babel/types'
 import MagicString from 'magic-string'
 import { parse as parseHtml } from 'parse5'
+import {
+  containsJsxNode,
+  isInsideSvgJsx,
+  isStaticJsxExpression,
+  NON_VISUAL_HTML_TAGS,
+} from './astShared'
 
 const traverse = (
   typeof traverseImport === 'function'
     ? traverseImport
     : (traverseImport as unknown as { default: typeof traverseImport }).default
 ) as typeof traverseImport
-
-const NON_VISUAL_HTML_TAGS = new Set([
-  'html',
-  'head',
-  'body',
-  'meta',
-  'title',
-  'link',
-  'style',
-  'script',
-  'noscript',
-  'template',
-  'base',
-])
 
 export interface SourceNodeAnalysis {
   relPath: string
@@ -192,37 +184,6 @@ export function instrumentHtmlSource(html: string, relPath = 'index.html'): stri
   return mutated ? s.toString() : html
 }
 
-function containsJsxNode(root: t.Node): boolean {
-  let found = false
-  t.traverseFast(root, (node) => {
-    if (t.isJSXElement(node) || t.isJSXFragment(node)) {
-      found = true
-    }
-  })
-  return found
-}
-
-function isStaticExpression(expr: t.Expression | t.JSXEmptyExpression): boolean {
-  if (t.isJSXEmptyExpression(expr)) return true
-  if (t.isStringLiteral(expr) || t.isNumericLiteral(expr) || t.isBooleanLiteral(expr)) return true
-  if (t.isTemplateLiteral(expr) && expr.expressions.length === 0) return true
-  return false
-}
-
-function isInsideSvgJsx(path: NodePath<t.JSXElement>): boolean {
-  let cur: NodePath | null = path.parentPath
-  while (cur) {
-    if (cur.isJSXElement()) {
-      const name = cur.node.openingElement.name
-      if (t.isJSXIdentifier(name) && name.name.toLowerCase() === 'svg') {
-        return true
-      }
-    }
-    cur = cur.parentPath
-  }
-  return false
-}
-
 function isInsideDotMapCallback(path: NodePath<t.JSXElement>): boolean {
   let childNode: t.Node = path.node
   let cur: NodePath | null = path.parentPath
@@ -281,7 +242,7 @@ function analyzeJsxElement(
 
   for (const child of path.node.children) {
     if (!t.isJSXExpressionContainer(child)) continue
-    if (isStaticExpression(child.expression)) continue
+    if (isStaticJsxExpression(child.expression)) continue
     if (containsJsxNode(child.expression)) continue
     textDynamic = true
     if (!textExpr && child.start != null && child.end != null) {
@@ -294,7 +255,7 @@ function analyzeJsxElement(
   let classExpr: string | undefined
   const classAttr = attrMap.get('className') ?? attrMap.get('class')
   if (classAttr && t.isJSXExpressionContainer(classAttr.value)) {
-    if (!isStaticExpression(classAttr.value.expression)) {
+    if (!isStaticJsxExpression(classAttr.value.expression)) {
       classDynamic = true
       if (classAttr.value.start != null && classAttr.value.end != null) {
         classExpr = code.slice(classAttr.value.start, classAttr.value.end)
@@ -305,7 +266,7 @@ function analyzeJsxElement(
   let srcDynamic = false
   const srcAttr = attrMap.get('src')
   if (srcAttr && t.isJSXExpressionContainer(srcAttr.value)) {
-    if (!isStaticExpression(srcAttr.value.expression)) {
+    if (!isStaticJsxExpression(srcAttr.value.expression)) {
       srcDynamic = true
     }
   }

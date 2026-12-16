@@ -415,7 +415,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     post({ type: 'FLY_SPACE_KEY', pressed: false });
   });
 
-  function restoreOptimisticInlineStyle() {
+  function restoreOptimisticState(restoreContent) {
     if (!pendingOptimistic || !pendingOptimistic.el) {
       pendingOptimistic = null;
       return;
@@ -429,6 +429,21 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       } else {
         tracked.el.removeAttribute('style');
       }
+      if (restoreContent) {
+        if (tracked.hadSrcAttr && tracked.originalSrcAttr !== null) {
+          tracked.el.setAttribute('src', tracked.originalSrcAttr);
+        } else if (tracked.el.tagName && tracked.el.tagName.toLowerCase() === 'img') {
+          tracked.el.removeAttribute('src');
+        }
+        if (tracked.textTarget && tracked.textTarget.isConnected && tracked.originalChildren) {
+          while (tracked.textTarget.firstChild) {
+            tracked.textTarget.removeChild(tracked.textTarget.firstChild);
+          }
+          for (var i = 0; i < tracked.originalChildren.length; i++) {
+            tracked.textTarget.appendChild(tracked.originalChildren[i].cloneNode(true));
+          }
+        }
+      }
     } finally {
       applyingOptimistic = false;
     }
@@ -441,7 +456,7 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     }
     var rebind = pendingHmrRebind;
     pendingHmrRebind = null;
-    restoreOptimisticInlineStyle();
+    restoreOptimisticState(false);
     if (!rebind) return;
     var target =
       document.querySelector('[data-fly-loc="' + CSS.escape(rebind.nextLoc) + '"]') ||
@@ -532,11 +547,20 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       var el = document.querySelector('[data-fly-loc="' + CSS.escape(msg.loc) + '"]');
       if (!el) return;
       if (!pendingOptimistic || pendingOptimistic.el !== el) {
+        var tnInit = el.querySelector('.editable-text') || el;
+        var clonedChildren = [];
+        for (var ci = 0; ci < tnInit.childNodes.length; ci++) {
+          clonedChildren.push(tnInit.childNodes[ci].cloneNode(true));
+        }
         pendingOptimistic = {
           el: el,
           loc: msg.loc,
           hadStyleAttr: el.hasAttribute('style'),
-          originalStyleAttr: el.getAttribute('style')
+          originalStyleAttr: el.getAttribute('style'),
+          hadSrcAttr: el.hasAttribute('src'),
+          originalSrcAttr: el.getAttribute('src'),
+          textTarget: tnInit,
+          originalChildren: clonedChildren
         };
       }
       applyingOptimistic = true;
@@ -577,6 +601,16 @@ export function buildPreviewBridgeScript(artboardId: string): string {
         applyingOptimistic = false;
       }
     } else if (msg.type === 'FLY_PATCH_COMMITTED') {
+      if (msg.reverted) {
+        if (hmrFallbackTimer) {
+          clearTimeout(hmrFallbackTimer);
+          hmrFallbackTimer = null;
+        }
+        pendingHmrRebind = null;
+        restoreOptimisticState(true);
+        if (selectedEl) emitSelection(selectedEl);
+        return;
+      }
       var nextLoc = msg.nextLoc || msg.prevLoc;
       if (msg.artifactTier === 'app-runtime' || msg.hmrExpected) {
         pendingHmrRebind = { prevLoc: msg.prevLoc, nextLoc: nextLoc };

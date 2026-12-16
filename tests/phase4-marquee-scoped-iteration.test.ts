@@ -560,6 +560,21 @@ describe('Phase 4 ScopedSourcePatcher (#18)', () => {
         ],
       }),
     ).toThrow(new RegExp(ERROR_CODES.INVALID_PAYLOAD))
+
+    // Un-matched file rejected when allowedRelPaths fence is active
+    expect(() =>
+      applyScopedSourcePatches({
+        currentFiles: initialFiles,
+        allowedRelPaths: new Set(['src/App.tsx']),
+        patches: [
+          {
+            filePath: 'src/components/Sidebar.tsx',
+            targetText: '<aside>Untouched</aside>',
+            replacementText: '<aside>Tampered</aside>',
+          },
+        ],
+      }),
+    ).toThrow(new RegExp(ERROR_CODES.SECURITY_VIOLATION))
   })
 })
 
@@ -1120,6 +1135,180 @@ describe('Phase 4 Scoped Iteration IPC + Loopback LLM Integration (#18)', () => 
       await new Promise((r) => setTimeout(r, 300))
       expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toBe(appTsx)
       expect(existsSync(outsideProbe)).toBe(true)
+    } finally {
+      await new Promise<void>((r) => stubServer.close(() => r()))
+      await harness.close()
+    }
+  })
+
+  it('enforces allowedRelPaths fence on patch_artboard_source, falls back from unconfigured fast to architect, and keeps bilingual session messages clean', async () => {
+    const harness = await createIntegrationHarness()
+    let scenario: 'unmatched_file' | 'valid_fallback' = 'unmatched_file'
+    const capturedRequests: Array<{ model?: string }> = []
+    const toolResponses: string[] = []
+
+    const stubServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        model?: string
+        messages?: Array<{ role: string; content: string }>
+      }
+      const toolMsgs = body.messages?.filter((m) => m.role === 'tool') ?? []
+      for (const tm of toolMsgs) toolResponses.push(tm.content)
+      if (toolMsgs.length === 0) {
+        capturedRequests.push({ model: body.model })
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (toolMsgs.length > 0) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: { content: JSON.stringify({ summary: '完成校验', summaryEn: 'Verified' }) },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        const patches =
+          scenario === 'unmatched_file'
+            ? [
+                {
+                  filePath: 'src/components/Footer.tsx',
+                  targetText: 'FOOTER_UNTOUCHED_V1',
+                  replacementText: 'FOOTER_HIJACKED',
+                },
+              ]
+            : [
+                {
+                  filePath: 'src/App.tsx',
+                  targetText: '<h1 className="text-2xl font-bold">ORIGINAL_APP_TITLE</h1>',
+                  replacementText: '<h1 className="text-2xl font-bold">ARCH_FALLBACK_TITLE</h1>',
+                },
+              ]
+
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_fence_${scenario}`,
+                      function: {
+                        name: 'patch_artboard_source',
+                        arguments: JSON.stringify({ patches }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+    await new Promise<void>((r) => stubServer.listen(0, '127.0.0.1', () => r()))
+    const addr = stubServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      // Configure healthy architect route AND an enabled fast route WITHOUT secret
+      await harness.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:arch-ok',
+        plaintext: 'sk-arch-ok',
+      })
+      await harness.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Architect Ok',
+        baseUrl: stubUrl,
+        modelName: 'arch-ok-model',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:arch-ok',
+      })
+      harness.db.saveModelRoute({
+        id: 'route-fast-missing-key',
+        roleSlot: 'fast',
+        provider: 'openai',
+        label: 'Fast Unconfigured',
+        baseUrl: stubUrl,
+        modelName: 'fast-no-key',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:fast-missing-key',
+      })
+
+      const proj = await harness.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Scoped Fence & Fallback',
+        mode: 'standalone',
+      })
+      const { abDir, appTsx, footerTsx } = createMultiFileAppArtboard(
+        harness.workspaceStore,
+        proj.id,
+        'ab-fence',
+      )
+      await harness.invoke(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+
+      // 1) Target only src/App.tsx; patch_artboard_source attempting to edit Footer.tsx must be rejected
+      scenario = 'unmatched_file'
+      const runFence = await harness.invoke<{ runId: string; code?: string }>(
+        IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI,
+        {
+          projectId: proj.id,
+          artboardId: 'ab-fence',
+          loc: 'src/App.tsx:6:7',
+          locs: ['src/App.tsx:6:7'],
+          regionSummary: { count: 2, relPath: 'src/App.tsx', startLine: 6, endLine: 7 },
+          instruction: 'Try modifying unmatched file',
+        },
+      )
+      expect(runFence.code).toBeUndefined()
+      const evFence = await waitForEvent(harness.events, runFence.runId, ['error', 'complete'])
+      expect(evFence.type).toBe('error')
+      expect(evFence.messageEn).toContain(ERROR_CODES.SECURITY_VIOLATION)
+      expect(toolResponses.some((r) => r.includes('not in the matched target files'))).toBe(true)
+      expect(readFileSync(join(abDir, 'src', 'components', 'Footer.tsx'), 'utf8')).toBe(footerTsx)
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toBe(appTsx)
+
+      // Verify persisted user session message keeps zh/en cleanly separated (no "2 elements" in zh)
+      const session = await harness.invoke<{ messages: Array<{ role: string; text: string; textEn?: string }> }>(
+        IPC_CHANNELS.AGENT_GET_SESSION,
+        { projectId: proj.id },
+      )
+      const scopedUserMsg = session.messages.find((m) =>
+        m.text.includes('Try modifying unmatched file'),
+      )
+      expect(scopedUserMsg?.text).toContain('2 个元素')
+      expect(scopedUserMsg?.text).not.toContain('elements')
+      expect(scopedUserMsg?.textEn).toContain('2 elements')
+      expect(/[\u4e00-\u9fff]/.test(scopedUserMsg?.textEn ?? '')).toBe(false)
+
+      // 2) Valid patch on src/App.tsx smoothly routed via architect fallback when fast has no secret
+      scenario = 'valid_fallback'
+      capturedRequests.length = 0
+      const runOk = await harness.invoke<{ runId: string; code?: string }>(
+        IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI,
+        {
+          projectId: proj.id,
+          artboardId: 'ab-fence',
+          loc: 'src/App.tsx:6:7',
+          instruction: 'Update title via fallback',
+        },
+      )
+      expect(runOk.code).toBeUndefined()
+      const evOk = await waitForEvent(harness.events, runOk.runId, ['error', 'complete'])
+      expect(evOk.type).toBe('complete')
+      expect(capturedRequests[0]?.model).toBe('arch-ok-model')
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('ARCH_FALLBACK_TITLE')
     } finally {
       await new Promise<void>((r) => stubServer.close(() => r()))
       await harness.close()

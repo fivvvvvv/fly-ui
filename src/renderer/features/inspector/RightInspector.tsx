@@ -270,6 +270,8 @@ export const TokensTabPanel: React.FC<TokensTabPanelProps> = ({
   const bodyFontId = useId()
   const headingFontId = useId()
   const radiusRangeId = useId()
+  const [radiusRangeDraft, setRadiusRangeDraft] = useState<number | null>(null)
+  const radiusRangePointerRef = useRef(false)
 
   const tokens = currentProject?.tokens ?? DEFAULT_PROJECT_TOKENS
   const colors = tokens.colors ?? DEFAULT_PROJECT_TOKENS.colors
@@ -438,15 +440,38 @@ export const TokensTabPanel: React.FC<TokensTabPanelProps> = ({
               data-testid="token-radius-range"
               min={0}
               max={32}
-              value={radiusTokens.mdPx ?? tokens.radius}
+              value={radiusRangeDraft ?? radiusTokens.mdPx ?? tokens.radius}
               disabled={disabled}
               style={{ width: '100%', accentColor: 'var(--accent)' }}
+              onPointerDown={() => {
+                radiusRangePointerRef.current = true
+              }}
               onChange={(e) => {
                 const next = Number(e.target.value)
-                onUpdateTokens({ radius: next })
+                if (radiusRangePointerRef.current) {
+                  setRadiusRangeDraft(next)
+                } else {
+                  setRadiusRangeDraft(null)
+                  onUpdateTokens({ radius: next })
+                }
+              }}
+              onPointerUp={() => {
+                if (!radiusRangePointerRef.current) return
+                radiusRangePointerRef.current = false
+                const committed = radiusRangeDraft
+                setRadiusRangeDraft(null)
+                if (committed !== null && committed !== (radiusTokens.mdPx ?? tokens.radius)) {
+                  onUpdateTokens({ radius: committed })
+                }
+              }}
+              onPointerCancel={() => {
+                radiusRangePointerRef.current = false
+                setRadiusRangeDraft(null)
               }}
             />
-            <span className="tok-range-val mono tabular">{radiusTokens.mdPx ?? tokens.radius}px</span>
+            <span className="tok-range-val mono tabular">
+              {radiusRangeDraft ?? radiusTokens.mdPx ?? tokens.radius}px
+            </span>
           </div>
         </div>
 
@@ -632,19 +657,32 @@ export const RightInspector: React.FC = () => {
     }
   }
 
-  const handleCopyAssetPath = async (previewUrl: string) => {
+  const copyTextWithToast = async (text: string, toastMessage: string) => {
     try {
-      await navigator.clipboard.writeText(previewUrl)
+      await navigator.clipboard.writeText(text)
     } catch {
       // ignore clipboard unavailability in headless environments
     }
-    showToast(t('toast_asset_copied', { path: previewUrl }))
+    showToast(toastMessage)
   }
 
   const selectedElement = useCanvasStore((s) => s.selectedElement)
   const sourceRevisions = useCanvasStore((s) => s.sourceRevisions)
   const applyElementPatchToCanvas = useCanvasStore((s) => s.applyElementPatch)
   const setInlineAiOpen = useCanvasStore((s) => s.setInlineAiOpen)
+
+  const [textDraft, setTextDraft] = useState(selectedElement?.computed.text ?? '')
+  const textDraftRef = useRef(textDraft)
+  const textFocusedRef = useRef(false)
+  const textComposingRef = useRef(false)
+
+  useEffect(() => {
+    const nextText = selectedElement?.computed.text ?? ''
+    if (textComposingRef.current) return
+    if (textFocusedRef.current && nextText.trim() === textDraftRef.current.trim()) return
+    textDraftRef.current = nextText
+    setTextDraft(nextText)
+  }, [selectedElement?.computed.text])
 
   const [sourceContext, setSourceContext] = useState<SourceContextResult | null>(null)
   const [sourceContextLoading, setSourceContextLoading] = useState(false)
@@ -698,15 +736,6 @@ export const RightInspector: React.FC = () => {
     selectedElement?.expr ??
     '{expr}'
 
-  const handleCopySourceText = async (text: string, toastMessage: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-    } catch {
-      // ignore clipboard unavailability in headless environments
-    }
-    showToast(toastMessage)
-  }
-
   const applyElementPatch = (patch: ElementPatchValues) => {
     if (!selectedElement || !currentProject) return
 
@@ -717,8 +746,15 @@ export const RightInspector: React.FC = () => {
       patch,
     })
       .then((res) => {
-        if (!res.ok && res.blockedReason) {
-          showToast(t('toast_patch_blocked', { reason: res.blockedReason }))
+        if (!res.ok) {
+          if (patch.text !== undefined) {
+            const rolledBackText = useCanvasStore.getState().selectedElement?.computed.text ?? ''
+            textDraftRef.current = rolledBackText
+            setTextDraft(rolledBackText)
+          }
+          if (res.blockedReason) {
+            showToast(t('toast_patch_blocked', { reason: res.blockedReason }))
+          }
         }
       })
       .catch(() => {})
@@ -937,9 +973,36 @@ export const RightInspector: React.FC = () => {
                       id={textFieldId}
                       className="prop-input"
                       data-testid="inspector-text-input"
-                      value={selectedElement.computed.text}
+                      value={textDraft}
                       disabled={isTextDynamic}
-                      onChange={(e) => applyElementPatch({ text: e.target.value })}
+                      onFocus={() => {
+                        textFocusedRef.current = true
+                      }}
+                      onCompositionStart={() => {
+                        textComposingRef.current = true
+                      }}
+                      onCompositionEnd={(e) => {
+                        textComposingRef.current = false
+                        const next = e.currentTarget.value
+                        textDraftRef.current = next
+                        setTextDraft(next)
+                        applyElementPatch({ text: next })
+                      }}
+                      onChange={(e) => {
+                        const next = e.target.value
+                        textDraftRef.current = next
+                        setTextDraft(next)
+                        if (!textComposingRef.current) {
+                          applyElementPatch({ text: next })
+                        }
+                      }}
+                      onBlur={() => {
+                        textFocusedRef.current = false
+                        textComposingRef.current = false
+                        const committed = selectedElement.computed.text
+                        textDraftRef.current = committed
+                        setTextDraft(committed)
+                      }}
                     />
                   </div>
                 )}
@@ -1194,7 +1257,7 @@ export const RightInspector: React.FC = () => {
               handleImportAsset().catch(() => {})
             }}
             onCopyAssetPath={(cleanPath) => {
-              handleCopyAssetPath(cleanPath).catch(() => {})
+              copyTextWithToast(cleanPath, t('toast_asset_copied', { path: cleanPath })).catch(() => {})
             }}
             onUpdateTokens={(patch) => {
               updateProjectTokens(patch).catch(() => {})
@@ -1237,7 +1300,7 @@ export const RightInspector: React.FC = () => {
                   disabled={!sourceContext?.ok}
                   onClick={() => {
                     if (!sourceContext?.ok) return
-                    handleCopySourceText(
+                    copyTextWithToast(
                       sourceContext.relPath,
                       t('toast_code_path_copied', { path: sourceContext.relPath }),
                     ).catch(() => {})
@@ -1252,7 +1315,7 @@ export const RightInspector: React.FC = () => {
                   disabled={!sourceContext?.ok || !sourceContext.snippet}
                   onClick={() => {
                     if (!sourceContext?.ok || !sourceContext.snippet) return
-                    handleCopySourceText(
+                    copyTextWithToast(
                       sourceContext.snippet,
                       t('toast_code_snippet_copied'),
                     ).catch(() => {})

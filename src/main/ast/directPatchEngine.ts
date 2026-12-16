@@ -13,6 +13,12 @@ import { parse as parseHtml } from 'parse5'
 import { getAllowedImageMimeType, hasTraversalSegment } from '../assets/assetValidation'
 import { writeFileAtomic } from '../storage/casSnapshotStore'
 import { escapeHtml, escapeHtmlText } from '../utils/cssTokenStyles'
+import {
+  containsJsxNode,
+  isInsideSvgJsx,
+  isStaticJsxExpression,
+  NON_VISUAL_HTML_TAGS,
+} from './astShared'
 import { parseSourceLocator, resolveConfinedArtboardSourceFile } from './sourceContextReader'
 import {
   hasTailwindUtilityClasses,
@@ -25,20 +31,6 @@ const traverse = (
     ? traverseImport
     : (traverseImport as unknown as { default: typeof traverseImport }).default
 ) as typeof traverseImport
-
-const NON_VISUAL_HTML_TAGS = new Set([
-  'html',
-  'head',
-  'body',
-  'meta',
-  'title',
-  'link',
-  'style',
-  'script',
-  'noscript',
-  'template',
-  'base',
-])
 
 interface Parse5AttrLocation {
   startLine: number
@@ -551,37 +543,6 @@ export function patchHtmlSourceString(params: {
     beforeContent: html,
     afterContent,
   }
-}
-
-function isStaticJsxExpression(expr: t.Expression | t.JSXEmptyExpression): boolean {
-  if (t.isJSXEmptyExpression(expr)) return true
-  if (t.isStringLiteral(expr) || t.isNumericLiteral(expr) || t.isBooleanLiteral(expr)) return true
-  if (t.isTemplateLiteral(expr) && expr.expressions.length === 0) return true
-  return false
-}
-
-function containsJsxNode(root: t.Node): boolean {
-  let found = false
-  t.traverseFast(root, (node) => {
-    if (t.isJSXElement(node) || t.isJSXFragment(node)) {
-      found = true
-    }
-  })
-  return found
-}
-
-function isInsideSvgJsx(path: NodePath<t.JSXElement>): boolean {
-  let cur: NodePath | null = path.parentPath
-  while (cur) {
-    if (cur.isJSXElement()) {
-      const name = cur.node.openingElement.name
-      if (t.isJSXIdentifier(name) && name.name.toLowerCase() === 'svg') {
-        return true
-      }
-    }
-    cur = cur.parentPath
-  }
-  return false
 }
 
 function getJsxAttrMap(opening: t.JSXOpeningElement): Map<string, t.JSXAttribute> {

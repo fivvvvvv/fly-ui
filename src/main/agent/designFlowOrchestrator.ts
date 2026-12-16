@@ -20,6 +20,7 @@ import {
   type ScopedSourcePatchItem,
   validateArtboardSourceSyntax,
 } from '../ast/scopedSourcePatcher'
+import { resolveConfinedArtboardSourceFile } from '../ast/sourceContextReader'
 import { ModelAdapterError } from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { LlmContentPart } from '../model/types'
@@ -34,7 +35,6 @@ import { loadInstalledSkillPackages, type LoadedSkillPackage } from '../skill/sk
 import { normalizeSafeRelativePath } from '../storage/casSnapshotStore'
 import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
-import { assertWithinDirectory, checkSymlinkConfinement } from '../utils/pathConfinement'
 import {
   assembleArtboardItem,
   detectStubArtboardIssue,
@@ -902,6 +902,7 @@ export class DesignFlowOrchestrator {
             currentFiles: existingDiskTextFiles,
             patches: rawPatches,
             artboardDir: targetAbDir || undefined,
+            allowedRelPaths: allowedScopedRelPaths,
           })
           if (typeof args.summary === 'string') summaryFromPatchToolZh = args.summary
           if (typeof args.summaryEn === 'string') summaryFromPatchToolEn = args.summaryEn
@@ -992,17 +993,10 @@ export class DesignFlowOrchestrator {
             const merged = { ...existingDiskTextFiles }
             const touched: string[] = []
             for (const [rawPath, content] of entries) {
-              const relPath = normalizeSafeRelativePath(rawPath)
-              if (targetAbDir) {
-                const full = join(targetAbDir, relPath)
-                assertWithinDirectory(full, targetAbDir, 'Fallback path escapes artboard directory')
-                const sym = checkSymlinkConfinement(full, targetAbDir)
-                if (sym.exists && !sym.safe) {
-                  throw new Error(
-                    `${ERROR_CODES.SECURITY_VIOLATION}: Fallback symlink escapes artboard directory`,
-                  )
-                }
-              }
+              const safeRel = normalizeSafeRelativePath(rawPath)
+              const relPath = targetAbDir
+                ? resolveConfinedArtboardSourceFile(targetAbDir, safeRel).relPath
+                : safeRel
               if (allowedScopedRelPaths.size > 0 && !allowedScopedRelPaths.has(relPath)) {
                 throw new Error(
                   `${ERROR_CODES.SECURITY_VIOLATION}: File "${relPath}" is outside matched scoped files (${[...allowedScopedRelPaths].join(', ')})`,

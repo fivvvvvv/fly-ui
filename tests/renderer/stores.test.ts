@@ -578,4 +578,131 @@ describe('Phase 4 Cross-Module State Synchronization (#19)', () => {
       ;(globalThis as unknown as { window?: unknown }).window = prevWindow
     }
   })
+
+  it('rolls back optimistic selectedElement.computed and notifies iframe when applyElementPatch is blocked (NON_TEXT_CONTAINER / DYNAMIC_GUARD)', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window
+    const iframePostMessage = vi.fn()
+    const patchElementSpy = vi.fn(
+      async (): Promise<PatchElementResult> => ({
+        ok: false,
+        relPath: 'src/App.tsx',
+        beforeContent: '<div><span>A</span><span>B</span></div>',
+        afterContent: '<div><span>A</span><span>B</span></div>',
+        blockedReason: 'Container element has nested JSX child elements',
+        code: 'NON_TEXT_CONTAINER',
+      }),
+    )
+
+    ;(globalThis as unknown as { window: unknown }).window = {
+      flyApi: {
+        canvas: {
+          patchElement: patchElementSpy,
+        },
+      },
+    }
+    setPreviewOrigin('http://127.0.0.1:43210')
+    registerArtboardIframe('ab-blocked', {
+      contentWindow: { postMessage: iframePostMessage },
+    } as unknown as HTMLIFrameElement)
+
+    try {
+      useProjectStore.setState({
+        artboards: [
+          {
+            id: 'ab-blocked',
+            projectId: 'proj-blocked',
+            title: 'Blocked',
+            titleEn: 'Blocked',
+            parentId: null,
+            artifactTier: 'app-runtime',
+            sourceFile: 'artboards/ab-blocked/index.html',
+            previewPath: '/artboard/proj-blocked/ab-blocked/',
+            x: 0,
+            y: 0,
+            width: 560,
+            height: 520,
+            snapshots: [],
+            activeSnapshotId: 'snap-1',
+            themeMode: 'light',
+          },
+        ],
+      })
+      useCanvasStore.setState({
+        sourceRevisions: {},
+        selectedElement: {
+          artboardId: 'ab-blocked',
+          loc: 'src/App.tsx:10:5',
+          kind: 'container',
+          computed: {
+            text: 'AB',
+            color: '#111827',
+            backgroundColor: '#FFFFFF',
+            fontSize: 16,
+            borderRadius: 8,
+            paddingTop: 12,
+            paddingRight: 12,
+            paddingBottom: 12,
+            paddingLeft: 12,
+            tagName: 'div',
+          },
+          rect: { left: 0, top: 0, width: 200, height: 80 },
+        },
+      })
+
+      const res = await useCanvasStore.getState().applyElementPatch({
+        projectId: 'proj-blocked',
+        artboardId: 'ab-blocked',
+        loc: 'src/App.tsx:10:5',
+        patch: { text: 'Stale Optimistic', color: '#DC2626' },
+      })
+
+      expect(res.ok).toBe(false)
+      expect(res.code).toBe('NON_TEXT_CONTAINER')
+
+      // Store computed values must be rolled back to pre-patch snapshot
+      const selectedAfter = useCanvasStore.getState().selectedElement
+      expect(selectedAfter?.computed.text).toBe('AB')
+      expect(selectedAfter?.computed.color).toBe('#111827')
+
+      // No history entry or sourceRevision bump on blocked patch
+      expect(useHistoryStore.getState().past).toHaveLength(0)
+      expect(useCanvasStore.getState().sourceRevisions['ab-blocked']).toBeUndefined()
+
+      // Corrective FLY_PATCH_ELEMENT + FLY_PATCH_COMMITTED(reverted: true) posted to iframe
+      expect(iframePostMessage).toHaveBeenNthCalledWith(
+        1,
+        {
+          type: 'FLY_PATCH_ELEMENT',
+          loc: 'src/App.tsx:10:5',
+          patch: { text: 'Stale Optimistic', color: '#DC2626' },
+        },
+        'http://127.0.0.1:43210',
+      )
+      expect(iframePostMessage).toHaveBeenNthCalledWith(
+        2,
+        {
+          type: 'FLY_PATCH_ELEMENT',
+          loc: 'src/App.tsx:10:5',
+          patch: { text: 'AB', color: '#111827' },
+        },
+        'http://127.0.0.1:43210',
+      )
+      expect(iframePostMessage).toHaveBeenNthCalledWith(
+        3,
+        {
+          type: 'FLY_PATCH_COMMITTED',
+          prevLoc: 'src/App.tsx:10:5',
+          nextLoc: 'src/App.tsx:10:5',
+          artifactTier: 'app-runtime',
+          hmrExpected: false,
+          reverted: true,
+        },
+        'http://127.0.0.1:43210',
+      )
+    } finally {
+      registerArtboardIframe('ab-blocked', null)
+      setPreviewOrigin('')
+      ;(globalThis as unknown as { window?: unknown }).window = prevWindow
+    }
+  })
 })

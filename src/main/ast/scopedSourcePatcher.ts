@@ -1,11 +1,14 @@
 import { existsSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { extname } from 'node:path'
 import { parse as parseBabel } from '@babel/parser'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { parse as parseHtml } from 'parse5'
 import { normalizeSafeRelativePath, readDirectoryTreeMap } from '../storage/casSnapshotStore'
-import { assertWithinDirectory, checkSymlinkConfinement } from '../utils/pathConfinement'
-import { parseSourceLocator, readArtboardSourceContext } from './sourceContextReader'
+import {
+  parseSourceLocator,
+  readArtboardSourceContext,
+  resolveConfinedArtboardSourceFile,
+} from './sourceContextReader'
 
 export interface ScopedSourceRange {
   loc: string
@@ -313,16 +316,10 @@ export function applyScopedSourcePatches(params: {
 
   for (const patch of params.patches) {
     const rawPath = typeof patch.filePath === 'string' ? patch.filePath.trim() : ''
-    const relPath = normalizeSafeRelativePath(rawPath)
-
-    if (params.artboardDir) {
-      const fullPath = join(params.artboardDir, relPath)
-      assertWithinDirectory(fullPath, params.artboardDir, 'Patch path escapes artboard directory')
-      const sym = checkSymlinkConfinement(fullPath, params.artboardDir)
-      if (sym.exists && !sym.safe) {
-        throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Patch symlink escapes artboard directory`)
-      }
-    }
+    const safeRel = normalizeSafeRelativePath(rawPath)
+    const relPath = params.artboardDir
+      ? resolveConfinedArtboardSourceFile(params.artboardDir, safeRel).relPath
+      : safeRel
 
     if (
       params.allowedRelPaths &&

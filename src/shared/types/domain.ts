@@ -640,6 +640,7 @@ export type ParentToIframeMessage =
       nextLoc?: string
       artifactTier?: ArtifactTier
       hmrExpected?: boolean
+      reverted?: boolean
     }
   | { type: 'FLY_CLEAR_SELECTION' }
   | { type: 'FLY_SELECT_LOC'; loc: string }

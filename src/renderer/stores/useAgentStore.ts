@@ -358,12 +358,17 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return res
     }
 
-    const summaryTag =
-      regionSummary && regionSummary.count > 1
-        ? regionSummary.relPath && regionSummary.startLine && regionSummary.endLine
-          ? `${regionSummary.count} elements · ${regionSummary.relPath}:${regionSummary.startLine}-${regionSummary.endLine}`
-          : `${regionSummary.count} elements`
-        : loc
+    const hasMultiSummary = Boolean(regionSummary && regionSummary.count > 1)
+    const rangeSuffix =
+      regionSummary?.relPath && regionSummary.startLine && regionSummary.endLine
+        ? ` · ${regionSummary.relPath}:${regionSummary.startLine}-${regionSummary.endLine}`
+        : ''
+    const summaryTagZh = hasMultiSummary
+      ? `${regionSummary!.count} 个元素${rangeSuffix}`
+      : loc
+    const summaryTagEn = hasMultiSummary
+      ? `${regionSummary!.count} elements${rangeSuffix}`
+      : loc
 
     set((s) => ({
       isGenerating: true,
@@ -373,14 +378,17 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         {
           id: `user-${Date.now()}`,
           role: 'user',
-          text: `局部 AI 迭代 (${summaryTag})：${instruction}`,
-          textEn: `Scoped AI iteration (${summaryTag}): ${instruction}`,
+          text: `局部 AI 迭代 (${summaryTagZh})：${instruction}`,
+          textEn: `Scoped AI iteration (${summaryTagEn}): ${instruction}`,
         },
       ],
     }))
-    useWorkbenchStore
-      .getState()
-      .setCompanionMood('working', i18n.t('companion_inline_ai', { loc: summaryTag }))
+    useWorkbenchStore.getState().setCompanionMood(
+      'working',
+      i18n.t('companion_inline_ai', {
+        loc: i18n.language === 'en' ? summaryTagEn : summaryTagZh,
+      }),
+    )
     return res
   },
 

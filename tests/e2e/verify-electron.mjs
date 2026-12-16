@@ -2416,6 +2416,7 @@ async function run() {
     await sleep(600)
 
     // 12g) Post-Phase-4 3-layout zero iframe reload + English 0-CJK on populated Inspector + idle 0fps
+    await sleep(800)
     const loadsBeforeLayouts = await cdp.eval(
       `Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]')).map(n => Number(n.getAttribute('data-iframe-loads')))`,
     )

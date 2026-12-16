@@ -45,7 +45,8 @@ describe('Renderer Stores — Marquee Tool Mode & Scoped Region Edit (#18)', () 
       expect(useCanvasStore.getState().canvasToolMode).toBe('select')
       expect(useCanvasStore.getState().marqueeSelection).toBeNull()
 
-      // runScopedEdit forwards locs & regionSummary
+      // runScopedEdit forwards locs & regionSummary and keeps bilingual session messages clean
+      useAgentStore.setState({ messages: [] })
       await useAgentStore.getState().runScopedEdit(
         'proj-1',
         'ab-1',
@@ -64,6 +65,11 @@ describe('Renderer Stores — Marquee Tool Mode & Scoped Region Edit (#18)', () 
         regionSummary: { count: 2, relPath: 'src/App.tsx', startLine: 42, endLine: 65 },
         instruction: 'Make cards compact',
       })
+      const userMsg = useAgentStore.getState().messages.at(-1)
+      expect(userMsg?.text).toContain('2 个元素')
+      expect(userMsg?.text).not.toContain('elements')
+      expect(userMsg?.textEn).toContain('2 elements')
+      expect(/[\u4e00-\u9fff]/.test(userMsg?.textEn ?? '')).toBe(false)
     } finally {
       registerArtboardIframe('ab-1', null)
       setPreviewOrigin('')

@@ -27,6 +27,11 @@ export interface ModelRouterDeps {
   activeRunIdProvider?: () => string | undefined
 }
 
+function isRouteConfigured(route: ModelRouteConfig): boolean {
+  const preset = PROVIDER_PRESETS.find((p) => p.id === route.provider)
+  return !preset?.requiresKey || route.hasSecret
+}
+
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve()
   return new Promise((resolve, reject) => {
@@ -110,18 +115,49 @@ export class ModelRouter {
     const direct = allRoutes
       .filter((r) => r.roleSlot === roleSlot && r.enabled)
       .sort((a, b) => a.priority - b.priority)
+    const healthyDirect = direct.filter((r) => this.isRouteHealthy(r.id))
 
-    const resolvedFromSlot: ModelRoleSlot =
-      direct.length > 0 || roleSlot === 'architect' ? roleSlot : 'architect'
-    const allEnabled =
-      direct.length > 0 || roleSlot === 'architect'
-        ? direct
-        : allRoutes
-            .filter((r) => r.roleSlot === 'architect' && r.enabled)
-            .sort((a, b) => a.priority - b.priority)
+    if (roleSlot === 'architect') {
+      return {
+        resolvedFromSlot: 'architect',
+        allEnabled: direct,
+        healthy: healthyDirect,
+      }
+    }
 
-    const healthy = allEnabled.filter((r) => this.isRouteHealthy(r.id))
-    return { resolvedFromSlot, allEnabled, healthy }
+    const architectRoutes = allRoutes
+      .filter((r) => r.roleSlot === 'architect' && r.enabled)
+      .sort((a, b) => a.priority - b.priority)
+    const healthyArchitect = architectRoutes.filter((r) => this.isRouteHealthy(r.id))
+
+    if (direct.length === 0) {
+      return {
+        resolvedFromSlot: 'architect',
+        allEnabled: architectRoutes,
+        healthy: healthyArchitect,
+      }
+    }
+
+    const configuredHealthyDirect = healthyDirect.filter(isRouteConfigured)
+    const configuredHealthyArchitect = healthyArchitect.filter(isRouteConfigured)
+
+    // When all direct routes are in cooldown or missing secrets, fall back to healthy architect routes.
+    if (configuredHealthyDirect.length === 0 && configuredHealthyArchitect.length > 0) {
+      return {
+        resolvedFromSlot: 'architect',
+        allEnabled: [...direct, ...architectRoutes],
+        healthy: configuredHealthyArchitect,
+      }
+    }
+
+    return {
+      resolvedFromSlot: roleSlot,
+      allEnabled: configuredHealthyArchitect.length > 0 ? [...direct, ...architectRoutes] : direct,
+      healthy:
+        configuredHealthyArchitect.length > 0
+          ? [...healthyDirect, ...configuredHealthyArchitect]
+          : healthyDirect,
+    }
   }
 
   async generate(roleSlot: ModelRoleSlot, request: LlmRequest): Promise<LlmResponse> {

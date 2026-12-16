@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
+import { summarizeSelectedLocs } from '@shared/utils/marqueeSelection'
 import { buildApplyTokensPayload } from '@shared/utils/workbenchMath'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
 import { useAgentStore } from '../../stores/useAgentStore'
@@ -302,12 +303,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           setMarqueeSelection(null)
           return
         }
+        const resolvedSummary =
+          data.regionSummary && data.regionSummary.count > 0
+            ? data.regionSummary
+            : summarizeSelectedLocs(data.locs)
         setActiveArtboardId(matchedArtboardId)
         setMarqueeSelection({
           artboardId: matchedArtboardId,
           locs: data.locs,
           rect: data.rect,
-          regionSummary: data.regionSummary,
+          regionSummary: resolvedSummary,
         })
       } else if (data.type === 'FLY_DESELECT') {
         setSelectedElement(null)
@@ -427,13 +432,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const marqueeSummaryText = useMemo(() => {
     if (!marqueeSelection) return ''
-    const summary = marqueeSelection.regionSummary
-    if (summary.relPath && summary.startLine && summary.endLine) {
+    const fallback = summarizeSelectedLocs(marqueeSelection.locs)
+    const summary =
+      marqueeSelection.regionSummary?.count > 0 ? marqueeSelection.regionSummary : fallback
+    const relPath = summary.relPath ?? fallback.relPath
+    const startLine = summary.startLine ?? fallback.startLine
+    const endLine = summary.endLine ?? fallback.endLine
+    if (relPath && startLine && endLine) {
       return t('marquee_summary_file', {
         count: summary.count,
-        path: summary.relPath,
-        start: summary.startLine,
-        end: summary.endLine,
+        path: relPath,
+        start: startLine,
+        end: endLine,
       })
     }
     return t('marquee_summary_multi', { count: summary.count })
