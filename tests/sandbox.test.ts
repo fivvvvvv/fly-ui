@@ -1,6 +1,6 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  copyFileSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -738,21 +738,34 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
     const failBinDir = join(failMgr.getRuntimeDir(), 'bin')
     mkdirSync(failBinDir, { recursive: true })
     const isWin = process.platform === 'win32'
-    const failPyPath = join(failBinDir, isWin ? 'python.exe' : 'python3')
-    if (isWin) {
-      copyFileSync(process.execPath, failPyPath)
-    } else {
-      writeFileSync(failPyPath, '#!/bin/sh\necho "boom" 1>&2\nexit 1\n', { mode: 0o755 })
+    const resolveWindowsStandaloneNode = (): string => {
+      const whereRes = spawnSync('where.exe', ['node'], {
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true,
+      })
+      const firstLine = whereRes.stdout
+        ?.split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.toLowerCase().endsWith('.exe'))
+      return firstLine || process.execPath
     }
-    writeFileSync(
-      join(failMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
-      JSON.stringify({
-        version: 'mock',
-        sha256: 'abc',
-        executableRelPath: isWin ? 'bin/python.exe' : 'bin/python3',
-      }),
-      'utf8',
-    )
+    const winNodeExe = isWin ? resolveWindowsStandaloneNode() : null
+    if (!isWin) {
+      const failPyPath = join(failBinDir, 'python3')
+      writeFileSync(failPyPath, '#!/bin/sh\necho "boom" 1>&2\nexit 1\n', { mode: 0o755 })
+      writeFileSync(
+        join(failMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
+        JSON.stringify({ version: 'mock', sha256: 'abc', executableRelPath: 'bin/python3' }),
+        'utf8',
+      )
+    }
+    const effectiveFailMgr =
+      isWin && winNodeExe
+        ? ({
+            resolveAvailablePythonPath: () => ({ path: winNodeExe, source: 'managed' as const }),
+          } as unknown as PythonRuntimeManager)
+        : failMgr
 
     const errorFallbackRes = await runSkillScriptWithFallback({
       skill: {
@@ -764,7 +777,7 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
       projectDir,
       userDataPath: failUserData,
       runId: 'run-bm25-py-err',
-      pythonManager: failMgr,
+      pythonManager: effectiveFailMgr,
     })
     expect(errorFallbackRes.ok).toBe(true)
     expect(errorFallbackRes.mode).toBe('ts-bm25-fallback')
@@ -791,33 +804,34 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
     const okMgr = new PythonRuntimeManager({ userDataPath: okUserData })
     const okBinDir = join(okMgr.getRuntimeDir(), 'bin')
     mkdirSync(okBinDir, { recursive: true })
-    const okPyPath = join(okBinDir, isWin ? 'python.exe' : 'python3')
     const okSkillDir = join(rootDir, 'custom-ok-skill')
     mkdirSync(join(okSkillDir, 'scripts'), { recursive: true })
     if (isWin) {
-      copyFileSync(process.execPath, okPyPath)
       writeFileSync(
         join(okSkillDir, 'scripts', 'search.py'),
         'console.log("PY_L1_RAN:" + (process.argv[2] ?? "") + ":CWD=" + process.cwd() + ":KEY=" + (process.env.OPENAI_API_KEY || "NONE"))\n',
         'utf8',
       )
     } else {
+      const okPyPath = join(okBinDir, 'python3')
       writeFileSync(
         okPyPath,
         '#!/bin/sh\nKEY_VAL=$(printenv OPENAI_API_KEY || echo NONE)\necho "PY_L1_RAN:$1:CWD=$(pwd):KEY=$KEY_VAL"\n',
         { mode: 0o755 },
       )
       writeFileSync(join(okSkillDir, 'scripts', 'search.py'), 'print("ok")\n', 'utf8')
+      writeFileSync(
+        join(okMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
+        JSON.stringify({ version: 'mock', sha256: 'abc', executableRelPath: 'bin/python3' }),
+        'utf8',
+      )
     }
-    writeFileSync(
-      join(okMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
-      JSON.stringify({
-        version: 'mock',
-        sha256: 'abc',
-        executableRelPath: isWin ? 'bin/python.exe' : 'bin/python3',
-      }),
-      'utf8',
-    )
+    const effectiveOkMgr =
+      isWin && winNodeExe
+        ? ({
+            resolveAvailablePythonPath: () => ({ path: winNodeExe, source: 'managed' as const }),
+          } as unknown as PythonRuntimeManager)
+        : okMgr
 
     const pyOkRes = await runSkillScriptWithFallback({
       skill: {
@@ -829,7 +843,7 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
       projectDir,
       userDataPath: okUserData,
       runId: 'run-py-l1-ok',
-      pythonManager: okMgr,
+      pythonManager: effectiveOkMgr,
       hostEnv: { ...process.env, OPENAI_API_KEY: 'sk-should-be-stripped' },
     })
     expect(pyOkRes.ok).toBe(true)
