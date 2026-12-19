@@ -435,17 +435,86 @@ export function buildPreviewBridgeScript(artboardId: string): string {
         } else if (tracked.el.tagName && tracked.el.tagName.toLowerCase() === 'img') {
           tracked.el.removeAttribute('src');
         }
-        if (tracked.textTarget && tracked.textTarget.isConnected && tracked.originalChildren) {
-          while (tracked.textTarget.firstChild) {
-            tracked.textTarget.removeChild(tracked.textTarget.firstChild);
-          }
-          for (var i = 0; i < tracked.originalChildren.length; i++) {
-            tracked.textTarget.appendChild(tracked.originalChildren[i].cloneNode(true));
+        if (tracked.textSnapshots && tracked.textSnapshots.length > 0) {
+          for (var i = 0; i < tracked.textSnapshots.length; i++) {
+            var snap = tracked.textSnapshots[i];
+            if (snap.node && snap.node.isConnected) {
+              snap.node.nodeValue = snap.originalValue;
+            }
           }
         }
       }
     } finally {
       applyingOptimistic = false;
+    }
+  }
+
+  function applyReactSafeOptimisticText(target, nextText, tracked) {
+    if (!target) return;
+    var childElements = [];
+    var textNodes = [];
+    var nonEmptyTextNodes = [];
+    for (var i = 0; i < target.childNodes.length; i++) {
+      var child = target.childNodes[i];
+      if (child.nodeType === 1) {
+        childElements.push(child);
+      } else if (child.nodeType === 3) {
+        textNodes.push(child);
+        if ((child.nodeValue || '').trim().length > 0) {
+          nonEmptyTextNodes.push(child);
+        }
+      }
+    }
+
+    var onlyBrElements = childElements.length > 0 && childElements.every(function (c) {
+      return c.tagName && c.tagName.toLowerCase() === 'br';
+    });
+
+    function recordAndSet(node, val) {
+      if (tracked && tracked.textSnapshots) {
+        var alreadyRecorded = false;
+        for (var k = 0; k < tracked.textSnapshots.length; k++) {
+          if (tracked.textSnapshots[k].node === node) {
+            alreadyRecorded = true;
+            break;
+          }
+        }
+        if (!alreadyRecorded) {
+          tracked.textSnapshots.push({ node: node, originalValue: node.nodeValue || '' });
+        }
+      }
+      node.nodeValue = val;
+    }
+
+    if (childElements.length === 0) {
+      if (textNodes.length > 0) {
+        recordAndSet(textNodes[0], nextText);
+        for (var tIdx = 1; tIdx < textNodes.length; tIdx++) {
+          recordAndSet(textNodes[tIdx], '');
+        }
+      } else {
+        var rootEl = document.getElementById('root');
+        if (!rootEl || !rootEl.contains(target)) {
+          target.textContent = nextText;
+        }
+      }
+      return;
+    }
+
+    if (onlyBrElements && nonEmptyTextNodes.length > 0) {
+      recordAndSet(nonEmptyTextNodes[0], nextText);
+      for (var bIdx = 1; bIdx < nonEmptyTextNodes.length; bIdx++) {
+        recordAndSet(nonEmptyTextNodes[bIdx], '');
+      }
+      return;
+    }
+
+    if (nonEmptyTextNodes.length === 1) {
+      var single = nonEmptyTextNodes[0];
+      var orig = single.nodeValue || '';
+      var lead = /^\\s/.test(orig) ? ' ' : '';
+      var trail = /\\s$/.test(orig) ? ' ' : '';
+      recordAndSet(single, lead + nextText + trail);
     }
   }
 
@@ -548,10 +617,6 @@ export function buildPreviewBridgeScript(artboardId: string): string {
       if (!el) return;
       if (!pendingOptimistic || pendingOptimistic.el !== el) {
         var tnInit = el.querySelector('.editable-text') || el;
-        var clonedChildren = [];
-        for (var ci = 0; ci < tnInit.childNodes.length; ci++) {
-          clonedChildren.push(tnInit.childNodes[ci].cloneNode(true));
-        }
         pendingOptimistic = {
           el: el,
           loc: msg.loc,
@@ -560,14 +625,14 @@ export function buildPreviewBridgeScript(artboardId: string): string {
           hadSrcAttr: el.hasAttribute('src'),
           originalSrcAttr: el.getAttribute('src'),
           textTarget: tnInit,
-          originalChildren: clonedChildren
+          textSnapshots: []
         };
       }
       applyingOptimistic = true;
       try {
         if (typeof msg.patch.text === 'string' && el.getAttribute('data-el-kind') !== 'dynamic' && el.getAttribute('data-fly-text-dynamic') !== 'true') {
           var tn = el.querySelector('.editable-text') || el;
-          tn.textContent = msg.patch.text;
+          applyReactSafeOptimisticText(tn, msg.patch.text, pendingOptimistic);
         }
         if (msg.patch.color) el.style.color = msg.patch.color;
         if (msg.patch.backgroundColor) el.style.backgroundColor = msg.patch.backgroundColor;

@@ -401,6 +401,55 @@ describe('Phase 4 Format-Preserving AST Direct Patch Engine (#16)', () => {
     expect(afterLoop).toContain('rounded-[12px]')
     expect(afterLoop).toContain('{item.label}')
   })
+
+  it('allows direct text patching on JSX and HTML headings that contain only <br /> line-break tags', () => {
+    const abDir = makeTempDir('fly-p4-br-text-')
+    mkdirSync(join(abDir, 'src'), { recursive: true })
+    const appPath = join(abDir, 'src', 'App.tsx')
+    const appTsx = [
+      'export default function App() {',
+      '  return (',
+      '    <main className="p-6">',
+      '      <h1 className="text-4xl font-bold">',
+      '        让每一次发声，',
+      '        <br />',
+      '        都被认真听见。',
+      '      </h1>',
+      '    </main>',
+      '  )',
+      '}',
+      '',
+    ].join('\n')
+    writeFileSync(appPath, appTsx, 'utf8')
+
+    const rJsx = applyDirectSourcePatch({
+      artboardDir: abDir,
+      artifactTier: 'app-runtime',
+      loc: 'src/App.tsx:4:7',
+      patch: { text: '声学精修工作台 2026' },
+    })
+    expect(rJsx.ok).toBe(true)
+    expect(readFileSync(appPath, 'utf8')).toContain('<h1 className="text-4xl font-bold">声学精修工作台 2026</h1>')
+
+    const htmlPath = join(abDir, 'index.html')
+    const html = [
+      '<!doctype html>',
+      '<html><body>',
+      '  <h1 class="title">Line One<br />Line Two</h1>',
+      '</body></html>',
+      '',
+    ].join('\n')
+    writeFileSync(htmlPath, html, 'utf8')
+
+    const rHtml = applyDirectSourcePatch({
+      artboardDir: abDir,
+      artifactTier: 'static',
+      loc: 'index.html:3:3',
+      patch: { text: 'Unified Headline' },
+    })
+    expect(rHtml.ok).toBe(true)
+    expect(readFileSync(htmlPath, 'utf8')).toContain('<h1 class="title">Unified Headline</h1>')
+  })
 })
 
 describe('Phase 4 IPC Direct Patch, Byte-Level Restore & On-Demand Snapshot (#16)', () => {
@@ -637,13 +686,15 @@ describe('Phase 4 IPC Direct Patch, Byte-Level Restore & On-Demand Snapshot (#16
       expect(staticRestoredText).toContain('Static Title')
       expect(staticRestoredText).toContain('text-blue-600')
 
-      // 6) Preview bridge handles FLY_PATCH_COMMITTED, HMR optimistic style cleanup, nextLoc rebinding, and V1 properties
+      // 6) Preview bridge handles FLY_PATCH_COMMITTED, HMR optimistic style cleanup, nextLoc rebinding, React-safe text updates, and V1 properties
       const bridge = buildPreviewBridgeScript(artboardId)
       expect(bridge).toContain('FLY_PATCH_COMMITTED')
       expect(bridge).toContain('MutationObserver')
       expect(bridge).toContain('nextLoc')
       expect(bridge).toContain('borderWidth')
       expect(bridge).toContain('imageSrc')
+      expect(bridge).toContain('applyReactSafeOptimisticText')
+      expect(bridge).not.toContain('tn.textContent =')
     } finally {
       await engine.stop()
       db.close()

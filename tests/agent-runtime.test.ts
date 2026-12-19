@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
-import { parseWriteArtboardFilesToolArgs } from '@main/agent/artifactAssembler'
+import {
+  detectStubArtboardIssue,
+  parseWriteArtboardFilesToolArgs,
+} from '@main/agent/artifactAssembler'
 import { Stage1BriefPayloadSchema } from '@main/agent/schemas'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
@@ -2574,5 +2577,45 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     } finally {
       await new Promise<void>((r) => llmServer.close(() => r()))
     }
+  })
+
+  it('rejects app-runtime Stage 2 bundles whose relative local imports reference missing component files', () => {
+    const issue = detectStubArtboardIssue(
+      {
+        title: 'Broken Split App',
+        titleEn: 'Broken Split App',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          'index.html': '<!doctype html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+          'src/main.tsx': "import App from './App'\nexport default App\n",
+          'src/index.css': '@import "tailwindcss" source("../");\n',
+          'src/App.tsx': "import Hero from './components/Hero'\nexport default function App() { return <main><Hero /></main> }\n",
+        },
+      },
+      'new',
+    )
+    expect(issue).not.toBeNull()
+    expect(issue).toContain('src/components/Hero')
+
+    const okIssue = detectStubArtboardIssue(
+      {
+        title: 'Complete Split App',
+        titleEn: 'Complete Split App',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          'index.html': '<!doctype html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+          'src/main.tsx': "import App from './App'\nexport default App\n",
+          'src/index.css': '@import "tailwindcss" source("../");\n',
+          'src/App.tsx': "import Hero from './components/Hero'\nexport default function App() { return <main><Hero /></main> }\n",
+          'src/components/Hero.tsx': 'export default function Hero() { return <section><h1>Complete Hero</h1></section> }\n',
+        },
+      },
+      'new',
+    )
+    expect(okIssue).toBeNull()
   })
 })

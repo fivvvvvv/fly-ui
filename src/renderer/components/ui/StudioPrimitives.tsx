@@ -256,7 +256,9 @@ export const ColorField: React.FC<{
   const inputId = useId()
   const [draft, setDraft] = useState(value)
   const focusedRef = useRef(false)
-  const safeColor = normalizeCompleteHexColor(value) ?? DEFAULT_ACCENT_COLOR
+  const normalizedHex = normalizeCompleteHexColor(value)
+  const isTransparent = !normalizedHex
+  const safeColor = normalizedHex ?? DEFAULT_ACCENT_COLOR
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -270,18 +272,20 @@ export const ColorField: React.FC<{
         {label}
       </label>
       <div className="color-field">
-        <input
-          type="color"
-          className="color-swatch-input"
-          value={safeColor}
-          disabled={disabled}
-          aria-label={t('color_swatch_aria', { label })}
-          onChange={(e) => {
-            const next = e.target.value.toUpperCase()
-            setDraft(next)
-            onChange(next)
-          }}
-        />
+        <span className={`color-swatch-wrap ${isTransparent ? 'is-transparent' : ''}`}>
+          <input
+            type="color"
+            className="color-swatch-input"
+            value={safeColor}
+            disabled={disabled}
+            aria-label={t('color_swatch_aria', { label })}
+            onChange={(e) => {
+              const next = e.target.value.toUpperCase()
+              setDraft(next)
+              onChange(next)
+            }}
+          />
+        </span>
         <input
           id={inputId}
           type="text"

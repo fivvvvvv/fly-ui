@@ -632,4 +632,39 @@ describe('PreviewEngine Unified Single-Origin Loopback Gateway', () => {
       expect(engine.getViteRuntimeStatus().instanceCount).toBe(0)
     }
   }, 15000)
+
+  it('normalizes root-absolute /src/main.tsx entry paths in app-runtime index.html to relative ./src/main.tsx', async () => {
+    const abDir = makeTempDir('fly-ui-root-abs-')
+    writeExternalReactArtboard(abDir, { title: 'Root Abs Entry', twClass: 'bg-blue-500' })
+    const rootAbsHtml = `<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="UTF-8" /></head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>`
+    writeFileSync(join(abDir, 'index.html'), rootAbsHtml, 'utf8')
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+      engine.activateProject('proj-abs', [
+        {
+          artboardId: 'ab-abs',
+          artifactTier: 'app-runtime',
+          artboardDir: abDir,
+          html: rootAbsHtml,
+        },
+      ])
+
+      const htmlRes = await fetch(`${baseUrl}/artboard/proj-abs/ab-abs/`)
+      expect(htmlRes.status).toBe(200)
+      const servedHtml = await htmlRes.text()
+      expect(servedHtml).toContain('src="./src/main.tsx"')
+      expect(servedHtml).not.toContain('src="/src/main.tsx"')
+    } finally {
+      await engine.stop()
+    }
+  }, 15000)
 })

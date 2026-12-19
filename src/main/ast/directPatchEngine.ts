@@ -487,7 +487,10 @@ export function patchHtmlSourceString(params: {
         }
       }
       const elementChildren = (node.childNodes ?? []).filter((c) => Boolean(c.tagName))
-      if (elementChildren.length === 0) {
+      const onlyBrChildren =
+        elementChildren.length > 0 &&
+        elementChildren.every((c) => c.tagName?.toLowerCase() === 'br')
+      if (elementChildren.length === 0 || onlyBrChildren) {
         s.overwrite(startTag.endOffset, endTag.startOffset, escaped)
       } else {
         const textChildren = (node.childNodes ?? []).filter(
@@ -836,7 +839,15 @@ export function patchJsxSourceString(params: {
     const jsxChildren = targetNode.children.filter(
       (c) => t.isJSXElement(c) || t.isJSXFragment(c),
     )
-    if (jsxChildren.length === 0) {
+    const onlyBrJsxChildren =
+      jsxChildren.length > 0 &&
+      jsxChildren.every(
+        (c) =>
+          t.isJSXElement(c) &&
+          t.isJSXIdentifier(c.openingElement.name) &&
+          c.openingElement.name.name.toLowerCase() === 'br',
+      )
+    if (jsxChildren.length === 0 || onlyBrJsxChildren) {
       s.overwrite(targetOpen.end, targetClose.start, replacement)
     } else {
       const nonEmptyTextChildren = targetNode.children.filter(

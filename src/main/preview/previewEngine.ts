@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
 import type { ArtifactTier, ElementPatchValues } from '@shared/types/domain'
-import { sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
+import { normalizeAppRuntimeEntryPaths, sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
 import { patchHtmlSourceString } from '../ast/directPatchEngine'
 import { instrumentHtmlSource, instrumentJsxSource } from '../ast/sourceInstrumentation'
 import { resolveConfinedAssetFile } from '../assets/assetValidation'
@@ -1167,7 +1167,8 @@ export class PreviewEngine {
         ? originalUrl
         : `${baseRoute}index.html`
 
-      const transformed = await vite.transformIndexHtml(normalizedHtmlUrl, rawHtml, baseRoute)
+      const normalizedHtml = normalizeAppRuntimeEntryPaths(rawHtml)
+      const transformed = await vite.transformIndexHtml(normalizedHtmlUrl, normalizedHtml, baseRoute)
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',

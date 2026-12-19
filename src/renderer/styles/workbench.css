@@ -2059,14 +2059,54 @@ select:focus-visible {
   gap: 6px;
 }
 
+.color-swatch-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.color-swatch-wrap.is-transparent {
+  background: var(--bg-surface);
+}
+
+.color-swatch-wrap.is-transparent::after {
+  content: '';
+  position: absolute;
+  width: 34px;
+  height: 1.5px;
+  background: var(--text-muted);
+  transform: rotate(-45deg);
+  pointer-events: none;
+  opacity: 0.75;
+}
+
+.color-swatch-wrap.is-transparent .color-swatch-input {
+  opacity: 0;
+}
+
 .color-swatch-input {
   width: 28px;
   height: 28px;
   padding: 2px;
   border-radius: var(--r-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
+  border: none;
+  background: transparent;
   cursor: pointer;
+}
+
+.save-snapshot-btn {
+  width: 100%;
+  height: 28px;
+  justify-content: center;
+  gap: 6px;
 }
 
 .dynamic-guard {

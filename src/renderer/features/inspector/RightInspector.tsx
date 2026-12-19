@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
+import { Bookmark } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_ACCENT_COLOR, DEFAULT_PROJECT_TOKENS } from '@shared/constants/workbench'
 import type {
@@ -752,7 +753,9 @@ export const RightInspector: React.FC = () => {
             textDraftRef.current = rolledBackText
             setTextDraft(rolledBackText)
           }
-          if (res.blockedReason) {
+          if (res.code === 'NON_TEXT_CONTAINER') {
+            showToast(t('toast_patch_blocked_nested'))
+          } else if (res.blockedReason) {
             showToast(t('toast_patch_blocked', { reason: res.blockedReason }))
           }
         }
@@ -1233,14 +1236,15 @@ export const RightInspector: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  className="ab-btn"
+                  className="ab-btn save-snapshot-btn"
                   data-testid="save-snapshot-btn"
                   disabled={savingSnapshot || !currentProject}
                   onClick={() => {
                     handleSaveAsSnapshot().catch(() => {})
                   }}
                 >
-                  {t('btn_save_snapshot')}
+                  <Bookmark size={12} />
+                  <span>{t('btn_save_snapshot')}</span>
                 </button>
               </div>
             </>
