@@ -1,18 +1,21 @@
 import { lookup, type LookupAddress, type LookupOptions } from 'node:dns'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, LookupFunction } from 'node:net'
-import { extname, join, posix, resolve } from 'node:path'
+import { extname, join, posix, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
-import type { ArtifactTier } from '@shared/types/domain'
-import { sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
+import type { ArtifactTier, ElementPatchValues } from '@shared/types/domain'
+import { normalizeAppRuntimeEntryPaths, sanitizeSourceAssetReferences } from '../agent/htmlSanitizer'
+import { patchHtmlSourceString } from '../ast/directPatchEngine'
+import { instrumentHtmlSource, instrumentJsxSource } from '../ast/sourceInstrumentation'
 import { resolveConfinedAssetFile } from '../assets/assetValidation'
 import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideIconResolver'
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
 import { escapeHtmlText, injectProjectTokenStyleIntoHtml } from '../utils/cssTokenStyles'
-import { isPathWithin, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
+import { isPathWithin, realpathNativeSync, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
+import { collectArtboardRelativeFiles } from './artifactDetector'
 import { injectPreviewBridge } from './flyPreviewBridge'
 import { resolvePreviewRuntimeBase, resolveRuntimePackageAliases } from './previewRuntimeBase'
 import { renderSourceTreeHtml } from './sourceTreeRenderer'
@@ -72,10 +75,34 @@ interface InternalArtboardRecord {
   tokens: PlaceholderTokensInput
 }
 
+interface ViteModuleNodeLike {
+  id?: string | null
+  url?: string
+}
+
 interface ViteServerLike {
   middlewares: (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => void
   transformIndexHtml: (url: string, html: string, originalUrl?: string) => Promise<string>
   close: () => Promise<void>
+  moduleGraph?: {
+    getModulesByFile: (file: string) => Set<ViteModuleNodeLike> | undefined
+    invalidateModule: (mod: ViteModuleNodeLike) => void
+  }
+  environments?: {
+    client?: {
+      moduleGraph?: {
+        getModulesByFile: (file: string) => Set<ViteModuleNodeLike> | undefined
+        invalidateModule: (mod: ViteModuleNodeLike) => void
+      }
+    }
+  }
+  watcher?: {
+    add: (paths: string | string[]) => void
+    emit: (event: string, ...args: unknown[]) => boolean
+  }
+  ws?: {
+    send: (payload: { type: string; [key: string]: unknown }) => void
+  }
   config?: {
     webSocketToken?: string
     server?: {
@@ -85,23 +112,6 @@ interface ViteServerLike {
     }
   }
 }
-
-const VOID_HTML_TAGS = new Set([
-  'area',
-  'base',
-  'br',
-  'col',
-  'embed',
-  'hr',
-  'img',
-  'input',
-  'link',
-  'meta',
-  'param',
-  'source',
-  'track',
-  'wbr',
-])
 
 const SCRIPT_EXTS = ['.tsx', '.ts', '.jsx', '.js', '.mts', '.mjs']
 
@@ -259,52 +269,6 @@ function defaultTokens(): PlaceholderTokensInput {
     radius: DEFAULT_PROJECT_TOKENS.radius,
     fontFamily: DEFAULT_PROJECT_TOKENS.fontFamily,
   }
-}
-
-/**
- * Locate the exact `[innerStart, innerEnd]` character span for the HTML element
- * carrying `data-fly-loc="<loc>"`, respecting matching open/close tag depth.
- */
-function findElementInnerSpan(
-  html: string,
-  loc: string,
-): { tagName: string; innerStart: number; innerEnd: number } | null {
-  const attrNeedle = `data-fly-loc="${loc}"`
-  const attrIdx = html.indexOf(attrNeedle)
-  if (attrIdx === -1) return null
-
-  const openLt = html.lastIndexOf('<', attrIdx)
-  if (openLt === -1) return null
-
-  const tagMatch = /^<([a-zA-Z][a-zA-Z0-9:-]*)/.exec(html.slice(openLt))
-  if (!tagMatch) return null
-  const tagName = tagMatch[1].toLowerCase()
-
-  const openGt = html.indexOf('>', attrIdx)
-  if (openGt === -1 || openGt < attrIdx) return null
-  if (VOID_HTML_TAGS.has(tagName) || html[openGt - 1] === '/') {
-    return { tagName, innerStart: openGt + 1, innerEnd: openGt + 1 }
-  }
-
-  const innerStart = openGt + 1
-  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const tagScanner = new RegExp(`<(\\/)?${escapedTag}(?=[\\s>/])[^>]*>`, 'gi')
-  tagScanner.lastIndex = innerStart
-
-  let depth = 1
-  for (let token = tagScanner.exec(html); token !== null; token = tagScanner.exec(html)) {
-    const isClosing = token[1] === '/'
-    const isSelfClosing = token[0].endsWith('/>')
-    if (isClosing) {
-      depth -= 1
-      if (depth === 0) {
-        return { tagName, innerStart, innerEnd: token.index }
-      }
-    } else if (!isSelfClosing) {
-      depth += 1
-    }
-  }
-  return null
 }
 
 function buildCompileErrorOverlayModule(message: string): string {
@@ -465,6 +429,33 @@ export class PreviewEngine {
     this.projectAssetsDirs.set(projectId, assetsDir)
   }
 
+  updateProjectTokens(projectId: string, tokens: PlaceholderTokensInput): void {
+    for (const record of this.pages.values()) {
+      if (record.projectId !== projectId) continue
+      record.tokens = tokens
+      if (
+        record.artifactTier === 'app-runtime' &&
+        record.artboardDir &&
+        this.viteServer &&
+        this.viteProjectId === projectId
+      ) {
+        const clientGraph = this.viteServer.environments?.client?.moduleGraph
+        const rootGraph = this.viteServer.moduleGraph
+        const realAbDir = resolveRealOrNormalizedPath(record.artboardDir)
+        for (const relCss of ['src/index.css', 'index.css', 'src/styles.css', 'src/app.css']) {
+          const fullCss = resolveRealOrNormalizedPath(join(realAbDir, relCss))
+          const mods = clientGraph?.getModulesByFile(fullCss) ?? rootGraph?.getModulesByFile(fullCss)
+          if (mods) {
+            for (const mod of mods) {
+              clientGraph?.invalidateModule(mod)
+              rootGraph?.invalidateModule(mod)
+            }
+          }
+        }
+      }
+    }
+  }
+
   registerRepoProxy(projectId: string, upstreamUrl: string): string {
     const parsed = assertLoopbackUpstreamUrl(upstreamUrl)
     const upstreamPort = Number(parsed.port || (parsed.protocol === 'ws:' ? 80 : 80))
@@ -510,34 +501,107 @@ export class PreviewEngine {
     return this.pages.get(this.key(projectId, artboardId))?.html ?? null
   }
 
+  invalidateArtboardFiles(
+    projectId: string,
+    artboardId: string,
+    relPaths?: string[],
+    options?: { sendReload?: boolean },
+  ): void {
+    if (!this.viteServer || this.viteProjectId !== projectId) return
+    const record = this.pages.get(this.key(projectId, artboardId))
+    if (!record || record.artifactTier !== 'app-runtime' || !record.artboardDir) return
+    const mg =
+      this.viteServer.environments?.client?.moduleGraph ?? this.viteServer.moduleGraph
+    if (!mg?.getModulesByFile || !mg.invalidateModule) return
+
+    const realBase = resolveRealOrNormalizedPath(record.artboardDir)
+    const fallbackRelPaths = collectArtboardRelativeFiles(realBase)
+    const targetRelPaths =
+      relPaths && relPaths.length > 0
+        ? relPaths
+        : fallbackRelPaths.length > 0
+          ? fallbackRelPaths
+          : ['index.html', 'src/App.tsx', 'src/main.tsx', 'src/index.css']
+    const targets = targetRelPaths.map((rel) => resolve(realBase, rel))
+
+    let invalidated = false
+    for (const targetFile of targets) {
+      const realTarget = resolveRealOrNormalizedPath(targetFile)
+      if (!isPathWithin(realTarget, realBase)) continue
+      const mods = mg.getModulesByFile(realTarget.replace(/\\/g, '/'))
+      if (!mods) continue
+      for (const mod of mods) {
+        mg.invalidateModule(mod)
+        invalidated = true
+      }
+    }
+    if (invalidated && options?.sendReload !== false) {
+      this.viteServer.ws?.send({ type: 'full-reload' })
+    }
+  }
+
+  updateStaticArtboardHtml(projectId: string, artboardId: string, html: string): boolean {
+    const record = this.pages.get(this.key(projectId, artboardId))
+    if (!record) return false
+    record.html = html
+    return true
+  }
+
+  async notifyAppRuntimeFileUpdated(
+    projectId: string,
+    artboardId: string,
+    relPath: string,
+  ): Promise<boolean> {
+    const record = this.pages.get(this.key(projectId, artboardId))
+    if (!record || record.artifactTier !== 'app-runtime' || !record.artboardDir) {
+      return false
+    }
+    if (!this.viteServer || this.viteProjectId !== projectId) {
+      return false
+    }
+    const realArtboardDir = resolveRealOrNormalizedPath(record.artboardDir)
+    const fullPath = resolveRealOrNormalizedPath(join(realArtboardDir, relPath))
+    if (!isPathWithin(fullPath, realArtboardDir)) {
+      return false
+    }
+    const viteFilePath = fullPath.replace(/\\/g, '/')
+    const clientGraph = this.viteServer.environments?.client?.moduleGraph
+    const rootGraph = this.viteServer.moduleGraph
+    const mods = clientGraph?.getModulesByFile(viteFilePath) ?? rootGraph?.getModulesByFile(viteFilePath)
+    if (mods) {
+      for (const mod of mods) {
+        clientGraph?.invalidateModule(mod)
+        rootGraph?.invalidateModule(mod)
+      }
+    }
+    if (relPath === 'index.html') {
+      this.viteServer.ws?.send({ type: 'full-reload' })
+      return true
+    }
+    this.viteServer.watcher?.emit('change', viteFilePath)
+    return true
+  }
+
   patchElementHtml(
     projectId: string,
     artboardId: string,
     loc: string,
-    patch: { text?: string },
+    patch: ElementPatchValues,
   ): boolean {
     const k = this.key(projectId, artboardId)
     const record = this.pages.get(k)
     if (!record || !record.html) return false
 
-    const span = findElementInnerSpan(record.html, loc)
-    if (!span) return false
-    if (typeof patch.text !== 'string') {
-      return true
-    }
-
-    const innerHtml = record.html.slice(span.innerStart, span.innerEnd)
-    const editableRegex = /(<span class="editable-text">)([\s\S]*?)(<\/span>)/
-    if (!editableRegex.test(innerHtml)) {
+    const res = patchHtmlSourceString({
+      html: record.html,
+      relPath: 'index.html',
+      loc,
+      patch,
+    })
+    if (!res.ok || res.afterContent === undefined) {
       return false
     }
-
-    const sanitized = escapeHtmlText(patch.text)
-    const patchedInner = innerHtml.replace(
-      editableRegex,
-      (_match, open: string, _old: string, close: string) => `${open}${sanitized}${close}`,
-    )
-    record.html = `${record.html.slice(0, span.innerStart)}${patchedInner}${record.html.slice(span.innerEnd)}`
+    record.html = res.afterContent
     return true
   }
 
@@ -611,9 +675,11 @@ export class PreviewEngine {
     for (const record of this.pages.values()) {
       if (record.artboardDir) {
         const resolvedDir = resolveRealOrNormalizedPath(record.artboardDir)
-        if (!allowList.includes(resolvedDir)) {
-          allowList.push(resolvedDir)
+        const posixAllowDir = resolvedDir.replace(/\\/g, '/')
+        if (!allowList.includes(posixAllowDir)) {
+          allowList.push(posixAllowDir)
         }
+        this.viteServer?.watcher?.add(resolvedDir)
       }
     }
   }
@@ -681,10 +747,12 @@ export class PreviewEngine {
     const runtimeBase = resolvePreviewRuntimeBase()
     const { aliases, allowDirs } = resolveRuntimePackageAliases()
 
-    const artboardAllowDirs = new Set<string>(allowDirs)
+    const artboardAllowDirs = new Set<string>(
+      allowDirs.map((dir) => resolveRealOrNormalizedPath(dir).replace(/\\/g, '/')),
+    )
     for (const record of this.pages.values()) {
       if (record.projectId === projectId && record.artboardDir) {
-        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir))
+        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir).replace(/\\/g, '/'))
       }
     }
 
@@ -694,6 +762,24 @@ export class PreviewEngine {
     const flyMpaPlugin = {
       name: 'fly-ui-artboard-mpa',
       enforce: 'pre' as const,
+      resolveId: (id: string) => {
+        if (!id.startsWith('/@fs/')) return null
+        const rawTarget = id.slice('/@fs/'.length)
+        const qIdx = rawTarget.indexOf('?')
+        const rawFilePart = qIdx === -1 ? rawTarget : rawTarget.slice(0, qIdx)
+        const queryPart = qIdx === -1 ? '' : rawTarget.slice(qIdx)
+        let filePart = rawFilePart
+        try {
+          filePart = decodeURI(rawFilePart)
+        } catch {
+          // keep raw filePart if malformed
+        }
+        const normalizedFsPath = /^[A-Za-z]:\//.test(filePart) ? filePart : `/${filePart}`
+        if (this.findRecordForFile(normalizedFsPath)) {
+          return `${normalizedFsPath}${queryPart}`
+        }
+        return null
+      },
       configureServer: (server: {
         middlewares: {
           use: (
@@ -719,7 +805,22 @@ export class PreviewEngine {
         if (!/\.(?:tsx|ts|jsx|js|css)$/i.test(cleanId)) return null
         const record = this.findRecordForFile(cleanId)
         if (!record) return null
-        const sanitized = sanitizeSourceAssetReferences(code, record.tokens)
+
+        let nextCode = code
+        if (
+          record.artifactTier === 'app-runtime' &&
+          record.artboardDir &&
+          /\.(?:tsx|jsx)$/i.test(cleanId)
+        ) {
+          const realArtboardDir = resolveRealOrNormalizedPath(record.artboardDir)
+          const realCleanId = resolveRealOrNormalizedPath(cleanId)
+          const relPosixPath = relative(realArtboardDir, realCleanId).split(sep).join('/')
+          if (relPosixPath && !relPosixPath.startsWith('..') && !posix.isAbsolute(relPosixPath)) {
+            nextCode = instrumentJsxSource(nextCode, relPosixPath)
+          }
+        }
+
+        const sanitized = sanitizeSourceAssetReferences(nextCode, record.tokens)
         if (sanitized !== code) {
           return { code: sanitized, map: null }
         }
@@ -769,7 +870,11 @@ export class PreviewEngine {
       plugins: [flyMpaPlugin, reactPluginFactory(), tailwindPluginFactory()] as never,
     })
 
-    return viteServer as unknown as ViteServerLike
+    const typedVite = viteServer as unknown as ViteServerLike
+    if (artboardAllowDirs.size > 0) {
+      typedVite.watcher?.add([...artboardAllowDirs])
+    }
+    return typedVite
   }
 
   private resolveArtboardSubpath(artboardDir: string, subpath: string): string | null {
@@ -779,7 +884,7 @@ export class PreviewEngine {
     }
     let realBase: string
     try {
-      realBase = realpathSync(artboardDir)
+      realBase = realpathNativeSync(artboardDir)
     } catch {
       return null
     }
@@ -790,7 +895,7 @@ export class PreviewEngine {
     }
     const resolveConfinedFile = (candidate: string): string | null => {
       try {
-        const realCandidate = realpathSync(candidate)
+        const realCandidate = realpathNativeSync(candidate)
         if (!isPathWithin(realCandidate, realBase)) {
           return null
         }
@@ -921,6 +1026,12 @@ export class PreviewEngine {
         return
       }
 
+      if (restRaw === 'assets' || restRaw.startsWith('assets/')) {
+        const assetFileName = restRaw.slice('assets/'.length)
+        this.serveConfinedProjectAsset(projectId, assetFileName, method, res)
+        return
+      }
+
       // Subpath under app-runtime artboard (e.g. ./src/main.tsx, ./src/App.tsx, ./src/index.css)
       if (record.artifactTier === 'app-runtime' && record.artboardDir) {
         const resolvedFile = this.resolveArtboardSubpath(record.artboardDir, restRaw)
@@ -949,28 +1060,29 @@ export class PreviewEngine {
     res.end('Artboard Not Found')
   }
 
-  private tryServeProjectAsset(pathname: string, method: string, res: ServerResponse): boolean {
-    const assetMatch = /^\/assets\/([a-zA-Z0-9_-]+)\/([^/]+)$/.exec(pathname)
-    if (!assetMatch) return false
-
-    const [, assetProjectId, fileName] = assetMatch
-    if (this.activeProjectId !== null && assetProjectId !== this.activeProjectId) {
+  private serveConfinedProjectAsset(
+    projectId: string,
+    fileName: string,
+    method: string,
+    res: ServerResponse,
+  ): void {
+    if (this.activeProjectId !== null && projectId !== this.activeProjectId) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Asset Not Found')
-      return true
+      return
     }
-    const assetsDir = this.projectAssetsDirs.get(assetProjectId)
+    const assetsDir = this.projectAssetsDirs.get(projectId)
     if (!assetsDir) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Asset Not Found')
-      return true
+      return
     }
     const resolved = resolveConfinedAssetFile(assetsDir, fileName)
     if (!resolved.ok) {
       const status = resolved.reason === 'forbidden' ? 403 : 404
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end(status === 403 ? 'Forbidden' : 'Asset Not Found')
-      return true
+      return
     }
     const headers: Record<string, string> = {
       'Content-Type': resolved.mimeType,
@@ -983,9 +1095,17 @@ export class PreviewEngine {
     res.writeHead(200, headers)
     if (method === 'HEAD') {
       res.end()
-      return true
+      return
     }
     res.end(readFileSync(resolved.realPath))
+  }
+
+  private tryServeProjectAsset(pathname: string, method: string, res: ServerResponse): boolean {
+    const assetMatch = /^\/assets\/([a-zA-Z0-9_-]+)\/([^/]+)$/.exec(pathname)
+    if (!assetMatch) return false
+
+    const [, assetProjectId, fileName] = assetMatch
+    this.serveConfinedProjectAsset(assetProjectId, fileName, method, res)
     return true
   }
 
@@ -1009,8 +1129,10 @@ export class PreviewEngine {
   }
 
   private serveStaticHtml(res: ServerResponse, method: string, record: InternalArtboardRecord): void {
-    const withOfflineIcons = inlineLucideIconsInHtml(record.html)
-    const instrumented = injectPreviewBridge(withOfflineIcons, record.artboardId)
+    const withLocators = instrumentHtmlSource(record.html, 'index.html')
+    const withOfflineIcons = inlineLucideIconsInHtml(withLocators)
+    const withTokens = injectProjectTokenStyleIntoHtml(withOfflineIcons, record.tokens)
+    const instrumented = injectPreviewBridge(withTokens, record.artboardId)
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -1045,7 +1167,8 @@ export class PreviewEngine {
         ? originalUrl
         : `${baseRoute}index.html`
 
-      const transformed = await vite.transformIndexHtml(normalizedHtmlUrl, rawHtml, baseRoute)
+      const normalizedHtml = normalizeAppRuntimeEntryPaths(rawHtml)
+      const transformed = await vite.transformIndexHtml(normalizedHtmlUrl, normalizedHtml, baseRoute)
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',

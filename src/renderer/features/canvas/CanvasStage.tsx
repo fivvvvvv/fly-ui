@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
+import { summarizeSelectedLocs } from '@shared/utils/marqueeSelection'
+import { buildApplyTokensPayload } from '@shared/utils/workbenchMath'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useCanvasStore } from '../../stores/useCanvasStore'
@@ -147,6 +149,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const viewportPreset = useCanvasStore((s) => s.viewportPreset)
   const interactArtboardId = useCanvasStore((s) => s.interactArtboardId)
   const selectedElement = useCanvasStore((s) => s.selectedElement)
+  const marqueeSelection = useCanvasStore((s) => s.marqueeSelection)
   const inlineAiOpen = useCanvasStore((s) => s.inlineAiOpen)
   const filmstripArtboardId = useCanvasStore((s) => s.filmstripArtboardId)
   const spacePressed = useCanvasStore((s) => s.spacePressed)
@@ -157,6 +160,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const toggleInteractMode = useCanvasStore((s) => s.toggleInteractMode)
   const exitInteractMode = useCanvasStore((s) => s.exitInteractMode)
   const setSelectedElement = useCanvasStore((s) => s.setSelectedElement)
+  const setMarqueeSelection = useCanvasStore((s) => s.setMarqueeSelection)
+  const setCanvasToolMode = useCanvasStore((s) => s.setCanvasToolMode)
   const setInlineAiOpen = useCanvasStore((s) => s.setInlineAiOpen)
   const toggleFilmstrip = useCanvasStore((s) => s.toggleFilmstrip)
   const setSpacePressed = useCanvasStore((s) => s.setSpacePressed)
@@ -175,6 +180,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const setCompanionMood = useWorkbenchStore((s) => s.setCompanionMood)
 
   const [inlinePrompt, setInlinePrompt] = useState('')
+  const [marqueePrompt, setMarqueePrompt] = useState('')
   const [hoveredArtboardId, setHoveredArtboardId] = useState<string | null>(null)
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
   const dragArtboardRef = useRef<{
@@ -266,26 +272,51 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         if (proj) {
           postToArtboardIframe(matchedArtboardId, {
             type: 'FLY_APPLY_TOKENS',
-            tokens: {
-              accent: proj.tokens.accent,
-              radius: proj.tokens.radius,
-              fontFamily: proj.tokens.fontFamily,
-            },
+            tokens: buildApplyTokensPayload(proj.tokens),
           })
         }
-        const curInteract = useCanvasStore.getState().interactArtboardId
+        const curState = useCanvasStore.getState()
         postToArtboardIframe(matchedArtboardId, {
           type: 'FLY_SET_MODE',
-          mode: curInteract === matchedArtboardId ? 'interact' : 'design',
+          mode: curState.interactArtboardId === matchedArtboardId ? 'interact' : 'design',
         })
+        postToArtboardIframe(matchedArtboardId, {
+          type: 'FLY_SET_TOOL_MODE',
+          toolMode: curState.canvasToolMode,
+        })
+        const pendingLoc = useCanvasStore.getState().pendingSelectLocs[matchedArtboardId]
+        if (pendingLoc) {
+          useCanvasStore.getState().setPendingSelectLoc(matchedArtboardId, null)
+          postToArtboardIframe(matchedArtboardId, {
+            type: 'FLY_SELECT_LOC',
+            loc: pendingLoc,
+          })
+        }
       } else if (data.type === 'FLY_IFRAME_POINTER_ENTER') {
         window.dispatchEvent(new CustomEvent('fly:reset-prism-proximity'))
       } else if (data.type === 'FLY_ELEMENT_SELECTED') {
         setActiveArtboardId(matchedArtboardId)
         setSelectedElement({ ...data.element, artboardId: matchedArtboardId })
         setRightInspectorOpen(true)
+      } else if (data.type === 'FLY_REGION_SELECTED') {
+        if (data.locs.length === 0) {
+          setMarqueeSelection(null)
+          return
+        }
+        const resolvedSummary =
+          data.regionSummary && data.regionSummary.count > 0
+            ? data.regionSummary
+            : summarizeSelectedLocs(data.locs)
+        setActiveArtboardId(matchedArtboardId)
+        setMarqueeSelection({
+          artboardId: matchedArtboardId,
+          locs: data.locs,
+          rect: data.rect,
+          regionSummary: resolvedSummary,
+        })
       } else if (data.type === 'FLY_DESELECT') {
         setSelectedElement(null)
+        setMarqueeSelection(null)
       } else if (data.type === 'FLY_EXIT_INTERACT') {
         exitInteractMode()
         showToast(t('toast_exit_interact'))
@@ -318,6 +349,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     onShortcutFromIframe,
     processWheelGesture,
     setActiveArtboardId,
+    setMarqueeSelection,
     setRightInspectorOpen,
     setSelectedElement,
     setSpacePressed,
@@ -335,6 +367,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (spacePressed || isBg) {
       if (isBg && !spacePressed) {
         setSelectedElement(null)
+        setMarqueeSelection(null)
         postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
       }
       setIsPanning(true)
@@ -392,6 +425,30 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     [artboards, selectedElement?.artboardId],
   )
 
+  const marqueeArtboard = useMemo(
+    () => artboards.find((a) => a.id === marqueeSelection?.artboardId) ?? null,
+    [artboards, marqueeSelection?.artboardId],
+  )
+
+  const marqueeSummaryText = useMemo(() => {
+    if (!marqueeSelection) return ''
+    const fallback = summarizeSelectedLocs(marqueeSelection.locs)
+    const summary =
+      marqueeSelection.regionSummary?.count > 0 ? marqueeSelection.regionSummary : fallback
+    const relPath = summary.relPath ?? fallback.relPath
+    const startLine = summary.startLine ?? fallback.startLine
+    const endLine = summary.endLine ?? fallback.endLine
+    if (relPath && startLine && endLine) {
+      return t('marquee_summary_file', {
+        count: summary.count,
+        path: relPath,
+        start: startLine,
+        end: endLine,
+      })
+    }
+    return t('marquee_summary_multi', { count: summary.count })
+  }, [marqueeSelection, t])
+
   const filmstripArtboard: Artboard | null = useMemo(
     () => artboards.find((a) => a.id === filmstripArtboardId) ?? null,
     [artboards, filmstripArtboardId],
@@ -418,6 +475,42 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       .runScopedEdit(currentProject.id, selectedElement.artboardId, selectedElement.loc, text)
     if (!res.code) {
       showToast(t('toast_inline_ai_queued', { loc: selectedElement.loc }))
+    }
+  }
+
+  const handleCancelMarquee = () => {
+    setMarqueePrompt('')
+    setMarqueeSelection(null)
+    setCanvasToolMode('select')
+    postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
+  }
+
+  const handleRunMarqueeAi = async () => {
+    if (!currentProject || !marqueeSelection || marqueeSelection.locs.length === 0 || !marqueePrompt.trim()) {
+      return
+    }
+    const text = marqueePrompt.trim()
+    const summaryDisplay = marqueeSummaryText
+    const selectionSnapshot = marqueeSelection
+    setMarqueePrompt('')
+    setMarqueeSelection(null)
+    setCanvasToolMode('select')
+    postToAllArtboardIframes({ type: 'FLY_CLEAR_SELECTION' })
+
+    const res = await useAgentStore
+      .getState()
+      .runScopedEdit(
+        currentProject.id,
+        selectionSnapshot.artboardId,
+        selectionSnapshot.locs[0],
+        text,
+        {
+          locs: selectionSnapshot.locs,
+          regionSummary: selectionSnapshot.regionSummary,
+        },
+      )
+    if (!res.code) {
+      showToast(t('toast_marquee_ai_queued', { summary: summaryDisplay }))
     }
   }
 
@@ -748,20 +841,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </div>
 
             {inlineAiOpen && (
-              <div className="inline-ai-box">
+              <div className="inline-ai-box" data-testid="inline-ai-box">
                 <input
                   className="inline-ai-input"
+                  data-testid="inline-ai-input"
                   autoFocus
                   value={inlinePrompt}
                   onChange={(e) => setInlinePrompt(e.target.value)}
                   placeholder={t('inline_ai_ph')}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleRunInlineAi().catch(() => {})
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleRunInlineAi().catch(() => {})
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setInlineAiOpen(false)
+                    }
                   }}
                 />
                 <button
                   type="button"
                   className="accent-btn"
+                  data-testid="inline-ai-run-btn"
                   style={{ height: 24, padding: '0 9px', fontSize: 11 }}
                   onClick={() => handleRunInlineAi().catch(() => {})}
                 >
@@ -769,6 +871,71 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Marquee Region Inline AI Bar */}
+        {marqueeSelection && marqueeArtboard && (
+          <div
+            className="floating-bar marquee-floating-bar"
+            style={{
+              left: Math.max(0, marqueeArtboard.x + marqueeSelection.rect.left),
+              top: Math.max(
+                0,
+                marqueeArtboard.y +
+                  32 +
+                  marqueeSelection.rect.top +
+                  marqueeSelection.rect.height +
+                  8,
+              ),
+            }}
+            data-testid="marquee-inline-ai-bar"
+          >
+            <div className="floating-pills">
+              <span className="f-loc-tag" data-testid="marquee-summary-tag">
+                {marqueeSummaryText}
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 22, height: 22 }}
+                title={t('marquee_ai_cancel')}
+                aria-label={t('marquee_ai_cancel')}
+                onClick={handleCancelMarquee}
+                data-testid="marquee-ai-cancel-btn"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div className="inline-ai-box marquee-ai-box">
+              <Sparkles size={12} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              <input
+                className="inline-ai-input"
+                autoFocus
+                value={marqueePrompt}
+                onChange={(e) => setMarqueePrompt(e.target.value)}
+                placeholder={t('marquee_ai_ph', { summary: marqueeSummaryText })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    handleRunMarqueeAi().catch(() => {})
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    handleCancelMarquee()
+                  }
+                }}
+                data-testid="marquee-ai-input"
+              />
+              <button
+                type="button"
+                className="accent-btn"
+                style={{ height: 24, padding: '0 9px', fontSize: 11, flexShrink: 0 }}
+                onClick={() => handleRunMarqueeAi().catch(() => {})}
+                data-testid="marquee-ai-run-btn"
+              >
+                {t('btn_run')}
+              </button>
+            </div>
           </div>
         )}
       </div>

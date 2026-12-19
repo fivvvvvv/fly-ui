@@ -148,13 +148,26 @@ export const ScrubNumberInput: React.FC<{
   min?: number
   max?: number
   disabled?: boolean
+  testId?: string
   onChange: (next: number) => void
-}> = ({ label, value, min = 0, max = 200, disabled, onChange }) => {
+}> = ({ label, value, min = 0, max = 200, disabled, testId, onChange }) => {
   const { t } = useTranslation()
   const inputId = useId()
   const startXRef = useRef(0)
   const startValRef = useRef(value)
+  const latestScrubRef = useRef(value)
   const draggingRef = useRef(false)
+  const rafRef = useRef<number | null>(null)
+  const [scrubDraft, setScrubDraft] = useState<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+    }
+  }, [])
 
   const handleLabelPointerDown = (e: React.PointerEvent<HTMLLabelElement>) => {
     if (disabled) return
@@ -162,6 +175,8 @@ export const ScrubNumberInput: React.FC<{
     draggingRef.current = true
     startXRef.current = e.clientX
     startValRef.current = value
+    latestScrubRef.current = value
+    setScrubDraft(value)
     e.currentTarget.setPointerCapture(e.pointerId)
   }
 
@@ -169,14 +184,31 @@ export const ScrubNumberInput: React.FC<{
     if (!draggingRef.current) return
     const delta = Math.round((e.clientX - startXRef.current) / 3)
     const clamped = Math.min(max, Math.max(min, startValRef.current + delta))
-    onChange(clamped)
+    latestScrubRef.current = clamped
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null
+        if (draggingRef.current) {
+          setScrubDraft(latestScrubRef.current)
+        }
+      })
+    }
   }
 
-  const handleLabelPointerUp = (e: React.PointerEvent<HTMLLabelElement>) => {
+  const finishScrub = (e: React.PointerEvent<HTMLLabelElement>, commit: boolean) => {
     if (!draggingRef.current) return
     draggingRef.current = false
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    const finalValue = latestScrubRef.current
+    setScrubDraft(null)
+    if (commit && finalValue !== startValRef.current) {
+      onChange(finalValue)
     }
   }
 
@@ -188,16 +220,17 @@ export const ScrubNumberInput: React.FC<{
         title={t('scrub_hint')}
         onPointerDown={handleLabelPointerDown}
         onPointerMove={handleLabelPointerMove}
-        onPointerUp={handleLabelPointerUp}
-        onPointerCancel={handleLabelPointerUp}
+        onPointerUp={(e) => finishScrub(e, true)}
+        onPointerCancel={(e) => finishScrub(e, false)}
       >
         {label}
       </label>
       <input
         id={inputId}
         type="number"
+        data-testid={testId}
         className="prop-input tabular"
-        value={value}
+        value={scrubDraft ?? value}
         min={min}
         max={max}
         disabled={disabled}
@@ -216,13 +249,16 @@ export const ColorField: React.FC<{
   label: string
   value: string
   disabled?: boolean
+  testId?: string
   onChange: (hex: string) => void
-}> = ({ label, value, disabled, onChange }) => {
+}> = ({ label, value, disabled, testId, onChange }) => {
   const { t } = useTranslation()
   const inputId = useId()
   const [draft, setDraft] = useState(value)
   const focusedRef = useRef(false)
-  const safeColor = normalizeCompleteHexColor(value) ?? DEFAULT_ACCENT_COLOR
+  const normalizedHex = normalizeCompleteHexColor(value)
+  const isTransparent = !normalizedHex
+  const safeColor = normalizedHex ?? DEFAULT_ACCENT_COLOR
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -236,21 +272,24 @@ export const ColorField: React.FC<{
         {label}
       </label>
       <div className="color-field">
-        <input
-          type="color"
-          className="color-swatch-input"
-          value={safeColor}
-          disabled={disabled}
-          aria-label={t('color_swatch_aria', { label })}
-          onChange={(e) => {
-            const next = e.target.value.toUpperCase()
-            setDraft(next)
-            onChange(next)
-          }}
-        />
+        <span className={`color-swatch-wrap ${isTransparent ? 'is-transparent' : ''}`}>
+          <input
+            type="color"
+            className="color-swatch-input"
+            value={safeColor}
+            disabled={disabled}
+            aria-label={t('color_swatch_aria', { label })}
+            onChange={(e) => {
+              const next = e.target.value.toUpperCase()
+              setDraft(next)
+              onChange(next)
+            }}
+          />
+        </span>
         <input
           id={inputId}
           type="text"
+          data-testid={testId}
           className="prop-input tabular"
           value={draft}
           disabled={disabled}

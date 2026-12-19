@@ -202,18 +202,122 @@ export interface ElementComputedSummary {
   color: string
   backgroundColor: string
   fontSize: number
+  fontFamily?: string
+  fontWeight?: string
   borderRadius: number
   paddingTop: number
+  paddingRight?: number
+  paddingBottom?: number
+  paddingLeft?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  boxShadow?: string
+  borderWidth?: number
+  borderColor?: string
+  imageSrc?: string
+  className?: string
   tagName: string
+}
+
+export type CanvasToolMode = 'select' | 'marquee'
+
+export interface RegionSelectionSummary {
+  count: number
+  relPath?: string
+  startLine?: number
+  endLine?: number
+  label?: string
+}
+
+export interface MarqueeRegionSelection {
+  artboardId: string
+  locs: string[]
+  rect: SelectedElementRect
+  regionSummary: RegionSelectionSummary
 }
 
 export interface SelectedElementInfo {
   artboardId: string
   loc: string
+  endLine?: number
   kind: 'text' | 'button' | 'dynamic' | 'container'
   expr?: string
+  textDynamic?: boolean
+  classDynamic?: boolean
+  srcDynamic?: boolean
+  inLoop?: boolean
+  textExpr?: string
+  classExpr?: string
   computed: ElementComputedSummary
   rect: SelectedElementRect
+}
+
+export interface BoxSideSpacing {
+  top?: number
+  right?: number
+  bottom?: number
+  left?: number
+}
+
+export type BoxShadowPreset = 'none' | 'sm' | 'md' | 'lg'
+
+export interface ElementPatchValues {
+  text?: string
+  color?: string
+  backgroundColor?: string
+  fontFamily?: string
+  fontWeight?: string | number
+  fontSize?: number
+  padding?: number | BoxSideSpacing
+  margin?: number | BoxSideSpacing
+  borderRadius?: number
+  boxShadow?: BoxShadowPreset | string
+  borderWidth?: number
+  borderColor?: string
+  imageSrc?: string
+}
+
+export interface PatchElementResult {
+  ok: boolean
+  nextLoc?: string
+  relPath?: string
+  beforeContent?: string
+  afterContent?: string
+  blockedReason?: string
+  code?: string
+}
+
+export interface RestoreSourceResult {
+  ok: boolean
+  relPath: string
+  focusLoc?: string
+  error?: string
+}
+
+export interface SourceContextLine {
+  lineNumber: number
+  text: string
+  highlighted: boolean
+}
+
+export interface SourceContextResult {
+  ok: boolean
+  relPath: string
+  startLine: number
+  startCol: number
+  endLine: number
+  endCol: number
+  lines: SourceContextLine[]
+  snippet: string
+  textDynamic: boolean
+  classDynamic: boolean
+  srcDynamic: boolean
+  inLoop: boolean
+  textExpr?: string
+  classExpr?: string
+  error?: string
 }
 
 export type SkillSource = 'bundled' | 'skillhub.cn' | 'clawhub' | 'github' | 'local'
@@ -517,21 +621,26 @@ export interface CdpAuditSummary {
   summary: string
 }
 
+export type FlyApplyTokensPayload = Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> &
+  Partial<Pick<ProjectTokens, 'colors' | 'typography' | 'radiusTokens' | 'shadows'>>
+
 /** Messages exchanged between Parent Workbench and isolated Artboard iframe */
 export type ParentToIframeMessage =
   | { type: 'FLY_SET_MODE'; mode: CanvasMode }
-  | { type: 'FLY_APPLY_TOKENS'; tokens: Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> }
+  | { type: 'FLY_SET_TOOL_MODE'; toolMode: CanvasToolMode }
+  | { type: 'FLY_APPLY_TOKENS'; tokens: FlyApplyTokensPayload }
   | {
       type: 'FLY_PATCH_ELEMENT'
       loc: string
-      patch: {
-        text?: string
-        color?: string
-        backgroundColor?: string
-        fontSize?: number
-        borderRadius?: number
-        padding?: number
-      }
+      patch: ElementPatchValues
+    }
+  | {
+      type: 'FLY_PATCH_COMMITTED'
+      prevLoc: string
+      nextLoc?: string
+      artifactTier?: ArtifactTier
+      hmrExpected?: boolean
+      reverted?: boolean
     }
   | { type: 'FLY_CLEAR_SELECTION' }
   | { type: 'FLY_SELECT_LOC'; loc: string }
@@ -539,6 +648,13 @@ export type ParentToIframeMessage =
 export type IframeToParentMessage =
   | { type: 'FLY_IFRAME_READY'; artboardId: string; loadedAt: number }
   | { type: 'FLY_ELEMENT_SELECTED'; element: SelectedElementInfo }
+  | {
+      type: 'FLY_REGION_SELECTED'
+      artboardId: string
+      locs: string[]
+      rect: SelectedElementRect
+      regionSummary: RegionSelectionSummary
+    }
   | { type: 'FLY_DESELECT'; artboardId: string }
   | { type: 'FLY_EXIT_INTERACT'; artboardId: string }
   | { type: 'FLY_IFRAME_POINTER_ENTER'; artboardId: string }

@@ -824,4 +824,94 @@ describe('ModelRouter Failover, Cooldown & Slot Fallback (Loopback HTTP Stub)', 
     expect(res.routeId).toBe('route-p2')
     expect(res.text).toBe('Fast backup ok')
   })
+
+  it('falls back smoothly from fast to healthy architect route when fast routes are missing secrets or all in cooldown', async () => {
+    await secretStore.setSecret('route:arch-healthy', 'sk-arch-healthy')
+
+    db.saveModelRoute({
+      id: 'route-arch-healthy',
+      roleSlot: 'architect',
+      provider: 'openai',
+      label: 'Architect Healthy',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1',
+      priority: 1,
+      enabled: true,
+      secretRef: 'route:arch-healthy',
+    })
+    // Enabled fast route WITHOUT secret in secretStore (hasSecret = false)
+    db.saveModelRoute({
+      id: 'route-fast-no-secret',
+      roleSlot: 'fast',
+      provider: 'openai',
+      label: 'Fast No Secret',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1-mini',
+      priority: 1,
+      enabled: true,
+      secretRef: 'route:fast-missing',
+    })
+
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Fallback architect served' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    const router = new ModelRouter({ database: db, secretStore })
+
+    // 1) All fast routes missing secret -> smoothly falls back to healthy architect route
+    const resMissing = await router.generate('fast', {
+      messages: [{ role: 'user', content: 'Scoped edit' }],
+    })
+    expect(resMissing.routeId).toBe('route-arch-healthy')
+    expect(resMissing.text).toBe('Fallback architect served')
+
+    // 2) Fast route WITH secret fails with 401 -> enters cooldown -> subsequent fast calls use architect
+    await secretStore.setSecret('route:fast-401', 'sk-fast-expired')
+    db.saveModelRoute({
+      id: 'route-fast-401',
+      roleSlot: 'fast',
+      provider: 'openai',
+      label: 'Fast Expired',
+      baseUrl: `${baseUrl}/v1`,
+      modelName: 'gpt-4.1-mini',
+      priority: 2,
+      enabled: true,
+      secretRef: 'route:fast-401',
+    })
+    handler = (req, res) => {
+      if (req.headers.authorization === 'Bearer sk-fast-expired') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'expired fast key' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'Architect after fast cooldown' }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+
+    const resFailover = await router.generate('fast', {
+      messages: [{ role: 'user', content: 'First fast call' }],
+    })
+    expect(resFailover.routeId).toBe('route-arch-healthy')
+
+    requestLog = []
+    const resCooldownFallback = await router.generate('fast', {
+      messages: [{ role: 'user', content: 'Second fast call while in cooldown' }],
+    })
+    expect(resCooldownFallback.routeId).toBe('route-arch-healthy')
+    expect(requestLog).toHaveLength(1)
+    expect(requestLog[0].auth).toBe('Bearer sk-arch-healthy')
+  })
 })

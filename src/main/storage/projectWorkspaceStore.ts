@@ -46,6 +46,7 @@ import {
   writeBufferAtomic,
   writeFileAtomic,
 } from './casSnapshotStore'
+import { replaceProjectTokenCssDeclarations } from '../utils/cssTokenStyles'
 import type { AppDatabase } from './database'
 
 export interface ProjectWorkspaceStoreOptions {
@@ -320,7 +321,73 @@ export class ProjectWorkspaceStore {
 
     this.writeTokensJson(meta.rootPath, nextTokens)
     this.writeProjectJson(updated)
+    this.syncAppRuntimeEntryCssTokens(updated, nextTokens)
     return this.database.upsertProjectIndex(updated)
+  }
+
+  private resolveAppRuntimeEntryCssPath(artboardDir: string): string | null {
+    let realAbDir: string
+    try {
+      realAbDir = realpathSync(artboardDir)
+    } catch {
+      return null
+    }
+
+    const resolveConfinedCss = (relCandidate: string): string | null => {
+      const candidatePath = resolve(artboardDir, relCandidate)
+      try {
+        const realCandidate = realpathSync(candidatePath)
+        if (!isRealPathWithin(realCandidate, realAbDir)) return null
+        return statSync(realCandidate).isFile() ? realCandidate : null
+      } catch {
+        return null
+      }
+    }
+
+    for (const candidate of [
+      'src/index.css',
+      'index.css',
+      'src/styles.css',
+      'src/app.css',
+      'styles.css',
+    ]) {
+      const resolved = resolveConfinedCss(candidate)
+      if (resolved) return resolved
+    }
+
+    for (const mainRel of ['src/main.tsx', 'src/main.jsx', 'main.tsx', 'main.jsx']) {
+      const mainPath = resolveConfinedCss(mainRel)
+      if (!mainPath) continue
+      try {
+        const content = readFileSync(mainPath, 'utf8')
+        const importMatch = /import\s+(?:[^'"]+\s+from\s+)?['"](\.[^'"]+\.css)['"]/i.exec(content)
+        if (importMatch) {
+          const cssRelFromMain = join(dirname(mainRel), importMatch[1])
+          const resolved = resolveConfinedCss(cssRelFromMain)
+          if (resolved) return resolved
+        }
+      } catch {
+        // ignore unreadable entry file
+      }
+    }
+
+    return null
+  }
+
+  private syncAppRuntimeEntryCssTokens(meta: ProjectMeta, tokens: ProjectTokens): void {
+    const items = this.listArtboards(meta.id)
+    for (const item of items) {
+      if (item.artboard.artifactTier !== 'app-runtime') continue
+      const abDir =
+        item.artboardDir ?? this.artboardDirPath(meta.rootPath, meta.mode, item.artboard.id)
+      const entryCssPath = this.resolveAppRuntimeEntryCssPath(abDir)
+      if (!entryCssPath) continue
+      const existingCss = readFileSync(entryCssPath, 'utf8')
+      const nextCss = replaceProjectTokenCssDeclarations(existingCss, tokens)
+      if (nextCss !== existingCss) {
+        writeFileAtomic(entryCssPath, nextCss)
+      }
+    }
   }
 
   updateActiveSkill(projectId: string, skillSlug: string, inheritTokens = true): ProjectMeta {

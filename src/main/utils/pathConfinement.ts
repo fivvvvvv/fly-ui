@@ -8,6 +8,16 @@ export interface PathWithinOptions {
 }
 
 /**
+ * Resolve symlinks and expand Windows 8.3 short paths (`RUNNER~1` -> `runneradmin`)
+ * via `realpathSync.native` when available so Vite's `fs.strict` short-name guard never rejects temp dirs.
+ */
+export function realpathNativeSync(targetPath: string): string {
+  return typeof realpathSync.native === 'function'
+    ? realpathSync.native(targetPath)
+    : realpathSync(targetPath)
+}
+
+/**
  * Resolve symlinks safely even when the target leaf file or directory does not exist yet.
  */
 export function resolveRealOrNormalizedPath(rawPath: string): string {
@@ -26,7 +36,7 @@ export function resolveRealOrNormalizedPath(rawPath: string): string {
 
   let realBase: string
   try {
-    realBase = realpathSync(current)
+    realBase = realpathNativeSync(current)
   } catch {
     realBase = current
   }
@@ -88,7 +98,7 @@ export function checkSymlinkConfinement(
 
   const isSymlink = lstat.isSymbolicLink()
   try {
-    const realPath = realpathSync(targetPath)
+    const realPath = realpathNativeSync(targetPath)
     const safe = isPathWithin(realPath, baseDir)
     return { exists: true, isSymlink, safe, realPath }
   } catch {

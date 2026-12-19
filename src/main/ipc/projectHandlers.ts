@@ -116,7 +116,9 @@ export function registerProjectHandlers(
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_UPDATE_TOKENS, (_e, raw) => {
     const input = parseOrThrow(UpdateTokensInputSchema, raw)
-    return workspaceStore.updateTokens(input.projectId, input.tokens)
+    const updated = workspaceStore.updateTokens(input.projectId, input.tokens)
+    previewServer.updateProjectTokens(input.projectId, updated.tokens)
+    return updated
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_PICK_DIRECTORY, async (_e, raw) => {

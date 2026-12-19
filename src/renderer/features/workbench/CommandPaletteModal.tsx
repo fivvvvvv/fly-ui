@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { StudioDialog } from '../../components/ui/StudioPrimitives'
+import { useCanvasStore } from '../../stores/useCanvasStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
@@ -63,6 +64,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
         label: t('cmdk_fit_stage'),
         kbd: formatShortcut(platform, 'mod+0'),
         run: () => onFitStage(),
+      },
+      {
+        id: 'toggle-marquee',
+        label: t('cmdk_toggle_marquee'),
+        kbd: 'M',
+        run: () => {
+          useCanvasStore.getState().toggleCanvasToolMode()
+          const next = useCanvasStore.getState().canvasToolMode
+          showToast(t(next === 'marquee' ? 'toast_marquee_mode_on' : 'toast_marquee_mode_off'))
+        },
       },
       {
         id: 'undo',

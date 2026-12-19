@@ -39,7 +39,10 @@ export const IPC_CHANNELS = {
   CANVAS_LIST_ARTBOARDS: 'canvas:listArtboards',
   CANVAS_FORK_VARIANT: 'canvas:forkVariant',
   CANVAS_ROLLBACK_SNAPSHOT: 'canvas:rollbackSnapshot',
+  CANVAS_CREATE_SNAPSHOT: 'canvas:createSnapshot',
   CANVAS_PATCH_ELEMENT: 'canvas:patchElement',
+  CANVAS_RESTORE_SOURCE: 'canvas:restoreSource',
+  CANVAS_READ_SOURCE_CONTEXT: 'canvas:readSourceContext',
   CANVAS_SELECT_AREA_FOR_AI: 'canvas:selectAreaForAI',
   CANVAS_UPDATE_POSITION: 'canvas:updatePosition',
 

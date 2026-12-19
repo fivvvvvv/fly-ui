@@ -1223,13 +1223,19 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     const ab1 = ab1List.find((a) => a.id === 'ab-v1')!
     const snapV1Id = ab1.activeSnapshotId
 
-    // Mutate ab-v1 on disk via CANVAS_PATCH_ELEMENT -> current HTML now says MUTATED_HEADLINE
-    await ipc.invoke(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+    // Mutate ab-v1 on disk via CANVAS_PATCH_ELEMENT -> current HTML now says MUTATED_HEADLINE_V2
+    const ab1ServedHtml = await (
+      await fetch(`${server.getBaseUrl()}${ab1.previewPath}`)
+    ).text()
+    const h1LocMatch = /<h1[^>]*data-fly-loc="(index\.html:\d+:\d+)"/.exec(ab1ServedHtml)
+    expect(h1LocMatch).not.toBeNull()
+    const patchRes = await ipc.invoke<{ ok: boolean }>(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
       projectId: proj.id,
       artboardId: 'ab-v1',
-      loc: 'Hero.tsx:26:6',
+      loc: h1LocMatch![1],
       patch: { text: 'MUTATED_HEADLINE_V2' },
     })
+    expect(patchRes.ok).toBe(true)
     // Trigger rollback to s2 after creating a Pre-rollback Snapshot, or fork directly from snapV1Id (original before mutation!)
     const forkedFromHist = await ipc.invoke<Artboard>(IPC_CHANNELS.CANVAS_FORK_VARIANT, {
       projectId: proj.id,

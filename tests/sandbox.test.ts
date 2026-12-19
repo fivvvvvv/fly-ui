@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +23,7 @@ import { SandboxExecutor } from '@main/sandbox/sandboxExecutor'
 import { buildSanitizedEnv, SandboxPolicyEngine } from '@main/sandbox/sandboxPolicy'
 import { runSkillScriptWithFallback } from '@main/sandbox/skillScriptRunner'
 import { loadInstalledSkillPackages } from '@main/skill/skillLoader'
+import { realpathNativeSync } from '@main/utils/pathConfinement'
 import { resources } from '@renderer/i18n'
 
 describe('SandboxPolicyEngine (L0 / L1 / L2 & trustMode Hard Floor)', () => {
@@ -198,11 +206,11 @@ describe('SandboxPolicyEngine (L0 / L1 / L2 & trustMode Hard Floor)', () => {
       platform: 'darwin',
     })
 
-    expect(sanitized.FLY_UI_PROJECT_DIR).toBe(realpathSync(projectDir))
-    expect(sanitized.FLY_UI_SKILL_DIR).toBe(realpathSync(skillDir))
-    expect(sanitized.TMPDIR).toBe(join(realpathSync(rootDir), 'sandbox-tmp'))
-    expect(sanitized.HOME).toBe(join(realpathSync(rootDir), 'sandbox-tmp'))
-    expect(sanitized.PATH).toContain(join(realpathSync(userDataPath), 'runtimes', 'python', 'bin'))
+    expect(sanitized.FLY_UI_PROJECT_DIR).toBe(realpathNativeSync(projectDir))
+    expect(sanitized.FLY_UI_SKILL_DIR).toBe(realpathNativeSync(skillDir))
+    expect(sanitized.TMPDIR).toBe(join(realpathNativeSync(rootDir), 'sandbox-tmp'))
+    expect(sanitized.HOME).toBe(join(realpathNativeSync(rootDir), 'sandbox-tmp'))
+    expect(sanitized.PATH).toContain(join(realpathNativeSync(userDataPath), 'runtimes', 'python', 'bin'))
     expect(sanitized.PATH).not.toContain('/custom/unsafe/bin')
 
     // Zero host secrets
@@ -352,9 +360,9 @@ describe('SandboxExecutor (Real Child Process L1 Isolation, Timeout, 512KB Cap &
     expect(res.ok).toBe(true)
     expect(res.exitCode).toBe(0)
     const parsed = JSON.parse(res.stdout.trim())
-    expect(parsed.cwd).toBe(realpathSync(projectDir))
-    expect(parsed.projectEnv).toBe(realpathSync(projectDir))
-    expect(parsed.skillEnv).toBe(realpathSync(skillDir))
+    expect(parsed.cwd).toBe(realpathNativeSync(projectDir))
+    expect(parsed.projectEnv).toBe(realpathNativeSync(projectDir))
+    expect(parsed.skillEnv).toBe(realpathNativeSync(skillDir))
     expect(parsed.anthropic).toBeNull()
     expect(parsed.openai).toBeNull()
     expect(parsed.gemini).toBeNull()
@@ -729,11 +737,20 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
     const failMgr = new PythonRuntimeManager({ userDataPath: failUserData })
     const failBinDir = join(failMgr.getRuntimeDir(), 'bin')
     mkdirSync(failBinDir, { recursive: true })
-    const failPyPath = join(failBinDir, process.platform === 'win32' ? 'python.exe' : 'python3')
-    writeFileSync(failPyPath, '#!/bin/sh\necho "boom" 1>&2\nexit 1\n', { mode: 0o755 })
+    const isWin = process.platform === 'win32'
+    const failPyPath = join(failBinDir, isWin ? 'python.exe' : 'python3')
+    if (isWin) {
+      copyFileSync(process.execPath, failPyPath)
+    } else {
+      writeFileSync(failPyPath, '#!/bin/sh\necho "boom" 1>&2\nexit 1\n', { mode: 0o755 })
+    }
     writeFileSync(
       join(failMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
-      JSON.stringify({ version: 'mock', sha256: 'abc', executableRelPath: 'bin/python3' }),
+      JSON.stringify({
+        version: 'mock',
+        sha256: 'abc',
+        executableRelPath: isWin ? 'bin/python.exe' : 'bin/python3',
+      }),
       'utf8',
     )
 
@@ -774,22 +791,38 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
     const okMgr = new PythonRuntimeManager({ userDataPath: okUserData })
     const okBinDir = join(okMgr.getRuntimeDir(), 'bin')
     mkdirSync(okBinDir, { recursive: true })
-    const okPyPath = join(okBinDir, process.platform === 'win32' ? 'python.exe' : 'python3')
-    writeFileSync(
-      okPyPath,
-      '#!/bin/sh\nKEY_VAL=$(printenv OPENAI_API_KEY || echo NONE)\necho "PY_L1_RAN:$1:CWD=$(pwd):KEY=$KEY_VAL"\n',
-      { mode: 0o755 },
-    )
+    const okPyPath = join(okBinDir, isWin ? 'python.exe' : 'python3')
+    const okSkillDir = join(rootDir, 'custom-ok-skill')
+    mkdirSync(join(okSkillDir, 'scripts'), { recursive: true })
+    if (isWin) {
+      copyFileSync(process.execPath, okPyPath)
+      writeFileSync(
+        join(okSkillDir, 'scripts', 'search.py'),
+        'console.log("PY_L1_RAN:" + (process.argv[2] ?? "") + ":CWD=" + process.cwd() + ":KEY=" + (process.env.OPENAI_API_KEY || "NONE"))\n',
+        'utf8',
+      )
+    } else {
+      writeFileSync(
+        okPyPath,
+        '#!/bin/sh\nKEY_VAL=$(printenv OPENAI_API_KEY || echo NONE)\necho "PY_L1_RAN:$1:CWD=$(pwd):KEY=$KEY_VAL"\n',
+        { mode: 0o755 },
+      )
+      writeFileSync(join(okSkillDir, 'scripts', 'search.py'), 'print("ok")\n', 'utf8')
+    }
     writeFileSync(
       join(okMgr.getRuntimeDir(), '.flyui-runtime-meta.json'),
-      JSON.stringify({ version: 'mock', sha256: 'abc', executableRelPath: 'bin/python3' }),
+      JSON.stringify({
+        version: 'mock',
+        sha256: 'abc',
+        executableRelPath: isWin ? 'bin/python.exe' : 'bin/python3',
+      }),
       'utf8',
     )
 
     const pyOkRes = await runSkillScriptWithFallback({
       skill: {
         ...uiUxPkg,
-        skillDir: customSkillDir,
+        skillDir: okSkillDir,
       },
       scriptRelPath: 'scripts/search.py',
       args: ['--query', 'editorial'],
@@ -801,7 +834,7 @@ describe('PythonRuntimeManager & Zero-Interruption BM25 / L1 Fallback', () => {
     })
     expect(pyOkRes.ok).toBe(true)
     expect(pyOkRes.mode).toBe('python-l1')
-    expect(pyOkRes.stdout).toContain(`CWD=${realpathSync(projectDir)}`)
+    expect(pyOkRes.stdout).toContain(`CWD=${realpathNativeSync(projectDir)}`)
     expect(pyOkRes.stdout).toContain('KEY=NONE')
   })
 })

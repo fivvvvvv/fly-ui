@@ -97,13 +97,6 @@ function sanitizeHtmlCore(
 
   html = injectProjectTokenStyleIntoHtml(html, tokens)
 
-  if (options.selfContained && !html.includes('data-fly-loc=')) {
-    html = html.replace(
-      /<(h1|h2|p|main|section)\b/i,
-      (_m, tag: string) => `<${tag} data-fly-loc="Generated.tsx:1:2" data-el-kind="text"`,
-    )
-  }
-
   return html
 }
 
@@ -154,15 +147,28 @@ export function sanitizeSourceAssetReferences(
 }
 
 /**
+ * Rewrite root-absolute local app-runtime script/style/asset paths (`src="/src/main.tsx"`,
+ * `href="/src/index.css"`, `src="/assets/foo.png"`) to relative `./...` paths so they resolve
+ * cleanly under `/artboard/<projectId>/<artboardId>/` on the single-origin Preview Engine.
+ */
+export function normalizeAppRuntimeEntryPaths(html: string): string {
+  return html.replace(
+    /(\b(?:src|href)\s*=\s*)(["'])\/((?:src|assets)\/[^"']+|main\.[jt]sx?|index\.css)\2/gi,
+    (_m, prefix: string, quote: string, relTarget: string) => `${prefix}${quote}./${relTarget}${quote}`,
+  )
+}
+
+/**
  * Sanitize an `app-runtime` index.html shell: strip external http(s) scripts/links,
- * neutralize external images/CSS urls, and inject `:root` Project Tokens CSS custom properties
- * while preserving relative module entry scripts (e.g. `./src/main.tsx`).
+ * neutralize external images/CSS urls, normalize root-absolute local entry paths,
+ * and inject `:root` Project Tokens CSS custom properties while preserving relative
+ * module entry scripts (e.g. `./src/main.tsx`).
  */
 export function sanitizeAppRuntimeHtml(
   rawHtml: string,
   tokens: PlaceholderTokensInput,
 ): string {
-  return sanitizeHtmlCore(rawHtml, tokens, { selfContained: false })
+  return normalizeAppRuntimeEntryPaths(sanitizeHtmlCore(rawHtml, tokens, { selfContained: false }))
 }
 
 /**

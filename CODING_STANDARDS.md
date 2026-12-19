@@ -24,6 +24,8 @@
 - **真实模型输出宽容解析与项目干净初始化**：面向 LLM 生成结果的 Zod Schema 对结构与安全边界（路径穿越、合法文件集合、最终十六进制色值）保持强硬，对描述性自然语言字段（如 `direction`、`title`、`variantLabel`）采用安全规范化与截断而非脆性超长拒收，并与 IPC 输入 Schema 上限一致；仅内置首启示例项目物化 Demo **Artboard**，用户新建的独立/挂载项目一律零历史残留，切项目时异步会话拉取前必须同步清空旧态并加序号防竞态。
 - **通用工具去重与领域解耦**：`src/main/utils/` 等通用基础设施模块禁止耦合具体业务域错误码（如 `INVALID_SKILL`）；安全解压、后台任务 `AbortController` 生命周期及多协议分发骨架应抽离复用，避免跨文件重复实现。
 - **弹性工具栏防折行与滚动列防挤压**：横向工具栏（**Prismatic Composer**、**Artboard** 顶栏）须显式约束长标签 `ellipsis` 与按钮 `white-space: nowrap; flex-shrink: 0;`，滚动列容器子卡片（如 `.flow-feed > *`）设置 `flex-shrink: 0` 防止纵向压扁。
+- **React 托管 DOM 零破坏性乐观更新**：预览桥（[flyPreviewBridge.ts](src/main/preview/flyPreviewBridge.ts)）对 React 托管元素执行 0ms 乐观文案更新或回退时，禁止调用 `textContent =`、`removeChild` 或 `cloneNode` 替换子节点，只允许就地修改现有 `Text.nodeValue`，确保 Vite HMR / React Fast Refresh 协调时绝不抛出 `NotFoundError: removeChild`。
+- **跨平台短路径原生展开与 `app-runtime` 入口防白屏**：主进程涉及 Vite `fs.allow`、子路径围栏与工作区真实路径解析时统一使用 `realpathNativeSync`（优先 `realpathSync.native`）展开 Windows 8.3 短路径（如 `RUNNER~1`）；`app-runtime` 的 `index.html` 入口路径须在写盘与预览服务双层规整根绝对路径 `/src/...` 为 `./src/...`，并在 Stage 2 前置校验相对 `import` 文件完整性，杜绝白屏产物落盘。
 - **高帧频手势与静止零功耗**：舞台平移缩放、**Artboard** 拖拽、`Prismatic Composer` 指针流光跟踪与数值滑块 Scrub 只在手势期间通过 `rAF` 节流更新 DOM/本地态，持久化 IPC 收敛在 `mouseup`/`pointerup` 单次提交；非运行态下禁止常驻循环动画（严格 `0fps`）。
 - **事件生命周期与未保存草稿保护**：
   - 全局 `Escape`、空格抓手等快捷键需显式处理与 Radix `Dialog`/浮层、`input`/`textarea`、以及嵌套 `iframe` 焦点之间的优先级和状态竞争（如捕获阶段拦截与 `window.blur` 复位，防止关闭弹窗时误清空背景画布选中，或切窗后舞台永久锁死抓手）；

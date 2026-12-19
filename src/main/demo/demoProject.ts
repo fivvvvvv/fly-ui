@@ -21,7 +21,6 @@ function buildEditorialHtml(opts: {
   metricLabel: string
   metricVal: string
   metricSub: string
-  sourceFile: string
 }): string {
   const isDark = opts.theme === 'dark'
   const bg = isDark ? '#111215' : '#FAF9F6'
@@ -29,7 +28,6 @@ function buildEditorialHtml(opts: {
   const border = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(20,20,19,0.11)'
   const cardBg = isDark ? 'rgba(255,255,255,0.035)' : 'rgba(20,20,19,0.03)'
   const tabBg = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(20,20,19,0.06)'
-  const prefix = opts.sourceFile
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -203,9 +201,9 @@ function buildEditorialHtml(opts: {
 </head>
 <body>
   <header class="demo-nav">
-    <div class="demo-brand" data-fly-loc="${prefix}:12:4" data-el-kind="text">
+    <div class="demo-brand">
       <span class="demo-brand-mark"></span>
-      <span class="editable-text">Kino Studio</span>
+      <span>Kino Studio</span>
     </div>
     <nav class="demo-nav-links">
       <a href="#workflow">工作流</a>
@@ -215,21 +213,21 @@ function buildEditorialHtml(opts: {
   </header>
 
   <main class="demo-hero">
-    <div class="demo-kicker" data-fly-loc="${prefix}:21:6" data-el-kind="text">
-      <span class="editable-text">${opts.badge}</span>
+    <div class="demo-kicker">
+      ${opts.badge}
     </div>
-    <h1 class="demo-h1" data-fly-loc="${prefix}:26:6" data-el-kind="text">
-      <span class="editable-text">${opts.title}</span>
+    <h1 class="demo-h1">
+      ${opts.title}
     </h1>
-    <p class="demo-lead" data-fly-loc="${prefix}:31:6" data-el-kind="text">
-      <span class="editable-text">${opts.lead}</span>
+    <p class="demo-lead">
+      ${opts.lead}
     </p>
     <div class="demo-cta-row">
-      <button class="demo-btn-main" id="ctaMainBtn" data-fly-loc="${prefix}:38:8" data-el-kind="button">
-        <span class="editable-text">${opts.primaryCta}</span>
+      <button class="demo-btn-main" id="ctaMainBtn">
+        ${opts.primaryCta}
       </button>
-      <button class="demo-btn-sec" id="ctaSecBtn" data-fly-loc="${prefix}:43:8" data-el-kind="button">
-        <span class="editable-text">${opts.secondaryCta}</span>
+      <button class="demo-btn-sec" id="ctaSecBtn">
+        ${opts.secondaryCta}
       </button>
     </div>
 
@@ -240,14 +238,14 @@ function buildEditorialHtml(opts: {
     </div>
 
     <div class="demo-grid">
-      <div class="demo-card" data-fly-loc="${prefix}:52:6" data-el-kind="dynamic" data-expr="${opts.dynamicExpr}">
+      <div class="demo-card" data-el-kind="dynamic" data-expr="${opts.dynamicExpr}">
         <div class="demo-card-label">动态表达式节点 · ${opts.dynamicExpr}</div>
         <div class="demo-card-val" id="metricValA">${opts.dynamicVal}</div>
         <div class="demo-card-sub" id="metricSubA">${opts.dynamicSub}</div>
       </div>
-      <div class="demo-card" data-fly-loc="${prefix}:58:6" data-el-kind="text">
+      <div class="demo-card">
         <div class="demo-card-label">${opts.metricLabel}</div>
-        <div class="demo-card-val" id="metricValB"><span class="editable-text">${opts.metricVal}</span></div>
+        <div class="demo-card-val" id="metricValB">${opts.metricVal}</div>
         <div class="demo-card-sub" id="metricSubB">${opts.metricSub}</div>
       </div>
     </div>
@@ -275,8 +273,7 @@ function buildEditorialHtml(opts: {
           document.getElementById('metricValA').textContent = d.aVal;
           document.getElementById('metricSubA').textContent = d.aSub;
           var bEl = document.getElementById('metricValB');
-          var span = bEl.querySelector('.editable-text');
-          if (span) span.textContent = d.bVal; else bEl.textContent = d.bVal;
+          if (bEl) bEl.textContent = d.bVal;
           document.getElementById('metricSubB').textContent = d.bSub;
           document.getElementById('audioSampleBadge').textContent = d.badge;
         });
@@ -295,7 +292,6 @@ function buildEditorialHtml(opts: {
 }
 
 function buildCompactSpecHtml(): string {
-  const prefix = 'PricingMatrix.tsx'
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -339,8 +335,8 @@ function buildCompactSpecHtml(): string {
   <div class="wrap">
     <div class="head">
       <div>
-        <div class="eyebrow" data-fly-loc="${prefix}:14:6" data-el-kind="text"><span class="editable-text">Modular Licensing · 独立授权</span></div>
-        <h2 class="title" data-fly-loc="${prefix}:18:6" data-el-kind="text"><span class="editable-text">一次买断，终身本地无损制作</span></h2>
+        <div class="eyebrow">Modular Licensing · 独立授权</div>
+        <h2 class="title">一次买断，终身本地无损制作</h2>
       </div>
       <div class="cycle-toggle">
         <button class="cycle-btn active" type="button" data-cycle="buyout">买断制</button>
@@ -350,23 +346,23 @@ function buildCompactSpecHtml(): string {
     <div class="tiers">
       <div class="tier">
         <div class="tier-name"><span>Indie Creator</span></div>
-        <div class="price" id="priceA" data-fly-loc="${prefix}:28:8" data-el-kind="text"><span class="editable-text">$79</span></div>
+        <div class="price" id="priceA">$79</div>
         <ul class="features">
           <li>✓ 无限本地多轨剪辑</li>
           <li>✓ EBU R128 自动响度校准</li>
           <li>✓ CoreAudio 极低延迟输出</li>
         </ul>
-        <button class="cta" type="button" data-fly-loc="${prefix}:34:8" data-el-kind="button"><span class="editable-text">选择个人版</span></button>
+        <button class="cta" type="button">选择个人版</button>
       </div>
       <div class="tier featured">
         <div class="tier-name"><span>Mastering Pro</span><span class="badge">推荐</span></div>
-        <div class="price" id="priceB" data-fly-loc="${prefix}:42:8" data-el-kind="dynamic" data-expr="{pricing.pro}">$149</div>
+        <div class="price" id="priceB" data-el-kind="dynamic" data-expr="{pricing.pro}">$149</div>
         <ul class="features">
           <li>✓ 包含个人版全部能力</li>
           <li>✓ 神经声学 AI 降噪与母带对比</li>
           <li>✓ 96 kHz / 32-bit 批量导出</li>
         </ul>
-        <button class="cta" type="button" data-fly-loc="${prefix}:48:8" data-el-kind="button"><span class="editable-text">升级 Pro 工作站</span></button>
+        <button class="cta" type="button">升级 Pro 工作站</button>
       </div>
     </div>
   </div>
@@ -376,7 +372,7 @@ function buildCompactSpecHtml(): string {
         document.querySelectorAll('.cycle-btn').forEach(function (b) { b.classList.remove('active'); });
         btn.classList.add('active');
         var isStudio = btn.getAttribute('data-cycle') === 'studio';
-        var pA = document.querySelector('#priceA .editable-text');
+        var pA = document.getElementById('priceA');
         if (pA) pA.textContent = isStudio ? '$199' : '$79';
         document.getElementById('priceB').textContent = isStudio ? '$349' : '$149';
       });
@@ -404,7 +400,6 @@ export function createDemoArtboards(projectId = DEMO_PROJECT_ID): DemoArtboardBu
     metricLabel: '实时声学引擎',
     metricVal: '0.8 ms',
     metricSub: '本地 CoreAudio 零云端延迟',
-    sourceFile: 'Hero.tsx',
   })
 
   const html2 = buildEditorialHtml({
@@ -420,7 +415,6 @@ export function createDemoArtboards(projectId = DEMO_PROJECT_ID): DemoArtboardBu
     metricLabel: '多轨母带导出',
     metricVal: '96 kHz',
     metricSub: '32-bit 浮点无损音频',
-    sourceFile: 'HeroDark.tsx',
   })
 
   const html3 = buildCompactSpecHtml()

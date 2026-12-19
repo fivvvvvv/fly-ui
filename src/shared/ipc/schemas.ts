@@ -257,24 +257,75 @@ export const RollbackSnapshotInputSchema = z.object({
   snapshotId: z.string().trim().min(1),
 })
 
+const SpacingSideValueSchema = z.number().min(0).max(240)
+const BoxSpacingPatchSchema = z.union([
+  SpacingSideValueSchema,
+  z.object({
+    top: SpacingSideValueSchema.optional(),
+    right: SpacingSideValueSchema.optional(),
+    bottom: SpacingSideValueSchema.optional(),
+    left: SpacingSideValueSchema.optional(),
+  }),
+])
+
+export const CreateSnapshotInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  label: z.string().trim().min(1).max(120).optional(),
+  labelEn: z.string().trim().min(1).max(120).optional(),
+  reason: z.string().trim().min(1).max(120).optional(),
+})
+
 export const PatchElementInputSchema = z.object({
   projectId: z.string().trim().min(1),
   artboardId: z.string().trim().min(1),
   loc: z.string().trim().min(1),
   patch: z.object({
-    text: z.string().optional(),
-    color: z.string().optional(),
-    backgroundColor: z.string().optional(),
+    text: z.string().max(20000).optional(),
+    color: z.string().trim().min(1).max(64).optional(),
+    backgroundColor: z.string().trim().min(1).max(64).optional(),
+    fontFamily: z.string().trim().min(1).max(200).optional(),
+    fontWeight: z.union([z.string().trim().min(1).max(32), z.number().int().min(100).max(950)]).optional(),
     fontSize: z.number().min(8).max(160).optional(),
-    borderRadius: z.number().min(0).max(120).optional(),
-    padding: z.number().min(0).max(120).optional(),
+    padding: BoxSpacingPatchSchema.optional(),
+    margin: BoxSpacingPatchSchema.optional(),
+    borderRadius: z.number().min(0).max(160).optional(),
+    boxShadow: z.string().trim().min(1).max(200).optional(),
+    borderWidth: z.number().min(0).max(48).optional(),
+    borderColor: z.string().trim().min(1).max(64).optional(),
+    imageSrc: z.string().trim().min(1).max(500).optional(),
   }),
+})
+
+export const RestoreSourceInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  relPath: z.string().trim().min(1).max(500),
+  content: z.string().max(2_000_000),
+  focusLoc: z.string().trim().min(1).max(500).optional(),
+})
+
+export const ReadSourceContextInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  loc: z.string().trim().min(1).max(500),
+  contextLines: z.number().int().min(0).max(100).default(12),
+})
+
+export const RegionSummarySchema = z.object({
+  count: z.number().int().min(1).max(500),
+  relPath: z.string().trim().min(1).max(300).optional(),
+  startLine: z.number().int().min(1).optional(),
+  endLine: z.number().int().min(1).optional(),
+  label: z.string().trim().min(1).max(300).optional(),
 })
 
 export const SelectAreaForAiInputSchema = z.object({
   projectId: z.string().trim().min(1),
   artboardId: z.string().trim().min(1),
   loc: z.string().trim().min(1),
+  locs: z.array(z.string().trim().min(1)).max(100).optional(),
+  regionSummary: RegionSummarySchema.optional(),
   instruction: z.string().trim().min(1).max(2000),
 })
 

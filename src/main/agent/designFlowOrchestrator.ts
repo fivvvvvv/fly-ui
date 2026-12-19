@@ -6,11 +6,21 @@ import type {
   AgentPhaseStep,
   AgentStreamEvent,
   ArtifactEngineChoice,
+  ArtifactTier,
   DesignBriefDraft,
   ProjectMeta,
   PromptAttachmentInput,
+  RegionSelectionSummary,
 } from '@shared/types/domain'
 import { mergeProjectTokens, resolveDefaultArtifactEngine } from '@shared/utils/workbenchMath'
+import {
+  applyScopedSourcePatches,
+  extractScopedIterationContext,
+  type ScopedIterationContext,
+  type ScopedSourcePatchItem,
+  validateArtboardSourceSyntax,
+} from '../ast/scopedSourcePatcher'
+import { resolveConfinedArtboardSourceFile } from '../ast/sourceContextReader'
 import { ModelAdapterError } from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { LlmContentPart } from '../model/types'
@@ -22,6 +32,7 @@ import { SandboxExecutor } from '../sandbox/sandboxExecutor'
 import { isPathWithin, SandboxPolicyEngine } from '../sandbox/sandboxPolicy'
 import { runBuiltinBm25Search, runSkillScriptWithFallback } from '../sandbox/skillScriptRunner'
 import { loadInstalledSkillPackages, type LoadedSkillPackage } from '../skill/skillLoader'
+import { normalizeSafeRelativePath } from '../storage/casSnapshotStore'
 import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import {
@@ -30,6 +41,7 @@ import {
   parseWriteArtboardFilesToolArgs,
   type StagedArtboardItem,
 } from './artifactAssembler'
+import { sanitizeSelfContainedHtml, sanitizeSourceAssetReferences } from './htmlSanitizer'
 import { type ReActToolHandler, runBoundedReActLoop } from './reactLoop'
 import {
   DesignBriefDraftSchema,
@@ -82,7 +94,60 @@ export interface Stage2RunParams {
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
+  targetLocs?: string[]
+  regionSummary?: RegionSelectionSummary
   signal: AbortSignal
+}
+
+function tryParseToolJson(val: unknown): unknown {
+  if (typeof val !== 'string') return val
+  const trimmed = val.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return val
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return val
+  }
+}
+
+function extractRawFilesFromWriteArgs(args: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {}
+  const collectFileMap = (raw: unknown): void => {
+    const parsed = tryParseToolJson(raw)
+    if (!parsed) return
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as { path?: string; relativePath?: string; content?: unknown }
+        const p = (rec.path ?? rec.relativePath ?? '').trim()
+        if (p && typeof rec.content === 'string') {
+          out[p] = rec.content
+        }
+      }
+      return
+    }
+    if (typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          out[k.trim()] = v
+        }
+      }
+    }
+  }
+
+  const artboardsVal = tryParseToolJson(args.artboards)
+  if (Array.isArray(artboardsVal) && artboardsVal.length > 0) {
+    const first = artboardsVal[0] as { files?: unknown; html?: unknown }
+    if (first?.files) collectFileMap(first.files)
+    if (typeof first?.html === 'string' && !out['index.html']) {
+      out['index.html'] = first.html
+    }
+  }
+  if (args.files) collectFileMap(args.files)
+  if (typeof args.html === 'string' && Object.keys(out).length === 0) {
+    out['index.html'] = args.html
+  }
+  return out
 }
 
 export class DesignFlowOrchestrator {
@@ -609,6 +674,11 @@ export class DesignFlowOrchestrator {
     const targetArtboardId =
       params.targetArtboardId ?? brief?.targetArtboardId ?? undefined
     const targetLoc = params.targetLoc ?? brief?.targetLoc ?? undefined
+    const effectiveLocs = [
+      ...(params.targetLocs ?? []),
+      ...(targetLoc ? [targetLoc] : []),
+    ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+    const isScopedIteration = targetMode === 'iterate' && effectiveLocs.length > 0
 
     const effectiveAccent =
       params.accent ?? brief?.accent ?? (isReset ? skillDefaults.accent : project.tokens.accent) ?? '#2563EB'
@@ -695,12 +765,174 @@ export class DesignFlowOrchestrator {
 
     const stagedFiles: StagedArtboardItem[] = []
     let lastSecurityOrValidationError: Error | null = null
+    let summaryFromPatchToolZh: string | undefined
+    let summaryFromPatchToolEn: string | undefined
+    const touchedRelPathsForInvalidate = new Set<string>()
+
+    let targetEntry: ReturnType<ProjectWorkspaceStore['listArtboards']>[number] | undefined
+    let targetAbDir = ''
+    let existingDiskTextFiles: Record<string, string> = {}
+    let scopedContext: ScopedIterationContext | null = null
+    let targetContextSnippet = ''
+    let targetTierHint = ''
+
+    if (targetMode === 'iterate') {
+      const existing = this.deps.workspaceStore.listArtboards(params.projectId)
+      targetEntry = existing.find((e) => e.artboard.id === targetArtboardId) ?? existing[0]
+      if (targetEntry) {
+        targetTierHint = targetEntry.artboard.artifactTier ?? 'static'
+        targetAbDir =
+          targetEntry.artboardDir ??
+          this.deps.workspaceStore.getArtboardDir(params.projectId, targetEntry.artboard.id)
+        const diskFiles = this.deps.workspaceStore.readArtboardFiles(
+          params.projectId,
+          targetEntry.artboard.id,
+        )
+        for (const [rel, buf] of Object.entries(diskFiles)) {
+          existingDiskTextFiles[rel] = buf.toString('utf8')
+        }
+        if (Object.keys(existingDiskTextFiles).length === 0 && targetEntry.html) {
+          existingDiskTextFiles = { 'index.html': targetEntry.html }
+        }
+
+        if (isScopedIteration) {
+          scopedContext = extractScopedIterationContext({
+            artboardDir: targetAbDir,
+            fallbackHtml: targetEntry.html,
+            locs: effectiveLocs,
+            contextLines: 20,
+          })
+          targetContextSnippet = scopedContext.promptBlock
+        } else {
+          const fileEntries = Object.entries(diskFiles).sort(([a], [b]) => a.localeCompare(b))
+          if (fileEntries.length > 0) {
+            let budget = 24_000
+            const parts: string[] = []
+            for (const [relPath, buf] of fileEntries) {
+              if (budget <= 0) break
+              const chunk = buf.toString('utf8').slice(0, budget)
+              budget -= chunk.length
+              parts.push(`--- FILE: ${relPath} ---\n${chunk}`)
+            }
+            targetContextSnippet = parts.join('\n\n')
+          } else {
+            targetContextSnippet = targetEntry.html.slice(0, 12000)
+          }
+        }
+      }
+    }
+
+    const allowedScopedRelPaths = new Set(scopedContext?.matchedRelPaths ?? [])
+    const targetTierResolved: ArtifactTier =
+      targetEntry?.artboard.artifactTier ??
+      (effectiveArtifactEngine === 'app-runtime' ? 'app-runtime' : 'static')
+
+    const stageScopedMergedFiles = (
+      mergedFiles: Record<string, string>,
+      touchedPaths: string[],
+    ): void => {
+      const sanitizedFiles: Record<string, string> = {}
+      for (const [rel, content] of Object.entries(mergedFiles)) {
+        if (touchedPaths.includes(rel)) {
+          const lower = rel.toLowerCase()
+          const next =
+            targetTierResolved === 'static' && (lower === 'index.html' || lower.endsWith('.html'))
+              ? sanitizeSelfContainedHtml(content, effectiveProjectTokens)
+              : /\.(?:tsx|ts|jsx|js|mts|mjs|css|html|htm|svg)$/i.test(lower)
+                ? sanitizeSourceAssetReferences(content, effectiveProjectTokens)
+                : content
+          sanitizedFiles[rel] = next
+          touchedRelPathsForInvalidate.add(rel)
+        } else {
+          sanitizedFiles[rel] = content
+        }
+      }
+
+      stagedFiles.length = 0
+      stagedFiles.push({
+        title: targetEntry?.artboard.title ?? '局部迭代画框',
+        titleEn: targetEntry?.artboard.titleEn ?? 'Scoped Iterated Artboard',
+        variantLabel: targetEntry?.artboard.variantLabel,
+        themeMode: targetEntry?.artboard.themeMode ?? 'light',
+        artifactTier: targetTierResolved,
+        html: sanitizedFiles['index.html'] ?? targetEntry?.html ?? '',
+        files: sanitizedFiles,
+      })
+    }
+
+    const patchArtboardSourceTool: ReActToolHandler = {
+      definition: {
+        name: 'patch_artboard_source',
+        description:
+          'Surgically patch 1..N matched files inside the target Artboard by replacing exact targetText anchors with replacementText. Validates path confinement and HTML/TSX syntax before staging, leaving untouched files 100% preserved.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            patches: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  filePath: {
+                    type: 'string',
+                    description: 'Safe relative path inside the Artboard (e.g. src/App.tsx)',
+                  },
+                  targetText: {
+                    type: 'string',
+                    description: 'Exact existing source lines in the file to replace',
+                  },
+                  replacementText: {
+                    type: 'string',
+                    description: 'Replacement source text',
+                  },
+                },
+                required: ['filePath', 'targetText', 'replacementText'],
+              },
+            },
+            summary: { type: 'string' },
+            summaryEn: { type: 'string' },
+          },
+          required: ['patches'],
+        },
+      },
+      execute: async (args) => {
+        try {
+          const rawPatches = tryParseToolJson(args.patches) as ScopedSourcePatchItem[]
+          const result = applyScopedSourcePatches({
+            currentFiles: existingDiskTextFiles,
+            patches: rawPatches,
+            artboardDir: targetAbDir || undefined,
+            allowedRelPaths: allowedScopedRelPaths,
+          })
+          if (typeof args.summary === 'string') summaryFromPatchToolZh = args.summary
+          if (typeof args.summaryEn === 'string') summaryFromPatchToolEn = args.summaryEn
+          stageScopedMergedFiles(result.nextFiles, result.touchedPaths)
+          lastSecurityOrValidationError = null
+          return JSON.stringify({
+            ok: true,
+            patchedFiles: result.touchedPaths,
+            stagedCount: stagedFiles.length,
+          })
+        } catch (err) {
+          const errorObj = err instanceof Error ? err : new Error(String(err))
+          lastSecurityOrValidationError = errorObj
+          if (errorObj.message.includes(ERROR_CODES.SECURITY_VIOLATION)) {
+            stagedFiles.length = 0
+          }
+          return JSON.stringify({
+            ok: false,
+            error: errorObj.message,
+          })
+        }
+      },
+    }
 
     const writeArtboardTool: ReActToolHandler = {
       definition: {
         name: 'write_artboard_files',
-        description:
-          'Write 1..3 Artboards (single-file static HTML, multi-file React+Tailwind+Lucide app-runtime, or non-web source-tree files) into the project staging buffer. Rejects any path traversal or absolute path.',
+        description: isScopedIteration
+          ? 'Controlled merge-only fallback for Scoped Iteration: updates ONLY matched file(s) with full replacement content without deleting or overwriting untouched files.'
+          : 'Write 1..3 Artboards (single-file static HTML, multi-file React+Tailwind+Lucide app-runtime, or non-web source-tree files) into the project staging buffer. Rejects any path traversal or absolute path.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -750,6 +982,46 @@ export class DesignFlowOrchestrator {
       },
       execute: async (args) => {
         try {
+          if (isScopedIteration && Object.keys(existingDiskTextFiles).length > 0) {
+            const rawFallbackFiles = extractRawFilesFromWriteArgs(args)
+            const entries = Object.entries(rawFallbackFiles)
+            if (entries.length === 0) {
+              throw new Error(
+                `${ERROR_CODES.INVALID_PAYLOAD}: Scoped fallback write_artboard_files requires non-empty files`,
+              )
+            }
+            const merged = { ...existingDiskTextFiles }
+            const touched: string[] = []
+            for (const [rawPath, content] of entries) {
+              const safeRel = normalizeSafeRelativePath(rawPath)
+              const relPath = targetAbDir
+                ? resolveConfinedArtboardSourceFile(targetAbDir, safeRel).relPath
+                : safeRel
+              if (allowedScopedRelPaths.size > 0 && !allowedScopedRelPaths.has(relPath)) {
+                throw new Error(
+                  `${ERROR_CODES.SECURITY_VIOLATION}: File "${relPath}" is outside matched scoped files (${[...allowedScopedRelPaths].join(', ')})`,
+                )
+              }
+              const syntax = validateArtboardSourceSyntax(relPath, content)
+              if (!syntax.ok) {
+                throw new Error(
+                  `${ERROR_CODES.INVALID_PAYLOAD}: Syntax validation failed for "${relPath}": ${syntax.error ?? 'invalid syntax'}`,
+                )
+              }
+              merged[relPath] = content
+              touched.push(relPath)
+            }
+            stageScopedMergedFiles(merged, touched)
+            lastSecurityOrValidationError = null
+            return JSON.stringify({
+              ok: true,
+              stagedCount: stagedFiles.length,
+              requiredCount: 1,
+              remainingCount: 0,
+              mergedFiles: touched,
+            })
+          }
+
           const parsedItems = parseWriteArtboardFilesToolArgs(args, effectiveProjectTokens, {
             requestedEngine: effectiveArtifactEngine,
           })
@@ -803,35 +1075,6 @@ export class DesignFlowOrchestrator {
       includeShellCommand: false,
     })
 
-    let targetContextSnippet = ''
-    let targetTierHint = ''
-    if (targetMode === 'iterate') {
-      const existing = this.deps.workspaceStore.listArtboards(params.projectId)
-      const targetEntry =
-        existing.find((e) => e.artboard.id === targetArtboardId) ?? existing[0]
-      if (targetEntry) {
-        targetTierHint = targetEntry.artboard.artifactTier ?? 'static'
-        const diskFiles = this.deps.workspaceStore.readArtboardFiles(
-          params.projectId,
-          targetEntry.artboard.id,
-        )
-        const fileEntries = Object.entries(diskFiles).sort(([a], [b]) => a.localeCompare(b))
-        if (fileEntries.length > 0) {
-          let budget = 24_000
-          const parts: string[] = []
-          for (const [relPath, buf] of fileEntries) {
-            if (budget <= 0) break
-            const chunk = buf.toString('utf8').slice(0, budget)
-            budget -= chunk.length
-            parts.push(`--- FILE: ${relPath} ---\n${chunk}`)
-          }
-          targetContextSnippet = parts.join('\n\n')
-        } else {
-          targetContextSnippet = targetEntry.html.slice(0, 12000)
-        }
-      }
-    }
-
     const engineRequirementBlock =
       effectiveArtifactEngine === 'app-runtime'
         ? [
@@ -839,7 +1082,7 @@ export class DesignFlowOrchestrator {
             '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
             '- Fly-UI automatically scaffolds `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, interactive React state (filters, tabs, toggles, mini-interactions), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
             '- Import icons offline from `lucide-react` (only real Lucide icon names); do NOT reference external http(s) scripts, CDNs, or external image URLs.',
-            '- Include `data-fly-loc="App.tsx:<line>:1"` and `data-el-kind="text|button|container"` with `<span className="editable-text">...</span>` on key headings and CTAs.',
+            '- Write clean standard React + Tailwind JSX without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
           ].join('\n')
         : effectiveArtifactEngine === 'static'
           ? [
@@ -847,7 +1090,7 @@ export class DesignFlowOrchestrator {
               '- Zero external http/https <script>, <link>, or <img> dependencies.',
               '- Inline <style> binding CSS custom properties: --proj-accent, --proj-radius, --proj-font.',
               '- Inline <svg> graphics where icons/illustrations are used.',
-              '- Meaningful data-fly-loc="..." and data-el-kind="text|button|container" attributes with <span class="editable-text">...</span> on key headings/CTAs.',
+              '- Write clean semantic HTML without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
             ].join('\n')
           : [
               'ARTIFACT ENGINE: auto (choose the best fit for the user prompt & repo):',
@@ -878,26 +1121,32 @@ export class DesignFlowOrchestrator {
       `Project Tokens: ${JSON.stringify(effectiveProjectTokens)}.`,
       ...briefSpecLines,
       brief?.visionSummary ? `Visual Reference Notes: ${brief.visionSummary}` : '',
-      targetMode === 'iterate'
-        ? `ITERATE MODE (tier=${targetTierHint || effectiveArtifactEngine}): Update the existing Artboard${targetLoc ? ` focusing on data-fly-loc="${targetLoc}"` : ''}. Existing Artboard Source:\n${targetContextSnippet}`
-        : `NEW ARTBOARD MODE: Generate ALL ${effectiveVariantCount} cohesive, distinct Artboard(s) (item 1 primary, items 2..${effectiveVariantCount} Variants) with complete, richly interactive multi-section UI. NEVER write a placeholder, stub, or single-element skeleton.`,
+      isScopedIteration
+        ? `ITERATE MODE (SCOPED ITERATION, tier=${targetTierHint || effectiveArtifactEngine}): Surgically edit ONLY the targeted region (${effectiveLocs.join(', ')})${params.regionSummary ? ` [${params.regionSummary.count} element(s)]` : ''}. Scoped Source Context:\n${targetContextSnippet}`
+        : targetMode === 'iterate'
+          ? `ITERATE MODE (tier=${targetTierHint || effectiveArtifactEngine}): Update the existing Artboard${targetLoc ? ` focusing on data-fly-loc="${targetLoc}"` : ''}. Existing Artboard Source:\n${targetContextSnippet}`
+          : `NEW ARTBOARD MODE: Generate ALL ${effectiveVariantCount} cohesive, distinct Artboard(s) (item 1 primary, items 2..${effectiveVariantCount} Variants) with complete, richly interactive multi-section UI. NEVER write a placeholder, stub, or single-element skeleton.`,
       engineRequirementBlock,
-      `Call write_artboard_files immediately in your first turn with all ${targetMode === 'iterate' ? 1 : effectiveVariantCount} complete Artboard(s) ({ artboards: [...] }) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.`,
+      isScopedIteration
+        ? 'Call `patch_artboard_source` immediately with `{ patches: [{ filePath, targetText, replacementText }] }` to patch 1..N matched files cleanly without modifying untouched lines or files. Only if a complex cross-line rewrite prevents exact anchor matching, fall back to `write_artboard_files` with ONLY the modified matched file(s) (never delete or overwrite untouched files).'
+        : `Call write_artboard_files immediately in your first turn with all ${targetMode === 'iterate' ? 1 : effectiveVariantCount} complete Artboard(s) ({ artboards: [...] }) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.`,
     ]
       .filter(Boolean)
       .join('\n')
 
     const userPrompt = params.prompt ?? brief?.prompt ?? 'Generate high-craft UI Artboards'
 
-    const stage2RoleSlot: ModelRoleSlot =
-      targetMode === 'iterate' && targetLoc ? 'fast' : 'architect'
+    const stage2RoleSlot: ModelRoleSlot = isScopedIteration ? 'fast' : 'architect'
+    const stage2Tools: ReActToolHandler[] = isScopedIteration
+      ? [patchArtboardSourceTool, writeArtboardTool, ...baseTools]
+      : [writeArtboardTool, ...baseTools]
     let lastProgressEmitMs = 0
     const reactResult = await runBoundedReActLoop({
       modelRouter: this.deps.modelRouter,
       roleSlot: stage2RoleSlot,
       systemPrompt: stage2SystemPrompt,
       initialMessages: [{ role: 'user', content: userPrompt }],
-      tools: [writeArtboardTool, ...baseTools],
+      tools: stage2Tools,
       maxSteps: 6,
       stepTimeoutMs: 120_000,
       maxTokens: 16_384,
@@ -940,8 +1189,8 @@ export class DesignFlowOrchestrator {
     }
 
     let finalItems: StagedArtboardItem[] = [...stagedFiles]
-    let summaryZh: string | undefined
-    let summaryEn: string | undefined
+    let summaryZh: string | undefined = summaryFromPatchToolZh
+    let summaryEn: string | undefined = summaryFromPatchToolEn
 
     if (reactResult.text.trim()) {
       try {
@@ -949,6 +1198,9 @@ export class DesignFlowOrchestrator {
         if (typeof parsed.summary === 'string') summaryZh = parsed.summary
         if (typeof parsed.summaryEn === 'string') summaryEn = parsed.summaryEn
         if (finalItems.length === 0) {
+          if (isScopedIteration && lastSecurityOrValidationError) {
+            throw lastSecurityOrValidationError
+          }
           const validated = Stage2OutputSchema.parse(parsed)
           const assembledItems = validated.artboards
             .slice(0, effectiveVariantCount)
@@ -1015,6 +1267,13 @@ export class DesignFlowOrchestrator {
     })
 
     syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
+    if (committed.iteratedArtboardId) {
+      this.deps.previewServer.invalidateArtboardFiles?.(
+        params.projectId,
+        committed.iteratedArtboardId,
+        touchedRelPathsForInvalidate.size > 0 ? [...touchedRelPathsForInvalidate] : undefined,
+      )
+    }
 
     const doneMessage =
       summaryZh ??

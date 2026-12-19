@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { extname, join, posix } from 'node:path'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import type { ArtifactEngineChoice, ArtifactTier, ProjectTokens } from '@shared/types/domain'
 import { resolvePreviewRuntimeBase } from '../preview/previewRuntimeBase'
@@ -471,9 +471,45 @@ const APP_RUNTIME_SCAFFOLD_PATHS = new Set([
 const TRIVIAL_SINGLE_ELEMENT_JSX_RE =
   /return\s*\(?\s*<(div|main|section|header|h1|h2|p|span)\b[^>]*>[^<>]{0,80}<\/\1>\s*;?\s*\)?/i
 
+const RELATIVE_IMPORT_RE =
+  /(?:^|[\r\n;])\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]/g
+
+const RESOLVABLE_MODULE_EXTS = ['', '.tsx', '.ts', '.jsx', '.js', '.mts', '.mjs', '.json', '.css']
+
+function findMissingRelativeImports(files: Record<string, string>): string[] {
+  const normalizedKeys = new Set(Object.keys(files).map((k) => k.replace(/\\/g, '/')))
+  const missing: string[] = []
+
+  for (const [relPath, source] of Object.entries(files)) {
+    if (!/\.(?:tsx|ts|jsx|js|mts|mjs)$/i.test(relPath)) continue
+    const cleanRel = relPath.replace(/\\/g, '/')
+    const dir = posix.dirname(cleanRel)
+    RELATIVE_IMPORT_RE.lastIndex = 0
+    for (let m = RELATIVE_IMPORT_RE.exec(source); m !== null; m = RELATIVE_IMPORT_RE.exec(source)) {
+      const rawSpec = m[1].split('?')[0]?.split('#')[0] ?? ''
+      if (!rawSpec.startsWith('.')) continue
+      const resolvedBase = posix.normalize(dir === '.' ? rawSpec : posix.join(dir, rawSpec))
+      if (resolvedBase.startsWith('..')) continue
+      const candidates = [
+        ...RESOLVABLE_MODULE_EXTS.map((ext) => `${resolvedBase}${ext}`),
+        `${resolvedBase}/index.tsx`,
+        `${resolvedBase}/index.ts`,
+        `${resolvedBase}/index.jsx`,
+        `${resolvedBase}/index.js`,
+      ]
+      if (!candidates.some((cand) => normalizedKeys.has(cand))) {
+        if (!missing.includes(resolvedBase)) {
+          missing.push(resolvedBase)
+        }
+      }
+    }
+  }
+  return missing
+}
+
 /**
- * Detect blank/placeholder stub Artboards generated in `new` mode so Stage 2
- * rejects empty whiteboards instead of persisting them as DONE.
+ * Detect blank/placeholder stub Artboards or broken relative imports generated in `new` mode
+ * so Stage 2 rejects incomplete builds instead of persisting white-screen Artboards as DONE.
  */
 export function detectStubArtboardIssue(
   item: StagedArtboardItem,
@@ -500,6 +536,10 @@ export function detectStubArtboardIssue(
       ) {
         return `Artboard "${item.title}" contains only a minimal placeholder/stub (${source.length} chars). Write a complete, interactive multi-section React + Tailwind UI implementing the Design Brief.`
       }
+    }
+    const missingImports = findMissingRelativeImports(files)
+    if (missingImports.length > 0) {
+      return `Artboard "${item.title}" imports missing local file(s): ${missingImports.slice(0, 6).join(', ')}. Include ALL imported component files in the same write_artboard_files call (or inline them into src/App.tsx).`
     }
     return null
   }
