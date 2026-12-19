@@ -1,5 +1,5 @@
 import { lookup, type LookupAddress, type LookupOptions } from 'node:dns'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, LookupFunction } from 'node:net'
 import { extname, join, posix, relative, resolve, sep } from 'node:path'
@@ -14,7 +14,7 @@ import { resolveConfinedAssetFile } from '../assets/assetValidation'
 import { inlineLucideIconsInHtml, resolveLucideIconSvg } from '../assets/lucideIconResolver'
 import type { PlaceholderTokensInput } from '../assets/vectorPlaceholder'
 import { escapeHtmlText, injectProjectTokenStyleIntoHtml } from '../utils/cssTokenStyles'
-import { isPathWithin, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
+import { isPathWithin, realpathNativeSync, resolveRealOrNormalizedPath } from '../utils/pathConfinement'
 import { collectArtboardRelativeFiles } from './artifactDetector'
 import { injectPreviewBridge } from './flyPreviewBridge'
 import { resolvePreviewRuntimeBase, resolveRuntimePackageAliases } from './previewRuntimeBase'
@@ -675,8 +675,9 @@ export class PreviewEngine {
     for (const record of this.pages.values()) {
       if (record.artboardDir) {
         const resolvedDir = resolveRealOrNormalizedPath(record.artboardDir)
-        if (!allowList.includes(resolvedDir)) {
-          allowList.push(resolvedDir)
+        const posixAllowDir = resolvedDir.replace(/\\/g, '/')
+        if (!allowList.includes(posixAllowDir)) {
+          allowList.push(posixAllowDir)
         }
         this.viteServer?.watcher?.add(resolvedDir)
       }
@@ -746,10 +747,12 @@ export class PreviewEngine {
     const runtimeBase = resolvePreviewRuntimeBase()
     const { aliases, allowDirs } = resolveRuntimePackageAliases()
 
-    const artboardAllowDirs = new Set<string>(allowDirs)
+    const artboardAllowDirs = new Set<string>(
+      allowDirs.map((dir) => resolveRealOrNormalizedPath(dir).replace(/\\/g, '/')),
+    )
     for (const record of this.pages.values()) {
       if (record.projectId === projectId && record.artboardDir) {
-        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir))
+        artboardAllowDirs.add(resolveRealOrNormalizedPath(record.artboardDir).replace(/\\/g, '/'))
       }
     }
 
@@ -759,6 +762,24 @@ export class PreviewEngine {
     const flyMpaPlugin = {
       name: 'fly-ui-artboard-mpa',
       enforce: 'pre' as const,
+      resolveId: (id: string) => {
+        if (!id.startsWith('/@fs/')) return null
+        const rawTarget = id.slice('/@fs/'.length)
+        const qIdx = rawTarget.indexOf('?')
+        const rawFilePart = qIdx === -1 ? rawTarget : rawTarget.slice(0, qIdx)
+        const queryPart = qIdx === -1 ? '' : rawTarget.slice(qIdx)
+        let filePart = rawFilePart
+        try {
+          filePart = decodeURI(rawFilePart)
+        } catch {
+          // keep raw filePart if malformed
+        }
+        const normalizedFsPath = /^[A-Za-z]:\//.test(filePart) ? filePart : `/${filePart}`
+        if (this.findRecordForFile(normalizedFsPath)) {
+          return `${normalizedFsPath}${queryPart}`
+        }
+        return null
+      },
       configureServer: (server: {
         middlewares: {
           use: (
@@ -863,7 +884,7 @@ export class PreviewEngine {
     }
     let realBase: string
     try {
-      realBase = realpathSync(artboardDir)
+      realBase = realpathNativeSync(artboardDir)
     } catch {
       return null
     }
@@ -874,7 +895,7 @@ export class PreviewEngine {
     }
     const resolveConfinedFile = (candidate: string): string | null => {
       try {
-        const realCandidate = realpathSync(candidate)
+        const realCandidate = realpathNativeSync(candidate)
         if (!isPathWithin(realCandidate, realBase)) {
           return null
         }

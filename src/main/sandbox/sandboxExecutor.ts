@@ -286,23 +286,15 @@ export class SandboxExecutor {
       const stdoutChunks: Buffer[] = []
       const stderrChunks: Buffer[] = []
       const floodKillLimit = params.maxOutputBytes * 8
-
-      const child = spawn(params.executable, params.args, {
-        cwd: lockedCwd,
-        env,
-        detached: this.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      })
-
       let timeoutTimer: NodeJS.Timeout | null = null
+      let onAbort: (() => void) | null = null
 
       const cleanup = () => {
         if (timeoutTimer) {
           clearTimeout(timeoutTimer)
           timeoutTimer = null
         }
-        if (params.signal) {
+        if (params.signal && onAbort) {
           params.signal.removeEventListener('abort', onAbort)
         }
         try {
@@ -334,7 +326,23 @@ export class SandboxExecutor {
         })
       }
 
-      const onAbort = () => {
+      let child: ChildProcess
+      try {
+        child = spawn(params.executable, params.args, {
+          cwd: lockedCwd,
+          env,
+          detached: this.platform !== 'win32',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        stderrChunks.push(Buffer.from(msg, 'utf8'))
+        finish(1, null)
+        return
+      }
+
+      onAbort = () => {
         aborted = true
         killProcessTree(child, this.platform)
       }

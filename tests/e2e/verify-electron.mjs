@@ -2162,10 +2162,12 @@ async function run() {
       `document.querySelector('[data-testid="inspector-asset-list"] .asset-sub')?.textContent || ''`,
     )
     assert.ok(assetSubText.includes('./assets/e2e-cover.png'), `Expected clean ./assets/e2e-cover.png in asset list, got: ${assetSubText}`)
-    const assetThumbOk = await cdp.eval(
+    await waitForCondition(
+      cdp,
       `(() => { const img = document.querySelector('[data-testid="inspector-asset-list"] .asset-thumb'); return Boolean(img && img.complete && img.naturalWidth > 0); })()`,
+      3000,
+      'Expected asset thumbnail in Tokens tab to render cleanly',
     )
-    assert.equal(assetThumbOk, true, 'Expected asset thumbnail in Tokens tab to render cleanly')
 
     await cdp.setInputValue('[data-testid="token-color-accent"]', '#7C3AED')
     await cdp.setInputValue('[data-testid="token-color-background"]', '#F1F5F9')

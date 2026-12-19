@@ -1,6 +1,6 @@
-import { lstatSync, realpathSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
-import { isPathWithin } from '../utils/pathConfinement'
+import { isPathWithin, realpathNativeSync } from '../utils/pathConfinement'
 
 export const MAX_PROJECT_ASSET_BYTES = 10 * 1024 * 1024 // 10 MiB
 
@@ -50,7 +50,7 @@ export function resolveConfinedAssetFile(
 
   let realBase: string
   try {
-    realBase = realpathSync(baseDir)
+    realBase = realpathNativeSync(baseDir)
   } catch {
     return { ok: false, reason: 'not_found' }
   }
@@ -65,7 +65,7 @@ export function resolveConfinedAssetFile(
 
   let realCandidate: string
   try {
-    realCandidate = realpathSync(candidate)
+    realCandidate = realpathNativeSync(candidate)
   } catch {
     return { ok: false, reason: 'forbidden' }
   }
