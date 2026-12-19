@@ -5,7 +5,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -15,6 +17,11 @@ import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
+import {
+  readDirectoryTreeMap,
+  replaceDirectoryTree,
+  writeBufferAtomicWithOps,
+} from '@main/storage/casSnapshotStore'
 import { AppDatabase } from '@main/storage/database'
 import { ProjectWorkspaceStore } from '@main/storage/projectWorkspaceStore'
 import {
@@ -826,5 +833,67 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
     expect(existsSync(join(fresh.rootPath, 'artboards', 'ab-v1'))).toBe(false)
     // Built-in Demo project retains its 3 demo artboards
     expect(workspaceStore.listArtboards(DEMO_PROJECT_ID)).toHaveLength(3)
+  })
+
+  it('retries transient Windows EPERM/EBUSY locks in writeBufferAtomic, falls back to in-place write when rename stays locked, skips unchanged files in replaceDirectoryTree, and ignores orphan atomic temp files', () => {
+    const targetDir = join(tempDir, 'atomic-win-resilience')
+    mkdirSync(targetDir, { recursive: true })
+    const targetFile = join(targetDir, 'HeroCard.tsx')
+    writeFileSync(targetFile, 'export const v = 1\n', 'utf8')
+
+    // 1) Transient EPERM on first 2 renameSync attempts recovers cleanly on attempt 3
+    let renameCalls = 0
+    writeBufferAtomicWithOps(targetFile, Buffer.from('export const v = 2\n', 'utf8'), {
+      mkdirSync,
+      writeFileSync,
+      rmSync,
+      sleepSync: () => {},
+      platform: 'win32',
+      renameSync: ((src: Parameters<typeof renameSync>[0], dst: Parameters<typeof renameSync>[1]) => {
+        renameCalls += 1
+        if (renameCalls <= 2) {
+          const err = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+          throw err
+        }
+        renameSync(src, dst)
+      }) as typeof renameSync,
+    })
+    expect(renameCalls).toBe(3)
+    expect(readFileSync(targetFile, 'utf8')).toBe('export const v = 2\n')
+    expect(readdirSync(targetDir).filter((f) => f.includes('.tmp-'))).toEqual([])
+
+    // 2) Persistent EPERM on win32 renameSync (watcher holding handle without FILE_SHARE_DELETE)
+    // falls back safely to in-place writeFileSync and removes the temp file
+    writeBufferAtomicWithOps(targetFile, Buffer.from('export const v = 3\n', 'utf8'), {
+      mkdirSync,
+      writeFileSync,
+      rmSync,
+      sleepSync: () => {},
+      platform: 'win32',
+      renameSync: (() => {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      }) as typeof renameSync,
+    })
+    expect(readFileSync(targetFile, 'utf8')).toBe('export const v = 3\n')
+    expect(readdirSync(targetDir).filter((f) => f.includes('.tmp-'))).toEqual([])
+
+    // 3) replaceDirectoryTree skips byte-identical files (preserves inode) and readDirectoryTreeMap ignores orphan .tmp-* files
+    const treeDir = join(tempDir, 'tree-skip-unchanged')
+    replaceDirectoryTree(treeDir, {
+      'src/App.tsx': Buffer.from('export const app = 1\n', 'utf8'),
+      'src/Footer.tsx': Buffer.from('export const footer = 1\n', 'utf8'),
+    })
+    const footerInoBefore = statSync(join(treeDir, 'src', 'Footer.tsx')).ino
+    writeFileSync(join(treeDir, 'src', 'App.tsx.tmp-99999-abc123'), 'orphan', 'utf8')
+
+    const treeMap = readDirectoryTreeMap(treeDir)
+    expect(Object.keys(treeMap).sort()).toEqual(['src/App.tsx', 'src/Footer.tsx'])
+
+    replaceDirectoryTree(treeDir, {
+      'src/App.tsx': Buffer.from('export const app = 2\n', 'utf8'),
+      'src/Footer.tsx': Buffer.from('export const footer = 1\n', 'utf8'),
+    })
+    expect(statSync(join(treeDir, 'src', 'Footer.tsx')).ino).toBe(footerInoBefore)
+    expect(readFileSync(join(treeDir, 'src', 'App.tsx'), 'utf8')).toBe('export const app = 2\n')
   })
 })

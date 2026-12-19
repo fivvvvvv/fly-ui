@@ -5,7 +5,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
 } from 'node:fs'
@@ -47,6 +46,7 @@ import {
   writeFileAtomic,
 } from './casSnapshotStore'
 import { replaceProjectTokenCssDeclarations } from '../utils/cssTokenStyles'
+import { realpathNativeSync } from '../utils/pathConfinement'
 import type { AppDatabase } from './database'
 
 export interface ProjectWorkspaceStoreOptions {
@@ -328,7 +328,7 @@ export class ProjectWorkspaceStore {
   private resolveAppRuntimeEntryCssPath(artboardDir: string): string | null {
     let realAbDir: string
     try {
-      realAbDir = realpathSync(artboardDir)
+      realAbDir = realpathNativeSync(artboardDir)
     } catch {
       return null
     }
@@ -336,7 +336,7 @@ export class ProjectWorkspaceStore {
     const resolveConfinedCss = (relCandidate: string): string | null => {
       const candidatePath = resolve(artboardDir, relCandidate)
       try {
-        const realCandidate = realpathSync(candidatePath)
+        const realCandidate = realpathNativeSync(candidatePath)
         if (!isRealPathWithin(realCandidate, realAbDir)) return null
         return statSync(realCandidate).isFile() ? realCandidate : null
       } catch {
@@ -870,7 +870,7 @@ export class ProjectWorkspaceStore {
 
         for (const dir of createdArtboardDirs) {
           try {
-            rmSync(dir, { recursive: true, force: true })
+            rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 })
           } catch {
             // ignore
           }
@@ -883,13 +883,13 @@ export class ProjectWorkspaceStore {
         if (prevAssetsTree !== null) {
           replaceDirectoryTree(assetsDir, cas.materializeTreeFromHashes(prevAssetsTree))
         } else if (!assetsExisted && existsSync(assetsDir)) {
-          rmSync(assetsDir, { recursive: true, force: true })
+          rmSync(assetsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 })
         }
 
         if (prevSnapshotsIndexRaw !== null) {
           writeFileAtomic(snapshotsIndexPath, prevSnapshotsIndexRaw)
         } else if (existsSync(snapshotsIndexPath)) {
-          rmSync(snapshotsIndexPath, { force: true })
+          rmSync(snapshotsIndexPath, { force: true, maxRetries: 5, retryDelay: 25 })
         }
         if (prevArtboardsRaw !== null) writeFileAtomic(artboardsPath, prevArtboardsRaw)
         if (prevTokensRaw !== null) writeFileAtomic(tokensPath, prevTokensRaw)
@@ -1152,13 +1152,13 @@ export class ProjectWorkspaceStore {
 
     let realSource: string
     try {
-      realSource = realpathSync(resolvedSource)
+      realSource = realpathNativeSync(resolvedSource)
     } catch {
       throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Unresolvable asset path`)
     }
 
     if (sourceLstat.isSymbolicLink()) {
-      const parentRealDir = realpathSync(dirname(resolvedSource))
+      const parentRealDir = realpathNativeSync(dirname(resolvedSource))
       if (!isRealPathWithin(realSource, parentRealDir)) {
         throw new Error(
           `${ERROR_CODES.SECURITY_VIOLATION}: Symlink asset source escapes containing directory`,
@@ -1187,7 +1187,7 @@ export class ProjectWorkspaceStore {
 
     const assetsDir = this.assetsBaseDir(meta.rootPath, meta.mode)
     mkdirSync(assetsDir, { recursive: true })
-    const realAssetsDir = realpathSync(assetsDir)
+    const realAssetsDir = realpathNativeSync(assetsDir)
 
     const sourceExt = extname(realSource).toLowerCase()
     const baseInput = input.targetName ? input.targetName.trim() : basename(resolvedSource)

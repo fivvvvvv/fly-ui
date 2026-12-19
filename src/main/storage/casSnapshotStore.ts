@@ -5,7 +5,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -15,6 +14,7 @@ import { ERROR_CODES } from '@shared/constants/workbench'
 import {
   assertWithinDirectory,
   isPathWithin,
+  realpathNativeSync,
   resolveRealOrNormalizedPath,
 } from '../utils/pathConfinement'
 
@@ -32,20 +32,116 @@ export interface CasSnapshotIndex {
   snapshots: Record<string, CasSnapshotEntry>
 }
 
-export function writeBufferAtomic(targetPath: string, content: Buffer): void {
-  mkdirSync(dirname(targetPath), { recursive: true })
+const ATOMIC_TEMP_FILE_RE = /\.tmp-\d+-[a-f0-9]{6}$/i
+const WINDOWS_TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const RENAME_RETRY_DELAYS_MS = [15, 30, 60, 100, 150]
+const FALLBACK_WRITE_RETRY_DELAYS_MS = [20, 50, 100]
+
+function isTransientFsLockError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null | undefined)?.code
+  return typeof code === 'string' && WINDOWS_TRANSIENT_FS_CODES.has(code)
+}
+
+function sleepSync(ms: number): void {
+  if (ms <= 0) return
+  if (typeof SharedArrayBuffer === 'function' && typeof Atomics?.wait === 'function') {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+    return
+  }
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    // synchronous fallback wait
+  }
+}
+
+export interface AtomicWriteFsOps {
+  mkdirSync: typeof mkdirSync
+  writeFileSync: typeof writeFileSync
+  renameSync: typeof renameSync
+  rmSync: typeof rmSync
+  sleepSync?: (ms: number) => void
+  platform?: string
+}
+
+export function writeBufferAtomicWithOps(
+  targetPath: string,
+  content: Buffer,
+  ops: AtomicWriteFsOps,
+): void {
+  const wait = ops.sleepSync ?? sleepSync
+  const platform = ops.platform ?? process.platform
+  ops.mkdirSync(dirname(targetPath), { recursive: true })
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 6)}`
-  try {
-    writeFileSync(tempPath, content)
-    renameSync(tempPath, targetPath)
-  } catch (err) {
+  let tempWritten = false
+
+  const cleanupTemp = (): void => {
+    if (!tempWritten) return
     try {
-      rmSync(tempPath, { force: true })
+      ops.rmSync(tempPath, { force: true, maxRetries: 5, retryDelay: 25 })
     } catch {
       // ignore cleanup failure
     }
+  }
+
+  try {
+    ops.writeFileSync(tempPath, content)
+    tempWritten = true
+
+    let lastRenameErr: unknown = null
+    for (let attempt = 0; attempt <= RENAME_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        ops.renameSync(tempPath, targetPath)
+        tempWritten = false
+        return
+      } catch (err) {
+        lastRenameErr = err
+        if (!isTransientFsLockError(err)) {
+          throw err
+        }
+        if (attempt < RENAME_RETRY_DELAYS_MS.length) {
+          wait(RENAME_RETRY_DELAYS_MS[attempt])
+        }
+      }
+    }
+
+    // On Windows, a concurrent watcher (e.g. Vite chokidar) or AV scanner can briefly hold
+    // targetPath open without FILE_SHARE_DELETE, causing MoveFileExW/renameSync to throw EPERM/EBUSY
+    // while in-place writeFileSync succeeds.
+    if (platform === 'win32' && isTransientFsLockError(lastRenameErr)) {
+      let lastWriteErr: unknown = lastRenameErr
+      for (let attempt = 0; attempt <= FALLBACK_WRITE_RETRY_DELAYS_MS.length; attempt += 1) {
+        try {
+          ops.writeFileSync(targetPath, content)
+          cleanupTemp()
+          tempWritten = false
+          return
+        } catch (writeErr) {
+          lastWriteErr = writeErr
+          if (!isTransientFsLockError(writeErr)) {
+            throw writeErr
+          }
+          if (attempt < FALLBACK_WRITE_RETRY_DELAYS_MS.length) {
+            wait(FALLBACK_WRITE_RETRY_DELAYS_MS[attempt])
+          }
+        }
+      }
+      throw lastWriteErr
+    }
+
+    throw lastRenameErr
+  } catch (err) {
+    cleanupTemp()
     throw err
   }
+}
+
+export function writeBufferAtomic(targetPath: string, content: Buffer): void {
+  writeBufferAtomicWithOps(targetPath, content, {
+    mkdirSync,
+    writeFileSync,
+    renameSync,
+    rmSync,
+  })
 }
 
 export function writeFileAtomic(targetPath: string, content: string): void {
@@ -79,13 +175,14 @@ export function readDirectoryTreeMap(baseDir: string): Record<string, Buffer> {
   const walk = (dir: string, relPrefix: string): void => {
     const entries = readdirSync(dir)
     for (const name of entries) {
+      if (ATOMIC_TEMP_FILE_RE.test(name)) continue
       const full = join(dir, name)
       const lstat = lstatSync(full)
       const rel = relPrefix ? `${relPrefix}/${name}` : name
       if (lstat.isSymbolicLink()) {
         let linkReal: string
         try {
-          linkReal = realpathSync(full)
+          linkReal = realpathNativeSync(full)
         } catch {
           throw new Error(`${ERROR_CODES.SECURITY_VIOLATION}: Broken or escaping symlink "${rel}"`)
         }
@@ -124,16 +221,18 @@ export function replaceDirectoryTree(baseDir: string, files: Record<string, Buff
     entries.push({ rel, buf })
   }
 
-  if (existsSync(baseDir)) {
-    const existing = readDirectoryTreeMap(baseDir)
-    for (const existingRel of Object.keys(existing)) {
-      if (!normalizedTargetKeys.has(existingRel)) {
-        rmSync(join(baseDir, existingRel), { force: true })
-      }
+  const existing = existsSync(baseDir) ? readDirectoryTreeMap(baseDir) : {}
+  for (const existingRel of Object.keys(existing)) {
+    if (!normalizedTargetKeys.has(existingRel)) {
+      rmSync(join(baseDir, existingRel), { force: true, maxRetries: 5, retryDelay: 25 })
     }
   }
 
   for (const { rel, buf } of entries) {
+    const prevBuf = existing[rel]
+    if (prevBuf && prevBuf.equals(buf)) {
+      continue
+    }
     const full = join(baseDir, rel)
     assertWithinDirectory(full, baseDir)
     writeBufferAtomic(full, buf)

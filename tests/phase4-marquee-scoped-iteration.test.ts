@@ -895,7 +895,7 @@ describe('Phase 4 Scoped Iteration IPC + Loopback LLM Integration (#18)', () => 
         instruction: 'Update title and hero body copy',
       })
       const ev1 = await waitForEvent(harness.events, run1.runId, ['complete', 'error'])
-      expect(ev1.type).toBe('complete')
+      expect(ev1.type, `run1 failed: ${ev1.messageEn ?? ev1.message}`).toBe('complete')
 
       expect(capturedRequests[0].model).toBe('arch-fallback-model')
       expect(capturedRequests[0].systemPrompt).toContain('src/App.tsx')
@@ -964,7 +964,7 @@ describe('Phase 4 Scoped Iteration IPC + Loopback LLM Integration (#18)', () => 
         instruction: 'Refactor HeroCard markup',
       })
       const ev2 = await waitForEvent(harness.events, run2.runId, ['complete', 'error'])
-      expect(ev2.type).toBe('complete')
+      expect(ev2.type, `run2 failed: ${ev2.messageEn ?? ev2.message}`).toBe('complete')
       expect(capturedRequests[0].model).toBe('fast-slot-model')
 
       expect(readFileSync(join(abDir, 'src', 'components', 'HeroCard.tsx'), 'utf8')).toContain(
