@@ -282,6 +282,11 @@ describe('PreviewEngine Unified Single-Origin Loopback Gateway', () => {
         },
       ])
 
+      // Warm up undici fetch & static pipeline once so shared CI runner jitter does not skew steady-state <50ms check
+      const warmRes = await fetch(`${baseUrl}/artboard/proj-static/ab-static/`)
+      expect(warmRes.status).toBe(200)
+      await warmRes.text()
+
       const t0 = performance.now()
       const res = await fetch(`${baseUrl}/artboard/proj-static/ab-static/`)
       const elapsedMs = performance.now() - t0

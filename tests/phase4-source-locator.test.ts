@@ -70,6 +70,11 @@ describe('Phase 4 Zero-Pollution Source Locator Instrumentation (#15)', () => {
         },
       ])
 
+      // Warm up undici fetch & parse5 JIT once so parallel CI CPU jitter does not skew steady-state <50ms check
+      const warmRes = await fetch(`${baseUrl}/artboard/proj-static-p4/ab-clean/`)
+      expect(warmRes.status).toBe(200)
+      await warmRes.text()
+
       const t0 = performance.now()
       const res = await fetch(`${baseUrl}/artboard/proj-static-p4/ab-clean/`)
       const elapsedMs = performance.now() - t0
