@@ -94,15 +94,34 @@ function readRuntimeTemplateFile(relPath: string, fallback: string): string {
   return fallback
 }
 
-function normalizeEntryCss(rawCss: string, tokens: ProjectTokens): string {
+function resolveTailwindSourcePath(relPath: string): string {
+  const dir = posix.dirname(relPath.replace(/\\/g, '/'))
+  if (!dir || dir === '.') return './'
+  const toRoot = posix.relative(dir, '.')
+  return toRoot ? `${toRoot.replace(/\/+$/, '')}/` : './'
+}
+
+function normalizeEntryCss(rawCss: string, tokens: ProjectTokens, relPath = 'src/index.css'): string {
+  const expectedSource = resolveTailwindSourcePath(relPath)
+  const expectedImport = `@import "tailwindcss" source("${expectedSource}");`
+  const cssDir = posix.dirname(relPath.replace(/\\/g, '/'))
+
   let css = rawCss
   if (/@import\s+["']tailwindcss["']\s*;/i.test(css)) {
+    css = css.replace(/@import\s+["']tailwindcss["']\s*;/gi, () => expectedImport)
+  } else if (/@import\s+["']tailwindcss["']\s+source\(["']([^"']+)["']\)\s*;/i.test(css)) {
     css = css.replace(
-      /@import\s+["']tailwindcss["']\s*;/gi,
-      () => '@import "tailwindcss" source("../");',
+      /@import\s+["']tailwindcss["']\s+source\(["']([^"']+)["']\)\s*;/gi,
+      (fullMatch, rawSource: string) => {
+        const resolved = posix.normalize(cssDir === '.' ? rawSource : posix.join(cssDir, rawSource))
+        if (resolved === '..' || resolved.startsWith('../')) {
+          return expectedImport
+        }
+        return fullMatch
+      },
     )
   } else if (!css.includes('@import "tailwindcss"')) {
-    css = `@import "tailwindcss" source("../");\n\n${css}`
+    css = `${expectedImport}\n\n${css}`
   }
 
   const tokenBlock = buildProjectTokenRootCssBlock(tokens)
@@ -225,7 +244,7 @@ export function assembleArtboardItem(
     } else if (lower.endsWith('.css')) {
       assembled[rel] =
         lower === 'src/index.css' || lower === 'index.css'
-          ? normalizeEntryCss(content, tokens)
+          ? normalizeEntryCss(content, tokens, rel)
           : sanitizeSourceAssetReferences(content, tokens)
     } else if (/\.(?:tsx|ts|jsx|js|mts|mjs)$/i.test(lower)) {
       assembled[rel] = sanitizeSourceAssetReferences(content, tokens)
@@ -264,7 +283,7 @@ export function assembleArtboardItem(
   if (!hasMainEntry) {
     const tplMain = readRuntimeTemplateFile(
       'src/main.tsx',
-      "import { StrictMode } from 'react'\nimport { createRoot } from 'react-dom/client'\nimport App from './App'\nimport './index.css'\n\nconst container = document.getElementById('root')\nif (container) {\n  createRoot(container).render(<StrictMode><App /></StrictMode>)\n}\n",
+      "import { Component, type ErrorInfo, type ReactNode, StrictMode } from 'react'\nimport { createRoot } from 'react-dom/client'\nimport App from './App'\nimport './index.css'\n\nclass AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {\n  state: { error: Error | null } = { error: null }\n  static getDerivedStateFromError(error: Error) { return { error } }\n  componentDidCatch(error: Error, info: ErrorInfo) {\n    window.dispatchEvent(new CustomEvent('app:render-error', { detail: { message: error.message || String(error), stack: error.stack, componentStack: info.componentStack ?? undefined } }))\n  }\n  render() {\n    if (this.state.error) return <div role=\"alert\" className=\"p-6 text-red-600\">{this.state.error.message}</div>\n    return this.props.children\n  }\n}\n\nconst container = document.getElementById('root')\nif (container) {\n  createRoot(container).render(<StrictMode><AppErrorBoundary><App /></AppErrorBoundary></StrictMode>)\n}\n",
     )
     assembled['src/main.tsx'] = tplMain
   }
@@ -275,7 +294,7 @@ export function assembleArtboardItem(
       'src/index.css',
       '@import "tailwindcss" source("../");\n',
     )
-    assembled['src/index.css'] = normalizeEntryCss(tplCss, tokens)
+    assembled['src/index.css'] = normalizeEntryCss(tplCss, tokens, 'src/index.css')
   }
 
   // Always enforce controlled standalone Vite + React 19 + Tailwind v4 + TypeScript scaffold files
@@ -292,7 +311,7 @@ export function assembleArtboardItem(
   )
   assembled['tsconfig.json'] = readRuntimeTemplateFile(
     'tsconfig.json',
-    '{"compilerOptions":{"target":"ES2022","lib":["ES2022","DOM","DOM.Iterable"],"module":"ESNext","moduleResolution":"bundler","jsx":"react-jsx","noEmit":true,"strict":true},"include":["src"]}\n',
+    '{"compilerOptions":{"target":"ES2022","lib":["ES2022","DOM","DOM.Iterable"],"module":"ESNext","moduleResolution":"bundler","jsx":"react-jsx","noEmit":true,"strict":true,"noUnusedLocals":false,"noUnusedParameters":false},"include":["src"]}\n',
   )
 
   return {
@@ -538,6 +557,7 @@ function getExportedOrImportedName(
 function validateAppRuntimeCodeQuality(
   title: string,
   files: Record<string, string>,
+  toolName = 'write_artboard_files',
 ): string | null {
   const codeEntries = Object.entries(files).filter(([rel]) => {
     const lower = rel.toLowerCase()
@@ -557,7 +577,7 @@ function validateAppRuntimeCodeQuality(
       astCache.set(relPath, ast)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      return `Artboard "${title}" has syntax error in "${relPath}": ${msg}. Fix the syntax error and retry write_artboard_files.`
+      return `Artboard "${title}" has syntax error in "${relPath}": ${msg}. Fix the syntax error and retry ${toolName}.`
     }
   }
 
@@ -580,7 +600,7 @@ function validateAppRuntimeCodeQuality(
       return false
     })
     if (!hasDefaultExport) {
-      return `Artboard "${title}" entry "${entryKey}" is missing a default export (e.g. \`export default function App() { ... }\`). Add a default export and retry write_artboard_files.`
+      return `Artboard "${title}" entry "${entryKey}" is missing a default export (e.g. \`export default function App() { ... }\`). Add a default export and retry ${toolName}.`
     }
   }
 
@@ -698,7 +718,9 @@ function findMissingRelativeImports(files: Record<string, string>): string[] {
 export function validateArtboardPreflight(
   item: StagedArtboardItem,
   targetMode: 'new' | 'iterate',
+  options?: { toolName?: 'write_artboard_files' | 'patch_artboard_source' },
 ): string | null {
+  const toolName = options?.toolName ?? 'write_artboard_files'
   if (item.artifactTier === 'app-runtime') {
     const files = item.files ?? {}
     if (targetMode === 'new') {
@@ -723,9 +745,9 @@ export function validateArtboardPreflight(
     }
     const missingImports = findMissingRelativeImports(files)
     if (missingImports.length > 0) {
-      return `Artboard "${item.title}" imports missing local file(s): ${missingImports.slice(0, 6).join(', ')}. Include ALL imported component files in the same write_artboard_files call (or inline them into src/App.tsx).`
+      return `Artboard "${item.title}" imports missing local file(s): ${missingImports.slice(0, 6).join(', ')}. Include ALL imported component files in the same ${toolName} call (or inline them into src/App.tsx).`
     }
-    const qualityIssue = validateAppRuntimeCodeQuality(item.title, files)
+    const qualityIssue = validateAppRuntimeCodeQuality(item.title, files, toolName)
     if (qualityIssue) {
       return qualityIssue
     }

@@ -87,6 +87,30 @@ function assertSafePathSegment(segment: string, label: string): void {
   }
 }
 
+const LOCAL_ASSET_SCAN_EXT_RE = /\.(?:tsx|ts|jsx|js|mts|mjs|css|html|htm|json|svg)$/i
+const LOCAL_ASSET_REF_RE =
+  /(?:^|[\s"'`(=:])(?:\.\/|\/)?assets\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif|svg))(?=[?#"'`\s),;]|$)/gi
+
+export function extractReferencedLocalAssetNames(
+  files: Record<string, string | Buffer>,
+): string[] {
+  const names = new Set<string>()
+  for (const [relPath, content] of Object.entries(files)) {
+    const normalizedRel = relPath.replace(/\\/g, '/')
+    if (normalizedRel.startsWith('public/assets/')) continue
+    if (!LOCAL_ASSET_SCAN_EXT_RE.test(normalizedRel)) continue
+    const text = typeof content === 'string' ? content : content.toString('utf8')
+    LOCAL_ASSET_REF_RE.lastIndex = 0
+    for (let m = LOCAL_ASSET_REF_RE.exec(text); m !== null; m = LOCAL_ASSET_REF_RE.exec(text)) {
+      const fileName = m[1]
+      if (fileName && !hasTraversalSegment(fileName) && getAllowedImageMimeType(fileName)) {
+        names.add(fileName)
+      }
+    }
+  }
+  return [...names]
+}
+
 function normalizeInputFiles(
   files: Record<string, string | Buffer> | undefined,
   fallbackHtml: string,
@@ -475,6 +499,70 @@ export class ProjectWorkspaceStore {
         writeBufferAtomic(full, buf)
       }
     }
+    this.syncReferencedAssetsToArtboard(projectId, artboardId)
+  }
+
+  syncReferencedAssetsToArtboard(projectId: string, artboardId: string): string[] {
+    const meta = this.getProjectMeta(projectId)
+    if (!meta) return []
+    const abDir = this.artboardDirPath(meta.rootPath, meta.mode, artboardId)
+    if (!existsSync(abDir)) return []
+    if (detectArtifactTier(abDir) !== 'app-runtime') return []
+
+    const assetsDir = this.assetsBaseDir(meta.rootPath, meta.mode)
+    if (!existsSync(assetsDir)) return []
+
+    const tree = readDirectoryTreeMap(abDir)
+    const referenced = extractReferencedLocalAssetNames(tree)
+    if (referenced.length === 0) return []
+
+    const realAbDir = realpathNativeSync(abDir)
+    const publicAssetsDir = join(realAbDir, 'public', 'assets')
+    const synced: string[] = []
+
+    for (const fileName of referenced) {
+      const checked = resolveConfinedAssetFile(assetsDir, fileName)
+      if (!checked.ok) continue
+      const sourceBytes = readFileSync(checked.realPath)
+      const destPath = resolve(publicAssetsDir, fileName)
+      if (!isRealPathWithin(destPath, realAbDir)) continue
+      assertWithinDirectory(destPath, realAbDir)
+      if (existsSync(destPath)) {
+        try {
+          const existingBytes = readFileSync(destPath)
+          if (existingBytes.equals(sourceBytes)) {
+            synced.push(fileName)
+            continue
+          }
+        } catch {
+          // overwrite unreadable existing copy
+        }
+      }
+      writeBufferAtomic(destPath, sourceBytes)
+      synced.push(fileName)
+    }
+    return synced
+  }
+
+  private attachReferencedAssetsToTree(
+    meta: Pick<ProjectMeta, 'rootPath' | 'mode'>,
+    tree: Record<string, Buffer>,
+    artifactTier: ArtifactTier | undefined,
+  ): Record<string, Buffer> {
+    if (artifactTier !== 'app-runtime') return tree
+    const assetsDir = this.assetsBaseDir(meta.rootPath, meta.mode)
+    if (!existsSync(assetsDir)) return tree
+    const referenced = extractReferencedLocalAssetNames(tree)
+    if (referenced.length === 0) return tree
+
+    const next: Record<string, Buffer> = { ...tree }
+    for (const fileName of referenced) {
+      const checked = resolveConfinedAssetFile(assetsDir, fileName)
+      if (!checked.ok) continue
+      const relTarget = normalizeSafeRelativePath(`public/assets/${fileName}`)
+      next[relTarget] = readFileSync(checked.realPath)
+    }
+    return next
   }
 
   listArtboards(projectId: string): Array<{ artboard: Artboard; html: string; artboardDir?: string }> {
@@ -652,11 +740,12 @@ export class ProjectWorkspaceStore {
     }
 
     const newAbDir = this.artboardDirPath(meta.rootPath, meta.mode, newId)
-    replaceDirectoryTree(newAbDir, forkFiles)
+    const finalizedForkFiles = this.attachReferencedAssetsToTree(meta, forkFiles, forked.artifactTier)
+    replaceDirectoryTree(newAbDir, finalizedForkFiles)
     cas.saveSnapshot(
       newId,
       forkSnapId,
-      combineSnapshotTree(forkFiles, this.readProjectAssetsTreeMap(meta)),
+      combineSnapshotTree(finalizedForkFiles, this.readProjectAssetsTreeMap(meta)),
     )
 
     const nextList = [...items.map((item) => item.artboard), forked]
@@ -800,6 +889,7 @@ export class ProjectWorkspaceStore {
         projectAssetsDir: assetsDir,
         overwriteExistingProjectAssets: true,
       })
+      this.syncReferencedAssetsToArtboard(projectId, artboardId)
     }
 
     const updatedArtboard: Artboard = {
@@ -993,7 +1083,12 @@ export class ProjectWorkspaceStore {
           Object.keys(prevDirFiles).length > 0
             ? prevDirFiles
             : { 'index.html': Buffer.from(targetEntry.html, 'utf8') }
-        const nextTree = normalizeInputFiles(item.files, item.html)
+        const resolvedIterTier = item.artifactTier ?? targetAb.artifactTier ?? 'static'
+        const nextTree = this.attachReferencedAssetsToTree(
+          meta,
+          normalizeInputFiles(item.files, item.html),
+          resolvedIterTier,
+        )
         const projectAssets = this.readProjectAssetsTreeMap(meta)
 
         if (input.signal?.aborted) throw new Error('Aborted before writing snapshot')
@@ -1069,7 +1164,11 @@ export class ProjectWorkspaceStore {
             themeMode: item.themeMode,
           }
 
-          const itemFiles = normalizeInputFiles(item.files, item.html)
+          const itemFiles = this.attachReferencedAssetsToTree(
+            meta,
+            normalizeInputFiles(item.files, item.html),
+            item.artifactTier ?? 'static',
+          )
           const abDir = this.artboardDirPath(meta.rootPath, meta.mode, newId)
           tx.trackCreatedArtboardDir(newId)
           replaceDirectoryTree(abDir, itemFiles)

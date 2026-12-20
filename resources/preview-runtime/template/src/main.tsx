@@ -1,13 +1,65 @@
-import { StrictMode } from 'react'
+import { Component, type ErrorInfo, type ReactNode, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import './index.css'
+
+interface ErrorBoundaryState {
+  error: Error | null
+}
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    window.dispatchEvent(
+      new CustomEvent('app:render-error', {
+        detail: {
+          message: error.message || String(error),
+          stack: error.stack,
+          componentStack: info.componentStack ?? undefined,
+        },
+      }),
+    )
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          role="alert"
+          className="min-h-screen flex items-center justify-center p-6 bg-slate-950 text-slate-100"
+        >
+          <div className="w-full max-w-lg rounded-xl border border-red-400/40 bg-slate-900 p-5 shadow-xl">
+            <div className="text-sm font-semibold text-red-300">Application Render Error</div>
+            <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-200">
+              {this.state.error.message}
+            </pre>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-4 rounded-md border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 const container = document.getElementById('root')
 if (container) {
   createRoot(container).render(
     <StrictMode>
-      <App />
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
     </StrictMode>,
   )
 }

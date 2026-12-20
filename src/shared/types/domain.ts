@@ -645,6 +645,25 @@ export type ParentToIframeMessage =
   | { type: 'FLY_CLEAR_SELECTION' }
   | { type: 'FLY_SELECT_LOC'; loc: string }
 
+export type PreviewRuntimeErrorKind =
+  | 'compile'
+  | 'css'
+  | 'react'
+  | 'runtime'
+  | 'unhandledrejection'
+
+export interface PreviewRuntimeErrorPayload {
+  artboardId: string
+  kind: PreviewRuntimeErrorKind
+  message: string
+  stack?: string
+  componentStack?: string
+  sourceFile?: string
+  line?: number
+  column?: number
+  timestamp: number
+}
+
 export type IframeToParentMessage =
   | { type: 'FLY_IFRAME_READY'; artboardId: string; loadedAt: number }
   | { type: 'FLY_ELEMENT_SELECTED'; element: SelectedElementInfo }
@@ -677,3 +696,6 @@ export type IframeToParentMessage =
       shiftKey: boolean
     }
   | { type: 'FLY_SPACE_KEY'; pressed: boolean }
+  | { type: 'FLY_RUNTIME_ERROR'; error: PreviewRuntimeErrorPayload }
+  | { type: 'FLY_FIX_RUNTIME_ERROR'; error: PreviewRuntimeErrorPayload }
+  | { type: 'FLY_RETRY_PREVIEW'; artboardId: string }
