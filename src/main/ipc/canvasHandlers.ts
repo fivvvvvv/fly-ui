@@ -128,6 +128,7 @@ export function registerCanvasHandlers(
         previewServer.updateStaticArtboardHtml(input.projectId, input.artboardId, result.afterContent)
         workspaceStore.patchArtboardHtml(input.projectId, input.artboardId, result.afterContent)
       } else if (tier === 'app-runtime' && result.relPath) {
+        workspaceStore.syncReferencedAssetsToArtboard(input.projectId, input.artboardId)
         await previewServer.notifyAppRuntimeFileUpdated(
           input.projectId,
           input.artboardId,
@@ -171,6 +172,7 @@ export function registerCanvasHandlers(
       previewServer.updateStaticArtboardHtml(input.projectId, input.artboardId, input.content)
       workspaceStore.patchArtboardHtml(input.projectId, input.artboardId, input.content)
     } else if (tier === 'app-runtime') {
+      workspaceStore.syncReferencedAssetsToArtboard(input.projectId, input.artboardId)
       await previewServer.notifyAppRuntimeFileUpdated(input.projectId, input.artboardId, relPath)
     }
 

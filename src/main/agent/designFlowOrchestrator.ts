@@ -790,6 +790,9 @@ export class DesignFlowOrchestrator {
           targetEntry.artboard.id,
         )
         for (const [rel, buf] of Object.entries(diskFiles)) {
+          if (/^public\/assets\/.+\.(?:png|jpe?g|webp|gif|ico|bmp|avif)$/i.test(rel)) {
+            continue
+          }
           existingDiskTextFiles[rel] = buf.toString('utf8')
         }
         if (Object.keys(existingDiskTextFiles).length === 0 && targetEntry.html) {
@@ -905,6 +908,23 @@ export class DesignFlowOrchestrator {
             artboardDir: targetAbDir || undefined,
             allowedRelPaths: allowedScopedRelPaths,
           })
+          if (targetTierResolved === 'app-runtime') {
+            const qualityIssue = validateArtboardPreflight(
+              {
+                title: targetEntry?.artboard.title ?? 'Scoped Artboard',
+                titleEn: targetEntry?.artboard.titleEn ?? 'Scoped Artboard',
+                themeMode: targetEntry?.artboard.themeMode ?? 'light',
+                artifactTier: 'app-runtime',
+                html: result.nextFiles['index.html'] ?? targetEntry?.html ?? '',
+                files: result.nextFiles,
+              },
+              'iterate',
+              { toolName: 'patch_artboard_source' },
+            )
+            if (qualityIssue) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
+            }
+          }
           if (typeof args.summary === 'string') summaryFromPatchToolZh = args.summary
           if (typeof args.summaryEn === 'string') summaryFromPatchToolEn = args.summaryEn
           stageScopedMergedFiles(result.nextFiles, result.touchedPaths)
@@ -1104,6 +1124,7 @@ export class DesignFlowOrchestrator {
             '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
             '- Fly-UI automatically scaffolds `package.json` (with dev/build/preview/typecheck scripts), `vite.config.ts`, `tsconfig.json`, `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, working interactive React state (filters, tabs, view toggles, forms/modals), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
             '- `src/App.tsx` MUST export a default component (`export default function App() { ... }`).',
+            '- All TypeScript / TSX code MUST pass strict `tsc --noEmit` (`npm run typecheck`, with `strict: true`): explicitly type function/callback parameters, React state, and props with zero implicit `any` or mismatched types.',
             '- Strictly import ONLY `react`, `react-dom`, and `lucide-react` (real exported Lucide icon names only — do NOT invent icon names or import third-party packages like recharts/framer-motion/clsx/axios). Do NOT reference external http(s) scripts, CDNs, or external image URLs.',
             '- Write clean standard React + Tailwind JSX without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
           ].join('\n')
@@ -1117,7 +1138,7 @@ export class DesignFlowOrchestrator {
             ].join('\n')
           : [
               'ARTIFACT ENGINE: auto (prefer runnable React app by default):',
-              '- DEFAULT to `artifactTier: "app-runtime"` (React 19 + Tailwind CSS v4 + lucide-react) for all normal web apps, dashboards, landing pages, tools, and UI requests. Provide complete working React state (`useState`/`useMemo`), `export default function App()`, and import ONLY `react`, `react-dom`, and real `lucide-react` icon names.',
+              '- DEFAULT to `artifactTier: "app-runtime"` (React 19 + Tailwind CSS v4 + lucide-react) for all normal web apps, dashboards, landing pages, tools, and UI requests. Provide complete working React state (`useState`/`useMemo`), `export default function App()`, strict TypeScript passing `tsc --noEmit`, and import ONLY `react`, `react-dom`, and real `lucide-react` icon names.',
               '- ONLY use `artifactTier: "static"` with self-contained HTML when the user explicitly requests a single-file static HTML/SVG prototype.',
               '- Use `artifactTier: "source-tree"` with multi-file `files` map for non-web native UI (SwiftUI `.swift`, Flutter `.dart`, Kotlin `.kt`) or spec docs (`.md`).',
               '- Never emit external http(s) scripts/images or traversal/absolute file paths.',
