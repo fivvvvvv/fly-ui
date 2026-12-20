@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
+import { AlertTriangle, Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
-import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
+import type { Artboard, IframeToParentMessage, PreviewRuntimeErrorPayload } from '@shared/types/domain'
 import { summarizeSelectedLocs } from '@shared/utils/marqueeSelection'
 import { buildApplyTokensPayload } from '@shared/utils/workbenchMath'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
@@ -20,6 +20,7 @@ import {
   postToArtboardIframe,
   registerArtboardIframe,
 } from './iframeRegistry'
+import { dispatchRuntimeErrorFix } from './runtimeErrorFix'
 import { buildVariantTreeLinks } from './variantTreeGeometry'
 
 interface ArtboardCardShellProps {
@@ -182,6 +183,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [inlinePrompt, setInlinePrompt] = useState('')
   const [marqueePrompt, setMarqueePrompt] = useState('')
   const [hoveredArtboardId, setHoveredArtboardId] = useState<string | null>(null)
+  const [runtimeErrors, setRuntimeErrors] = useState<Record<string, PreviewRuntimeErrorPayload>>({})
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
   const dragArtboardRef = useRef<{
     id: string
@@ -256,6 +258,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => vp.removeEventListener('wheel', onNativeWheel)
   }, [processWheelGesture, stageViewportRef])
 
+  const handleFixRuntimeError = useCallback(
+    async (artboardId: string, errorPayload: PreviewRuntimeErrorPayload) => {
+      const projState = useProjectStore.getState()
+      const proj = projState.currentProject
+      if (!proj) return
+      const targetAb = projState.artboards.find((a) => a.id === artboardId)
+      const res = await dispatchRuntimeErrorFix({
+        projectId: proj.id,
+        artboardId,
+        artifactTier: targetAb?.artifactTier,
+        error: errorPayload,
+      })
+      if (!res.code) {
+        setRuntimeErrors((prev) => {
+          if (!(artboardId in prev)) return prev
+          const next = { ...prev }
+          delete next[artboardId]
+          return next
+        })
+        showToast(
+          isZh
+            ? '已携带错误栈启动 AI 定点修复（自动留存前置 Snapshot）'
+            : 'Started AI scoped fix with captured error stack (pre-edit Snapshot preserved)',
+        )
+      }
+    },
+    [isZh, showToast],
+  )
+
   // Listen for postMessage events ONLY from registered isolated Artboard iframes
   useEffect(() => {
     const onMessage = (ev: MessageEvent<IframeToParentMessage>) => {
@@ -268,6 +299,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (!data || typeof data !== 'object' || !('type' in data)) return
 
       if (data.type === 'FLY_IFRAME_READY') {
+        setRuntimeErrors((prev) => {
+          if (!(matchedArtboardId in prev)) return prev
+          const next = { ...prev }
+          delete next[matchedArtboardId]
+          return next
+        })
         const proj = useProjectStore.getState().currentProject
         if (proj) {
           postToArtboardIframe(matchedArtboardId, {
@@ -339,6 +376,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         setSpacePressed(data.pressed)
       } else if (data.type === 'FLY_SHORTCUT') {
         onShortcutFromIframe(data)
+      } else if (data.type === 'FLY_RUNTIME_ERROR') {
+        const normalizedErr: PreviewRuntimeErrorPayload = {
+          ...data.error,
+          artboardId: matchedArtboardId,
+        }
+        setRuntimeErrors((prev) => ({ ...prev, [matchedArtboardId]: normalizedErr }))
+        const briefMsg = normalizedErr.message.replace(/\s+/g, ' ').slice(0, 100)
+        showToast(
+          isZh ? `预览捕获报错：${briefMsg}` : `Preview error captured: ${briefMsg}`,
+        )
+      } else if (data.type === 'FLY_FIX_RUNTIME_ERROR') {
+        void handleFixRuntimeError(matchedArtboardId, {
+          ...data.error,
+          artboardId: matchedArtboardId,
+        })
+      } else if (data.type === 'FLY_RETRY_PREVIEW') {
+        setRuntimeErrors((prev) => {
+          if (!(matchedArtboardId in prev)) return prev
+          const next = { ...prev }
+          delete next[matchedArtboardId]
+          return next
+        })
       }
     }
 
@@ -346,6 +405,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => window.removeEventListener('message', onMessage)
   }, [
     exitInteractMode,
+    handleFixRuntimeError,
+    isZh,
     onShortcutFromIframe,
     processWheelGesture,
     setActiveArtboardId,
@@ -659,12 +720,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               }
               toolbarButtons={
                 <>
-                  {tier === 'app-runtime' && (
+                  {runtimeErrors[ab.id] && (
+                    <button
+                      type="button"
+                      className="ab-btn"
+                      style={{ color: 'var(--status-danger)', borderColor: 'var(--status-danger)' }}
+                      title={runtimeErrors[ab.id].message}
+                      onClick={() => {
+                        void handleFixRuntimeError(ab.id, runtimeErrors[ab.id])
+                      }}
+                      data-testid={`fix-runtime-error-btn-${ab.id}`}
+                    >
+                      <AlertTriangle size={10} />
+                      <span>{isZh ? '让 AI 修复此报错' : 'Fix with AI'}</span>
+                    </button>
+                  )}
+                  {(tier === 'app-runtime' || Boolean(runtimeErrors[ab.id])) && (
                     <button
                       type="button"
                       className="ab-btn"
                       title={t('title_reload_preview')}
                       onClick={() => {
+                        setRuntimeErrors((prev) => {
+                          if (!(ab.id in prev)) return prev
+                          const next = { ...prev }
+                          delete next[ab.id]
+                          return next
+                        })
                         reloadArtboardPreview(ab.id)
                         showToast(t('toast_preview_reloaded', { name: abTitle }))
                       }}

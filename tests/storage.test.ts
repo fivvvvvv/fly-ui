@@ -933,6 +933,150 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
   })
 })
 
+describe('Issue #23 Self-Contained Local Asset Sync to Artboard public/assets/', () => {
+  const TINY_PNG = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000002050102a729150d0000000049454e44ae426082',
+    'hex',
+  )
+
+  it('syncs referenced ./assets/<file> images into app-runtime artboards/<id>/public/assets/<file> on generate, iterate, and repo mode without polluting source', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fly-ui-asset-sync-'))
+    const db = new AppDatabase({ dbPath: join(root, 'app.db'), defaultTheme: 'obsidian' })
+    const store = new ProjectWorkspaceStore({ database: db, userDataPath: root })
+    try {
+      store.bootstrap()
+      const srcHero = join(root, 'hero-source.png')
+      const srcBg = join(root, 'bg-source.png')
+      const srcUnused = join(root, 'unused-source.png')
+      writeFileSync(srcHero, TINY_PNG)
+      writeFileSync(srcBg, Buffer.concat([TINY_PNG, Buffer.from('BG')]))
+      writeFileSync(srcUnused, Buffer.concat([TINY_PNG, Buffer.from('UNUSED')]))
+
+      const proj = store.createProject({
+        name: 'Asset Sync Standalone',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const heroAsset = store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: srcHero,
+        targetName: 'hero.png',
+      })
+      const bgAsset = store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: srcBg,
+        targetName: 'bg.png',
+      })
+      store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: srcUnused,
+        targetName: 'unused.png',
+      })
+
+      const committed = store.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'new',
+        items: [
+          {
+            title: '带图 React 画框',
+            titleEn: 'Image React Artboard',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/main.tsx': "import App from './App'\nexport default App\n",
+              'src/index.css': `@import "tailwindcss" source("../");\n.hero { background-image: url("./assets/${bgAsset.fileName}"); }\n`,
+              'src/App.tsx': `export default function App() {\n  return <main><img src="./assets/${heroAsset.fileName}" alt="Hero" /><img src="../assets/escape.png" alt="Ignored" /></main>\n}\n`,
+            },
+          },
+        ],
+      })
+
+      const abId = committed.activeArtboardId
+      const abDir = store.getArtboardDir(proj.id, abId)
+      const syncedHero = join(abDir, 'public', 'assets', heroAsset.fileName)
+      const syncedBg = join(abDir, 'public', 'assets', bgAsset.fileName)
+      const syncedUnused = join(abDir, 'public', 'assets', 'unused.png')
+
+      expect(existsSync(syncedHero)).toBe(true)
+      expect(readFileSync(syncedHero)).toEqual(TINY_PNG)
+      expect(existsSync(syncedBg)).toBe(true)
+      expect(readFileSync(syncedBg)).toEqual(Buffer.concat([TINY_PNG, Buffer.from('BG')]))
+      expect(existsSync(syncedUnused)).toBe(false)
+
+      // Disk source stays clean with ./assets/ and zero locator pollution
+      const appSrc = readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')
+      expect(appSrc).toContain(`./assets/${heroAsset.fileName}`)
+      expect(appSrc).not.toContain('data-fly-loc')
+
+      // Iterate mode preserves synced assets for newly referenced files
+      store.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'iterate',
+        targetArtboardId: abId,
+        items: [
+          {
+            title: '带图 React 画框',
+            titleEn: 'Image React Artboard',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/main.tsx': "import App from './App'\nexport default App\n",
+              'src/index.css': '@import "tailwindcss" source("../");\n',
+              'src/App.tsx': `export default function App() {\n  return <main><img src="./assets/${heroAsset.fileName}" alt="Updated" /></main>\n}\n`,
+            },
+          },
+        ],
+      })
+      expect(existsSync(syncedHero)).toBe(true)
+      expect(readFileSync(syncedHero)).toEqual(TINY_PNG)
+
+      // Repo mode isolates artboards & assets under .fly-ui/ and still syncs public/assets/
+      const repoDir = join(root, 'mounted-repo')
+      mkdirSync(repoDir, { recursive: true })
+      const repoProj = store.createProject({
+        name: 'Asset Sync Repo',
+        mode: 'repo',
+        rootPath: repoDir,
+        activeSkillSlug: 'superdesign',
+      })
+      const repoHero = store.importProjectAsset({
+        projectId: repoProj.id,
+        sourcePath: srcHero,
+        targetName: 'repo-hero.png',
+      })
+      const repoCommitted = store.commitGeneratedArtboards({
+        projectId: repoProj.id,
+        targetMode: 'new',
+        items: [
+          {
+            title: 'Repo App',
+            titleEn: 'Repo App',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/App.tsx': `export default function App() { return <img src="./assets/${repoHero.fileName}" alt="Repo" /> }\n`,
+            },
+          },
+        ],
+      })
+      const repoAbDir = store.getArtboardDir(repoProj.id, repoCommitted.activeArtboardId)
+      expect(existsSync(join(repoAbDir, 'public', 'assets', repoHero.fileName))).toBe(true)
+    } finally {
+      db.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('Issue #22: Session Snapshot Run Trace Persistence & 16 KB Thinking Stream Trimming', () => {
   let tempDir: string
   let dbPath: string

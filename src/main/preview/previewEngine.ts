@@ -271,27 +271,51 @@ function defaultTokens(): PlaceholderTokensInput {
   }
 }
 
-function buildCompileErrorOverlayModule(message: string): string {
+function buildCompileErrorOverlayModule(
+  message: string,
+  options?: { kind?: 'compile' | 'css'; sourceFile?: string },
+): string {
+  const kind = options?.kind ?? 'compile'
+  const sourceFile = options?.sourceFile ?? ''
+  const payloadJson = JSON.stringify({
+    kind,
+    message,
+    ...(sourceFile ? { sourceFile } : {}),
+  })
   const safeMsg = JSON.stringify(message)
+  const safeTitle = JSON.stringify(
+    kind === 'css' ? 'CSS Compilation Error' : 'App Runtime Compilation Error',
+  )
   return `
 (function () {
+  var errPayload = ${payloadJson};
+  if (typeof window.__FLY_REPORT_PREVIEW_ERROR__ === 'function') {
+    window.__FLY_REPORT_PREVIEW_ERROR__(errPayload);
+    return;
+  }
+  window.__FLY_PENDING_ERRORS__ = window.__FLY_PENDING_ERRORS__ || [];
+  window.__FLY_PENDING_ERRORS__.push(errPayload);
   var msg = ${safeMsg};
   var existing = document.getElementById('fly-runtime-compile-error');
   if (existing) existing.remove();
   var overlay = document.createElement('div');
   overlay.id = 'fly-runtime-compile-error';
   overlay.setAttribute('data-fly-compile-error', 'true');
+  overlay.setAttribute('data-fly-runtime-error', 'true');
+  overlay.setAttribute('data-fly-error-kind', errPayload.kind);
+  overlay.setAttribute('data-fly-interactive', 'true');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,0.92);color:#f8fafc;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;';
   var card = document.createElement('div');
   card.style.cssText = 'max-width:540px;width:100%;border:1px solid rgba(248,113,113,0.45);border-radius:10px;background:#111827;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,0.45);';
   var title = document.createElement('div');
   title.style.cssText = 'font-size:13px;font-weight:600;color:#fca5a5;margin-bottom:8px;';
-  title.textContent = 'App Runtime Compilation Error';
+  title.textContent = ${safeTitle};
   var pre = document.createElement('pre');
   pre.style.cssText = 'margin:0 0 14px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;color:#e2e8f0;max-height:240px;overflow:auto;';
   pre.textContent = msg;
   var btn = document.createElement('button');
   btn.type = 'button';
+  btn.setAttribute('data-fly-action', 'retry-preview');
   btn.textContent = 'Retry Preview';
   btn.style.cssText = 'padding:6px 12px;font-size:12px;font-weight:500;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#f8fafc;cursor:pointer;';
   btn.addEventListener('click', function () { window.location.reload(); });
@@ -299,14 +323,19 @@ function buildCompileErrorOverlayModule(message: string): string {
   card.appendChild(pre);
   card.appendChild(btn);
   overlay.appendChild(card);
-  document.body.appendChild(overlay);
+  (document.body || document.documentElement).appendChild(overlay);
 })();
 export default function FlyCompileErrorFallback() { return null; }
 `
 }
 
-function buildCompileErrorHtml(artboardId: string, message: string): string {
+function buildCompileErrorHtml(artboardId: string, message: string, sourceFile?: string): string {
   const safeMsg = escapeHtmlText(message)
+  const pendingPayload = JSON.stringify({
+    kind: 'compile',
+    message,
+    ...(sourceFile ? { sourceFile } : {}),
+  })
   const rawHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -321,14 +350,60 @@ function buildCompileErrorHtml(artboardId: string, message: string): string {
   </style>
 </head>
 <body>
-  <div id="fly-runtime-compile-error" data-fly-compile-error="true" class="err-card">
+  <div id="fly-runtime-compile-error" data-fly-compile-error="true" data-fly-runtime-error="true" data-fly-interactive="true" class="err-card">
     <div class="err-title">App Runtime Compilation Error</div>
     <pre>${safeMsg}</pre>
-    <button type="button" onclick="window.location.reload()">Retry Preview</button>
+    <button type="button" data-fly-action="retry-preview" onclick="window.location.reload()">Retry Preview</button>
   </div>
+  <script>
+    window.__FLY_PENDING_ERRORS__ = window.__FLY_PENDING_ERRORS__ || [];
+    window.__FLY_PENDING_ERRORS__.push(${pendingPayload});
+  </script>
 </body>
 </html>`
   return injectPreviewBridge(rawHtml, artboardId)
+}
+
+function injectPreviewErrorBoundaryIntoEntry(code: string): string {
+  if (code.includes('componentDidCatch') || code.includes('__FlyPreviewErrorBoundary')) {
+    return code
+  }
+  if (!/<App(?:\s+[^>]*)?\/>/.test(code)) {
+    return code
+  }
+  const boundaryDecl = `import { Component as __FlyErrComp } from 'react';
+class __FlyPreviewErrorBoundary extends __FlyErrComp {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error, info) {
+    window.dispatchEvent(new CustomEvent('app:render-error', {
+      detail: {
+        message: error && error.message ? error.message : String(error),
+        stack: error && error.stack ? error.stack : undefined,
+        componentStack: info && info.componentStack ? info.componentStack : undefined,
+      },
+    }));
+  }
+  render() { return this.state.error ? null : this.props.children; }
+}
+`
+  const wrapped = code.replace(
+    /<App(?:\s+[^>]*)?\/>/,
+    (match) => `<__FlyPreviewErrorBoundary>${match}</__FlyPreviewErrorBoundary>`,
+  )
+  return `${boundaryDecl}${wrapped}`
+}
+
+function isDirectCssStylesheetRequest(req: IncomingMessage | undefined, rawPath: string): boolean {
+  const query = rawPath.includes('?') ? rawPath.slice(rawPath.indexOf('?') + 1) : ''
+  if (/(?:^|&)direct(?:=|&|$)/.test(query)) {
+    return true
+  }
+  if (!req) return false
+  const secFetchDest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase()
+  if (secFetchDest === 'style') return true
+  const accept = String(req.headers.accept ?? '').toLowerCase()
+  return accept.startsWith('text/css')
 }
 
 /**
@@ -796,7 +871,7 @@ export class PreviewEngine {
           server.middlewares.use((err, req, res, _next) => {
             if (!err || res.headersSent) return
             const msg = err instanceof Error ? err.message : String(err)
-            this.sendCompileErrorResponse(res, req.url ?? '', msg)
+            this.sendCompileErrorResponse(req, res, req.url ?? '', msg)
           })
         }
       },
@@ -816,7 +891,11 @@ export class PreviewEngine {
           const realCleanId = resolveRealOrNormalizedPath(cleanId)
           const relPosixPath = relative(realArtboardDir, realCleanId).split(sep).join('/')
           if (relPosixPath && !relPosixPath.startsWith('..') && !posix.isAbsolute(relPosixPath)) {
-            nextCode = instrumentJsxSource(nextCode, relPosixPath)
+            if (/^(?:src\/)?main\.[jt]sx$/i.test(relPosixPath)) {
+              nextCode = injectPreviewErrorBoundaryIntoEntry(nextCode)
+            } else {
+              nextCode = instrumentJsxSource(nextCode, relPosixPath)
+            }
           }
         }
 
@@ -1028,7 +1107,10 @@ export class PreviewEngine {
 
       if (restRaw === 'assets' || restRaw.startsWith('assets/')) {
         const assetFileName = restRaw.slice('assets/'.length)
-        this.serveConfinedProjectAsset(projectId, assetFileName, method, res)
+        const fallbackPublicAssetsDir = record.artboardDir
+          ? join(record.artboardDir, 'public', 'assets')
+          : undefined
+        this.serveConfinedProjectAsset(projectId, assetFileName, method, res, fallbackPublicAssetsDir)
         return
       }
 
@@ -1065,6 +1147,7 @@ export class PreviewEngine {
     fileName: string,
     method: string,
     res: ServerResponse,
+    fallbackAssetsDir?: string,
   ): void {
     if (this.activeProjectId !== null && projectId !== this.activeProjectId) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -1072,12 +1155,12 @@ export class PreviewEngine {
       return
     }
     const assetsDir = this.projectAssetsDirs.get(projectId)
-    if (!assetsDir) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
-      res.end('Asset Not Found')
-      return
+    let resolved: ReturnType<typeof resolveConfinedAssetFile> = assetsDir
+      ? resolveConfinedAssetFile(assetsDir, fileName)
+      : { ok: false, reason: 'not_found' }
+    if (!resolved.ok && resolved.reason === 'not_found' && fallbackAssetsDir) {
+      resolved = resolveConfinedAssetFile(fallbackAssetsDir, fileName)
     }
-    const resolved = resolveConfinedAssetFile(assetsDir, fileName)
     if (!resolved.ok) {
       const status = resolved.reason === 'forbidden' ? 403 : 404
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -1182,7 +1265,7 @@ export class PreviewEngine {
       res.end(transformed)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      const errHtml = buildCompileErrorHtml(record.artboardId, message)
+      const errHtml = buildCompileErrorHtml(record.artboardId, message, 'index.html')
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -1198,17 +1281,41 @@ export class PreviewEngine {
     }
   }
 
-  private sendCompileErrorResponse(res: ServerResponse, rawPath: string, message: string): void {
+  private sendCompileErrorResponse(
+    req: IncomingMessage | undefined,
+    res: ServerResponse,
+    rawPath: string,
+    message: string,
+  ): void {
     if (res.headersSent) return
     const reqPath = rawPath.split('?')[0] ?? ''
     const ext = extname(reqPath).toLowerCase()
+    const normalizedSource = reqPath
+      .replace(/^\/@fs\/.*?(?:artboards\/[^/]+\/|\/)(src\/.+|index\.html|index\.css)$/i, '$1')
+      .replace(/^\/+/, '')
     if (ext === '.css') {
+      if (isDirectCssStylesheetRequest(req, rawPath)) {
+        res.writeHead(200, {
+          'Content-Type': 'text/css; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Fly-Compile-Error': '1',
+        })
+        res.end(
+          `/* Fly-UI CSS compile error: ${message.replace(/\*\//g, () => '* /')} */\n:root { --fly-css-compile-error: ${JSON.stringify(message)}; --fly-css-compile-source: ${JSON.stringify(normalizedSource || 'src/index.css')}; }\n`,
+        )
+        return
+      }
       res.writeHead(200, {
-        'Content-Type': 'text/css; charset=utf-8',
+        'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Fly-Compile-Error': '1',
       })
-      res.end(`/* Fly-UI CSS compile error: ${message.replace(/\*\//g, () => '* /')} */`)
+      res.end(
+        buildCompileErrorOverlayModule(message, {
+          kind: 'css',
+          sourceFile: normalizedSource || 'src/index.css',
+        }),
+      )
       return
     }
     res.writeHead(200, {
@@ -1216,7 +1323,12 @@ export class PreviewEngine {
       'Cache-Control': 'no-store',
       'X-Fly-Compile-Error': '1',
     })
-    res.end(buildCompileErrorOverlayModule(message))
+    res.end(
+      buildCompileErrorOverlayModule(message, {
+        kind: 'compile',
+        sourceFile: normalizedSource || undefined,
+      }),
+    )
   }
 
   private async delegateToViteMiddleware(
@@ -1231,7 +1343,7 @@ export class PreviewEngine {
         vite.middlewares(req, res, (err?: unknown) => {
           if (err && !res.headersSent) {
             const msg = err instanceof Error ? err.message : String(err)
-            this.sendCompileErrorResponse(res, subpath, msg)
+            this.sendCompileErrorResponse(req, res, req.url ?? subpath, msg)
           } else if (!res.headersSent) {
             res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
             res.end('Not Found')
@@ -1241,7 +1353,7 @@ export class PreviewEngine {
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      this.sendCompileErrorResponse(res, subpath, msg)
+      this.sendCompileErrorResponse(req, res, req.url ?? subpath, msg)
     }
   }
 

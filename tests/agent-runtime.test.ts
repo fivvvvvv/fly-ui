@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import {
+  assembleArtboardItem,
   parseWriteArtboardFilesToolArgs,
   validateArtboardPreflight,
 } from '@main/agent/artifactAssembler'
@@ -3670,6 +3671,299 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       expect(stage2Calls).toBe(3)
     } finally {
       await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+})
+
+describe('Issue #23 Standalone Scaffold, Root CSS Boundary & patch_artboard_source Preflight Self-Healing', () => {
+  it('scopes root-level index.css Tailwind scanning to "./" instead of escaping parent directory and configures tsconfig strict + unused flags', () => {
+    const rootCssItem = assembleArtboardItem(
+      {
+        title: 'Root CSS App',
+        titleEn: 'Root CSS App',
+        artifactTier: 'app-runtime',
+        files: {
+          'index.css': '@import "tailwindcss";\nbody { margin: 0; }\n',
+          'src/App.tsx':
+            "import { Sparkles } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><Sparkles /><h1>Root CSS</h1></main> }\n",
+        },
+      },
+      0,
+      DEFAULT_PROJECT_TOKENS,
+    )
+
+    expect(rootCssItem.files?.['index.css']).toContain('@import "tailwindcss" source("./");')
+    expect(rootCssItem.files?.['index.css']).not.toContain('source("../")')
+    expect(rootCssItem.files?.['src/index.css']).toContain('@import "tailwindcss" source("../");')
+
+    const escapedRootCssItem = assembleArtboardItem(
+      {
+        title: 'Escaped Root CSS App',
+        titleEn: 'Escaped Root CSS App',
+        artifactTier: 'app-runtime',
+        files: {
+          'index.css': '@import "tailwindcss" source("../");\n',
+          'src/App.tsx':
+            "export default function App() { return <main className=\"p-6\"><h1>Clamped</h1></main> }\n",
+        },
+      },
+      0,
+      DEFAULT_PROJECT_TOKENS,
+    )
+    expect(escapedRootCssItem.files?.['index.css']).toContain('@import "tailwindcss" source("./");')
+    expect(escapedRootCssItem.files?.['index.css']).not.toContain('source("../")')
+
+    const tsconfig = JSON.parse(rootCssItem.files?.['tsconfig.json'] ?? '{}') as {
+      compilerOptions?: Record<string, unknown>
+    }
+    expect(tsconfig.compilerOptions?.strict).toBe(true)
+    expect(tsconfig.compilerOptions?.noUnusedLocals).toBe(false)
+    expect(tsconfig.compilerOptions?.noUnusedParameters).toBe(false)
+  })
+
+  it('intercepts disallowed npm packages, unknown lucide icons, and missing relative imports inside patch_artboard_source and self-heals within the ReAct loop', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-patch-preflight-'))
+    const db = new AppDatabase({ dbPath: join(tempDir, 'app.db'), defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockAsyncCipher)
+    const server = new StaticPreviewServer()
+    const ipc = new MockIpcRegistrar()
+    const events: AgentStreamEvent[] = []
+    await server.start()
+
+    registerIpcHandlers({
+      ipcMain: ipc,
+      database: db,
+      secretStore,
+      previewServer: server,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+      emitAgentEvent: (ev) => events.push(ev),
+    })
+
+    const observedToolErrors: string[] = []
+    let capturedSystemPrompt = ''
+    let step = 0
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages.find((m) => m.role === 'system')?.content ?? ''
+      if (sysMsg.includes('Stage 2 Artifact Generator')) {
+        capturedSystemPrompt = sysMsg
+      }
+      const toolMsgs = body.messages.filter((m) => m.role === 'tool')
+      if (toolMsgs.length > 0) {
+        const lastTool = toolMsgs[toolMsgs.length - 1]?.content ?? ''
+        if (lastTool.includes('"ok":false')) {
+          observedToolErrors.push(lastTool)
+        }
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+      step += 1
+
+      const sendPatchCall = (id: string, replacementText: string) => {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id,
+                      function: {
+                        name: 'patch_artboard_source',
+                        arguments: JSON.stringify({
+                          patches: [
+                            {
+                              filePath: 'src/App.tsx',
+                              targetText:
+                                "import { Sparkles } from 'lucide-react'\nexport default function App() {\n  return (\n    <main className=\"p-6\">\n      <Sparkles className=\"w-4 h-4\" />\n      <h1>Original Studio</h1>\n    </main>\n  )\n}",
+                              replacementText,
+                            },
+                          ],
+                          summary: '局部补丁更新',
+                          summaryEn: 'Scoped patch update',
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+
+      if (step === 1) {
+        // Attempt 1: disallowed third-party package
+        sendPatchCall(
+          'call_patch_bad_pkg',
+          "import axios from 'axios'\nimport { Sparkles } from 'lucide-react'\nexport default function App() {\n  void axios\n  return (\n    <main className=\"p-6\">\n      <Sparkles className=\"w-4 h-4\" />\n      <h1>Bad Pkg</h1>\n    </main>\n  )\n}",
+        )
+      } else if (step === 2) {
+        // Attempt 2: unknown lucide-react icon
+        sendPatchCall(
+          'call_patch_bad_icon',
+          "import { TotallyNonExistentIcon999 } from 'lucide-react'\nexport default function App() {\n  return (\n    <main className=\"p-6\">\n      <TotallyNonExistentIcon999 className=\"w-4 h-4\" />\n      <h1>Bad Icon</h1>\n    </main>\n  )\n}",
+        )
+      } else if (step === 3) {
+        // Attempt 3: missing relative import
+        sendPatchCall(
+          'call_patch_missing_rel',
+          "import { GhostPanel } from './components/GhostPanel'\nexport default function App() {\n  return (\n    <main className=\"p-6\">\n      <GhostPanel />\n      <h1>Missing Rel</h1>\n    </main>\n  )\n}",
+        )
+      } else if (step === 4) {
+        // Attempt 4: clean valid self-healed React code
+        sendPatchCall(
+          'call_patch_valid',
+          "import { Check, Sparkles } from 'lucide-react'\nexport default function App() {\n  return (\n    <main className=\"p-6\">\n      <Sparkles className=\"w-4 h-4\" />\n      <Check className=\"w-4 h-4\" />\n      <h1>Self Healed Studio</h1>\n    </main>\n  )\n}",
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: { content: JSON.stringify({ summary: '自愈完成', summaryEn: 'Self-healed' }) },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:patch-preflight',
+        plaintext: 'sk-patch-preflight-123',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Patch Preflight Stub',
+        baseUrl,
+        modelName: 'stub-model',
+        secretRef: 'route:patch-preflight',
+        priority: 1,
+        enabled: true,
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Patch Preflight Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      // Seed a valid app-runtime Artboard on disk
+      const abId = 'ab-patch-preflight'
+      const abDir = join(proj.rootPath, 'artboards', abId)
+      mkdirSync(join(abDir, 'src'), { recursive: true })
+      const assembled = assembleArtboardItem(
+        {
+          title: 'Preflight Target',
+          titleEn: 'Preflight Target',
+          artifactTier: 'app-runtime',
+          files: {
+            'src/App.tsx':
+              "import { Sparkles } from 'lucide-react'\nexport default function App() {\n  return (\n    <main className=\"p-6\">\n      <Sparkles className=\"w-4 h-4\" />\n      <h1>Original Studio</h1>\n    </main>\n  )\n}",
+          },
+        },
+        0,
+        DEFAULT_PROJECT_TOKENS,
+      )
+      for (const [rel, content] of Object.entries(assembled.files ?? {})) {
+        const targetFile = join(abDir, rel)
+        mkdirSync(join(targetFile, '..'), { recursive: true })
+        writeFileSync(targetFile, content, 'utf8')
+      }
+      writeFileSync(
+        join(proj.rootPath, '.fly-ui', 'artboards.json'),
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            artboards: [
+              {
+                id: abId,
+                projectId: proj.id,
+                title: 'Preflight Target',
+                titleEn: 'Preflight Target',
+                parentId: null,
+                artifactTier: 'app-runtime',
+                sourceFile: `artboards/${abId}/index.html`,
+                previewPath: `/artboard/${proj.id}/${abId}/`,
+                x: 64,
+                y: 40,
+                width: 560,
+                height: 520,
+                snapshots: [
+                  {
+                    id: 'snap-init',
+                    artboardId: abId,
+                    label: '#1 初始',
+                    labelEn: '#1 Init',
+                    reason: 'Init',
+                    timestamp: '10:00',
+                    accentHex: '#2563EB',
+                    radiusPx: 10,
+                  },
+                ],
+                activeSnapshotId: 'snap-init',
+                themeMode: 'light',
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      )
+
+      const runRes = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, {
+        projectId: proj.id,
+        artboardId: abId,
+        loc: 'src/App.tsx:6:7',
+        instruction: 'Update title and add a Check icon',
+      })
+
+      let finalEv: AgentStreamEvent | undefined
+      const deadline = Date.now() + 8000
+      while (Date.now() < deadline) {
+        finalEv = events.find(
+          (e) => e.runId === runRes.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (finalEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+
+      expect(finalEv?.type, finalEv?.messageEn ?? finalEv?.message).toBe('complete')
+      expect(observedToolErrors.length).toBe(3)
+      expect(observedToolErrors[0]).toContain('axios')
+      expect(observedToolErrors[1]).toContain('TotallyNonExistentIcon999')
+      expect(observedToolErrors[2]).toContain('src/components/GhostPanel')
+      expect(capturedSystemPrompt).toContain('tsc --noEmit')
+
+      const updatedApp = readFileSync(join(abDir, 'src/App.tsx'), 'utf8')
+      expect(updatedApp).toContain('Self Healed Studio')
+      expect(updatedApp).not.toContain('axios')
+      expect(updatedApp).not.toContain('data-fly-loc')
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+      await server.stop()
+      db.close()
+      rmSync(tempDir, { recursive: true, force: true })
     }
   })
 })
