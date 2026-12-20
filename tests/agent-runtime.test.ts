@@ -10,9 +10,14 @@ import {
   validateArtboardPreflight,
 } from '@main/agent/artifactAssembler'
 import { Stage1BriefPayloadSchema } from '@main/agent/schemas'
-import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
+import {
+  DEFAULT_PROJECT_TOKENS,
+  ERROR_CODES,
+  MAX_PERSISTED_THINKING_BYTES,
+} from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
+  AgentSessionSnapshot,
   AgentStreamEvent,
   AppSettingsSnapshot,
   Artboard,
@@ -3959,6 +3964,849 @@ describe('Issue #23 Standalone Scaffold, Root CSS Boundary & patch_artboard_sour
       await server.stop()
       db.close()
       rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Issue #22: Observable Run Trace, Thinking Isolation, Default Single Artboard, Partial Variants & Failure Diagnostics', () => {
+  let tempDir: string
+  let dbPath: string
+  let ipc: MockIpcRegistrar
+  let db: AppDatabase
+  let server: StaticPreviewServer
+  let events: AgentStreamEvent[]
+
+  async function setupRuntime(opts?: { streamIdleTimeoutMs?: number; streamTotalTimeoutMs?: number }) {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-agent-obs-'))
+    dbPath = join(tempDir, 'app.db')
+    ipc = new MockIpcRegistrar()
+    db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockAsyncCipher)
+    server = new StaticPreviewServer()
+    await server.start()
+    events = []
+
+    registerIpcHandlers({
+      ipcMain: ipc,
+      database: db,
+      secretStore,
+      previewServer: server,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+      streamIdleTimeoutMs: opts?.streamIdleTimeoutMs,
+      streamTotalTimeoutMs: opts?.streamTotalTimeoutMs,
+      emitAgentEvent: (ev) => events.push(ev),
+    })
+  }
+
+  afterEach(async () => {
+    if (server) {
+      await server.stop()
+    }
+    try {
+      db?.close()
+    } catch {
+      // ignore
+    }
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('isolates Gemini part.thought=true Thinking Stream from Stage 1 & Stage 2 JSON parsing, defaults variantCount to 1, and never leaks thinking into Artboard disk source', async () => {
+    await setupRuntime()
+
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        systemInstruction?: { parts?: Array<{ text?: string }> }
+        contents?: Array<{ parts?: Array<{ functionResponse?: unknown }> }>
+      }
+      const sysText = parsed.systemInstruction?.parts?.[0]?.text ?? ''
+      const hasToolResp = (parsed.contents ?? []).some((c) =>
+        (c.parts ?? []).some((p) => Boolean(p.functionResponse)),
+      )
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysText.includes('Stage 1 Design Brief Planner')) {
+        // Deliberately inject broken braces and fake JSON code blocks inside part.thought: true
+        res.write(
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      thought: true,
+                      text: 'Thinking loudly: ```json\n{"title":"CORRUPTED_THOUGHT","accent":"not-hex"}\n``` {unclosed',
+                    },
+                    {
+                      thought: false,
+                      // Deliberately omit variantCount to verify default is 1!
+                      text: JSON.stringify({
+                        title: 'Gemini 隔离验证',
+                        titleEn: 'Gemini Isolation Check',
+                        summary: '思考流与结构化 JSON 彻底分离',
+                        summaryEn: 'Thinking Stream strictly isolated from JSON',
+                        accent: '#2563EB',
+                        direction: 'minimal',
+                        artifactEngine: 'app-runtime',
+                      }),
+                    },
+                  ],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.end()
+        return
+      }
+
+      if (!hasToolResp) {
+        res.write(
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      thought: true,
+                      text: 'Stage 2 internal reasoning with {braces} & SECRET_THOUGHT_MARKER',
+                    },
+                    {
+                      functionCall: {
+                        name: 'write_artboard_files',
+                        args: {
+                          artboards: [
+                            {
+                              title: 'Gemini 洁净作品',
+                              titleEn: 'Gemini Clean App',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { useState } from 'react'\nimport { Sparkles } from 'lucide-react'\nexport default function App() { const [n, setN] = useState(0); return <main className=\"p-8\"><Sparkles className=\"w-5 h-5\" /><h1>Gemini Clean App</h1><button type=\"button\" onClick={() => setN(n + 1)}>Count {n}</button></main> }\n",
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.end()
+        return
+      }
+
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ summary: 'Gemini 生成完成', summaryEn: 'Gemini complete' }) }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:gemini-think',
+        plaintext: 'AIzaSy-gemini-secret-isolation-key',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'gemini',
+        label: 'Gemini 2.5 Thinking',
+        baseUrl,
+        modelName: 'gemini-2.5-flash',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:gemini-think',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Gemini Thinking Isolation Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      const s1 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: '创建一个极简交互计数器页面',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        briefEv = events.find((e) => e.runId === s1.runId && (e.type === 'brief' || e.type === 'error'))
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.type, briefEv?.messageEn ?? briefEv?.message).toBe('brief')
+      expect(briefEv?.brief?.titleEn).toBe('Gemini Isolation Check')
+      // Default variantCount MUST be 1
+      expect(briefEv?.brief?.variantCount).toBe(1)
+
+      const s1Thinking = events.filter((e) => e.runId === s1.runId && e.type === 'thinking_delta')
+      expect(s1Thinking.length).toBeGreaterThanOrEqual(1)
+      expect(s1Thinking.map((e) => e.thinkingDelta).join('')).toContain('CORRUPTED_THOUGHT')
+
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'minimal',
+        variantCount: briefEv!.brief!.variantCount,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+
+      let completeEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        completeEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (completeEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(completeEv?.type, completeEv?.messageEn ?? completeEv?.message).toBe('complete')
+
+      const s2Thinking = events.filter((e) => e.runId === s2.runId && e.type === 'thinking_delta')
+      expect(s2Thinking.length).toBeGreaterThanOrEqual(1)
+      expect(s2Thinking.map((e) => e.thinkingDelta).join('')).toContain('SECRET_THOUGHT_MARKER')
+
+      // Verify disk source has ZERO thinking leakage
+      const created = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).filter((a) => a.id.startsWith('ab-gen-'))
+      expect(created).toHaveLength(1)
+      const appSource = readFileSync(
+        join(proj.rootPath, 'artboards', created[0].id, 'src', 'App.tsx'),
+        'utf8',
+      )
+      expect(appSource).toContain('Gemini Clean App')
+      expect(appSource).not.toContain('SECRET_THOUGHT_MARKER')
+      expect(appSource).not.toContain('CORRUPTED_THOUGHT')
+    } finally {
+      llmServer.closeAllConnections?.()
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('emits real-time Stage 1 & Stage 2 Run Trace steps, tool calls, preflight self-heal retries, active file/byte progress, omits hardcoded max_tokens=16384, and preserves partial Variants with explicit warning when 1 of 2 succeeds', async () => {
+    await setupRuntime()
+
+    const capturedStage2Bodies: Array<Record<string, unknown>> = []
+    let stage1Turn = 0
+    let stage2Turn = 0
+
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+      const messages = (parsed.messages ?? []) as Array<{ role: string; content?: string }>
+      const sysMsg = messages.find((m) => m.role === 'system')?.content ?? ''
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        stage1Turn += 1
+        if (stage1Turn === 1) {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_s1_tokens',
+                        function: { name: 'read_project_tokens', arguments: '{}' },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content:
+                      '<think>Planning dual variants carefully...</think>' +
+                      JSON.stringify({
+                        title: '双方案部分成功验证',
+                        titleEn: 'Partial Variant Verification',
+                        summary: '验证实时轨迹与部分达标保留',
+                        summaryEn: 'Verify real-time trace and partial variant retention',
+                        accent: '#2563EB',
+                        direction: 'editorial',
+                        variantCount: 2,
+                        artifactEngine: 'app-runtime',
+                      }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        }
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      capturedStage2Bodies.push(parsed)
+      stage2Turn += 1
+
+      if (stage2Turn === 1) {
+        // First turn triggers preflight failure (unknown Lucide icon) -> self-heal retry step!
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_s2_bad',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: '无效图标草稿',
+                              titleEn: 'Bad Icon Draft',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { NonExistentMagicIcon999 } from 'lucide-react'\nexport default function App() { return <main className=\"p-8\"><NonExistentMagicIcon999 /><h1>Broken</h1><p>This should be caught by preflight validation before commit.</p></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (stage2Turn === 2) {
+        // Second turn fixes Variant #1 cleanly (1 of 2 requested)
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_s2_good1',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: '达标主方案',
+                              titleEn: 'Valid Primary Variant',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { useState } from 'react'\nimport { Activity, ArrowRight } from 'lucide-react'\nexport default function App() { const [tab, setTab] = useState('overview'); return <main className=\"min-h-screen p-8\"><header className=\"flex items-center justify-between mb-6\"><h1 className=\"text-2xl font-semibold flex items-center gap-2\"><Activity className=\"w-5 h-5\" />Valid Primary Variant</h1><button type=\"button\" onClick={() => setTab(tab === 'overview' ? 'details' : 'overview')} className=\"px-3 py-1.5 rounded border flex items-center gap-1\">Switch {tab}<ArrowRight className=\"w-4 h-4\" /></button></header><section className=\"grid grid-cols-2 gap-4\"><article className=\"p-4 rounded border\"><h2>Metrics</h2><p>Active workspace telemetry ready for standalone execution.</p></article><article className=\"p-4 rounded border\"><h2>Status</h2><p>All runtime checks green.</p></article></section></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        // Model stops without generating Variant #2 -> partial success MUST keep Variant #1 with warning!
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({ summary: '仅完成主方案', summaryEn: 'Only primary finished' }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:obs-partial',
+        plaintext: 'sk-obs-partial-secret-123456',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'OpenAI Partial Stub',
+        baseUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:obs-partial',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Partial Variant & Trace Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      const s1 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: '请生成两套不同风格的控制台',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        briefEv = events.find((e) => e.runId === s1.runId && (e.type === 'brief' || e.type === 'error'))
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.type, briefEv?.messageEn ?? briefEv?.message).toBe('brief')
+
+      // Stage 1 must emit real-time trace_update events for tool calls and progress!
+      const s1TraceUpdates = events.filter((e) => e.runId === s1.runId && e.type === 'trace_update')
+      expect(s1TraceUpdates.length).toBeGreaterThanOrEqual(2)
+      expect(
+        s1TraceUpdates.some((e) =>
+          (e.steps ?? []).some((st) => st.titleEn?.includes('read_project_tokens')),
+        ),
+      ).toBe(true)
+
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 2,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+
+      let completeEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        completeEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (completeEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+
+      // Partial success: 1 of 2 succeeded -> MUST complete with WARN badge & partial_variants notice instead of wiping to 0!
+      expect(completeEv?.type, completeEv?.messageEn ?? completeEv?.message).toBe('complete')
+      expect(completeEv?.badge).toBe('WARN')
+      expect(completeEv?.notice?.kind).toBe('partial_variants')
+      expect(completeEv?.notice?.messageEn).toContain('1/2')
+      expect(completeEv?.trace?.status).toBe('warn')
+
+      // Stage 2 request payload MUST NOT send hardcoded excessive max_tokens: 16384
+      expect(capturedStage2Bodies.length).toBeGreaterThanOrEqual(2)
+      expect(capturedStage2Bodies[0].max_tokens).toBeUndefined()
+
+      // Stage 2 emitted preflight self-heal retry step AND active file/byte progress events
+      const s2TraceUpdates = events.filter((e) => e.runId === s2.runId && e.type === 'trace_update')
+      expect(
+        s2TraceUpdates.some((e) =>
+          (e.steps ?? []).some((st) => st.kind === 'preflight' && st.status === 'warn'),
+        ),
+      ).toBe(true)
+      expect(
+        s2TraceUpdates.some(
+          (e) =>
+            (e.progress?.toolBytes ?? 0) > 0 &&
+            (e.progress?.activeFiles ?? []).includes('src/App.tsx'),
+        ),
+      ).toBe(true)
+
+      // Retained valid Artboard persisted on disk!
+      const created = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).filter((a) => a.id.startsWith('ab-gen-'))
+      expect(created).toHaveLength(1)
+      expect(created[0].titleEn).toBe('Valid Primary Variant')
+    } finally {
+      llmServer.closeAllConnections?.()
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('produces sanitized structured diagnostics (zero API key leakage) across empty response, truncated tool args, invalid format, cooldown unavailable, and idle timeout, and persists <=16 KB Thinking Run Traces to session snapshot', async () => {
+    await setupRuntime({ streamIdleTimeoutMs: 90, streamTotalTimeoutMs: 2_000 })
+
+    const SECRET_API_KEY = 'sk-super-secret-never-leak-987654321'
+    const hugeThinkingChunk = '深度思考分析组件架构与状态流转设计过程。'.repeat(600) // > 30 KB UTF-8
+
+    type FailureMode =
+      | 'empty_response'
+      | 'truncated_tool_args'
+      | 'invalid_format'
+      | 'idle_timeout'
+      | 'auth_echo_secret'
+    let currentMode: FailureMode = 'empty_response'
+    const openResponses: Array<{ writableEnded: boolean; end: () => void }> = []
+
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content?: string }>
+      }
+      const sysMsg = parsed.messages?.find((m) => m.role === 'system')?.content ?? ''
+
+      if (currentMode === 'auth_echo_secret') {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        // Malicious/verbose proxy echoes back caller's API key in body!
+        res.end(
+          JSON.stringify({
+            error: { message: `Invalid key Bearer ${SECRET_API_KEY} rejected by upstream` },
+          }),
+        )
+        return
+      }
+
+      if (currentMode === 'idle_timeout') {
+        openResponses.push(res)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { reasoning_content: hugeThinkingChunk } }],
+          })}\n\n`,
+        )
+        // Go silent past 90ms idle timeout
+        return
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (currentMode === 'empty_response') {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { reasoning_content: hugeThinkingChunk } }],
+          })}\n\n`,
+        )
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: '' }, finish_reason: 'stop' }],
+          })}\n\n`,
+        )
+      } else if (currentMode === 'invalid_format') {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: `Sorry, cannot parse with key ${SECRET_API_KEY} — plain prose only`,
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (currentMode === 'truncated_tool_args') {
+        if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: JSON.stringify({
+                      title: '截断测试',
+                      titleEn: 'Trunc Test',
+                      accent: '#2563EB',
+                      direction: 'minimal',
+                      variantCount: 1,
+                      artifactEngine: 'app-runtime',
+                    }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else {
+          const toolReplies = (parsed.messages ?? []).filter((m) => m.role === 'tool')
+          if (toolReplies.length === 0) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_cut',
+                          function: {
+                            name: 'write_artboard_files',
+                            arguments: `{"artboards":[{"title":"CutOff ${SECRET_API_KEY}","files":{"src/App.tsx":"export default`,
+                          },
+                        },
+                      ],
+                    },
+                    finish_reason: 'length',
+                  },
+                ],
+              })}\n\n`,
+            )
+          } else {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: '' }, finish_reason: 'length' }],
+              })}\n\n`,
+            )
+          }
+        }
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    const waitForTerminal = async (runId: string, timeoutMs = 4000): Promise<AgentStreamEvent> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const found = events.find(
+          (e) =>
+            e.runId === runId &&
+            (e.type === 'error' || e.type === 'brief' || e.type === 'complete'),
+        )
+        if (found) return found
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      throw new Error(`Timed out waiting for terminal event on run ${runId}`)
+    }
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:diag-test',
+        plaintext: SECRET_API_KEY,
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        id: 'route-diag-1',
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Diagnostics Test Route',
+        baseUrl,
+        modelName: 'deepseek-reasoner',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:diag-test',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Failure Diagnostics Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      // 1) Empty response (with >30 KB Thinking Stream)
+      currentMode = 'empty_response'
+      const rEmpty = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Empty response test',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      const evEmpty = await waitForTerminal(rEmpty.runId)
+      expect(evEmpty.type).toBe('error')
+      expect(evEmpty.diagnostics).toMatchObject({
+        provider: 'openai',
+        modelName: 'deepseek-reasoner',
+        stage: 'stage1_brief',
+        errorCode: ERROR_CODES.EMPTY_RESPONSE,
+        finishReason: 'stop',
+      })
+
+      // 2) Invalid non-JSON format (with echoed API key that MUST be redacted)
+      currentMode = 'invalid_format'
+      const rFormat = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Invalid format test',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      const evFormat = await waitForTerminal(rFormat.runId)
+      expect(evFormat.type).toBe('error')
+      expect(evFormat.diagnostics).toMatchObject({
+        provider: 'openai',
+        modelName: 'deepseek-reasoner',
+        stage: 'stage1_brief',
+        errorCode: ERROR_CODES.INVALID_FORMAT,
+      })
+      expect(evFormat.diagnostics?.rawExcerpt).toContain('[REDACTED]')
+      expect(JSON.stringify(evFormat)).not.toContain(SECRET_API_KEY)
+
+      // 3) Truncated tool arguments (finishReason: 'length') in Stage 2
+      currentMode = 'truncated_tool_args'
+      const rBrief = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Truncated args brief',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      const evBrief = await waitForTerminal(rBrief.runId)
+      expect(evBrief.type, evBrief.messageEn ?? evBrief.message).toBe('brief')
+
+      const rTrunc = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: evBrief.brief!.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'minimal',
+        variantCount: 1,
+        fastSkip: false,
+      })
+      const evTrunc = await waitForTerminal(rTrunc.runId)
+      expect(evTrunc.type).toBe('error')
+      expect(evTrunc.diagnostics).toMatchObject({
+        provider: 'openai',
+        modelName: 'deepseek-reasoner',
+        stage: 'stage2_generate',
+        errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+        finishReason: 'length',
+      })
+      expect(evTrunc.diagnostics?.rawExcerpt).toContain('CutOff')
+      expect(JSON.stringify(evTrunc)).not.toContain(SECRET_API_KEY)
+
+      // 4) Idle stream timeout
+      currentMode = 'idle_timeout'
+      const rTimeout = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Idle timeout test',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      const evTimeout = await waitForTerminal(rTimeout.runId, 5000)
+      expect(evTimeout.type).toBe('error')
+      expect(evTimeout.diagnostics).toMatchObject({
+        provider: 'openai',
+        modelName: 'deepseek-reasoner',
+        stage: 'stage1_brief',
+        errorCode: ERROR_CODES.STREAM_IDLE_TIMEOUT,
+      })
+
+      // 5) Route unavailable (currently in cooldown right after idle timeout!)
+      const rCooldown = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Cooldown unavailable test',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      const evCooldown = await waitForTerminal(rCooldown.runId)
+      expect(evCooldown.type).toBe('error')
+      expect(evCooldown.diagnostics).toMatchObject({
+        provider: 'openai',
+        modelName: 'deepseek-reasoner',
+        stage: 'stage1_brief',
+        errorCode: ERROR_CODES.MODEL_ALL_IN_COOLDOWN,
+      })
+
+      // 6) Auth error echoing secret key (after resetCooldown: true) MUST redact API key everywhere
+      currentMode = 'auth_echo_secret'
+      const rAuth = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Auth echo secret test',
+        attachmentLabels: [],
+        cdpAudit: false,
+        resetCooldown: true,
+      })
+      const evAuth = await waitForTerminal(rAuth.runId)
+      expect(evAuth.type).toBe('error')
+      expect(evAuth.diagnostics?.errorCode).toBe(ERROR_CODES.MODEL_AUTH_ERROR)
+      expect(evAuth.diagnostics?.httpStatus).toBe(401)
+      expect(JSON.stringify(evAuth)).not.toContain(SECRET_API_KEY)
+
+      // Verify ALL successful & failed Run Traces persisted cleanly to disk session snapshot with <=16 KB Thinking & zero API Key leakage
+      const persistedSession = await ipc.invoke<AgentSessionSnapshot | null>(
+        IPC_CHANNELS.AGENT_GET_SESSION,
+        { projectId: proj.id },
+      )
+      expect(persistedSession).not.toBeNull()
+      const rawSessionFile = readFileSync(
+        join(proj.rootPath, '.fly-ui', 'sessions', 'current.json'),
+        'utf8',
+      )
+      expect(rawSessionFile).not.toContain(SECRET_API_KEY)
+
+      const persistedBriefMsg = persistedSession!.messages.find((m) => m.runId === rBrief.runId)
+      expect(persistedBriefMsg?.badge).toBe('BRIEF')
+      expect(persistedBriefMsg?.brief?.titleEn).toBe('Trunc Test')
+
+      const persistedEmptyMsg = persistedSession!.messages.find((m) => m.runId === rEmpty.runId)
+      expect(persistedEmptyMsg?.badge).toBe('ERROR')
+      expect(persistedEmptyMsg?.diagnostics?.errorCode).toBe(ERROR_CODES.EMPTY_RESPONSE)
+      expect(persistedEmptyMsg?.runTrace?.thinkingTruncated).toBe(true)
+      expect(
+        Buffer.byteLength(persistedEmptyMsg!.runTrace!.thinking, 'utf8'),
+      ).toBeLessThanOrEqual(MAX_PERSISTED_THINKING_BYTES)
+
+      const persistedTruncMsg = persistedSession!.messages.find((m) => m.runId === rTrunc.runId)
+      expect(persistedTruncMsg?.diagnostics?.errorCode).toBe(ERROR_CODES.TOOL_ARGS_TRUNCATED)
+      expect(persistedTruncMsg?.diagnostics?.finishReason).toBe('length')
+      expect(persistedTruncMsg?.runTrace?.retryPayload?.kind).toBe('confirm_brief')
+
+      const persistedTimeoutMsg = persistedSession!.messages.find((m) => m.runId === rTimeout.runId)
+      expect(persistedTimeoutMsg?.diagnostics?.errorCode).toBe(ERROR_CODES.STREAM_IDLE_TIMEOUT)
+    } finally {
+      for (const r of openResponses) {
+        if (!r.writableEnded) r.end()
+      }
+      llmServer.closeAllConnections?.()
+      await new Promise<void>((r) => llmServer.close(() => r()))
     }
   })
 })

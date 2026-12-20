@@ -124,7 +124,22 @@ async function probeOllamaTags(
       }
     }
     const data = (await res.json().catch(() => ({}))) as {
+      error?: string | { message?: string }
       models?: Array<{ name?: string; model?: string }>
+    }
+    if (data.error) {
+      const errMsg =
+        typeof data.error === 'string'
+          ? data.error
+          : (data.error.message ?? 'Ollama error payload')
+      return {
+        ok: false,
+        provider: 'ollama',
+        latencyMs,
+        mode: 'live',
+        message: `Ollama 返回错误：${errMsg}`,
+        messageEn: `Ollama returned error: ${errMsg}`,
+      }
     }
     if (Array.isArray(data.models)) {
       const target = input.modelName.trim()
@@ -216,13 +231,23 @@ export async function probeModelConnection(
   }
 
   try {
-    await invokeModelAdapter(probeRoute, input.apiKey, {
+    const res = await invokeModelAdapter(probeRoute, input.apiKey, {
       messages: [{ role: 'user', content: 'ping' }],
-      maxTokens: 1,
+      maxTokens: 16,
       stream: false,
       timeoutMs,
     })
     const latencyMs = Math.max(1, Math.round(performance.now() - startMs))
+    if (!res.text.trim() && !res.reasoning?.trim() && res.toolCalls.length === 0) {
+      return {
+        ok: false,
+        provider: input.provider,
+        latencyMs,
+        mode: 'live',
+        message: `${nameZh} 探测返回空响应，请检查模型名、配额或兼容中转配置`,
+        messageEn: `${nameEn} probe returned an empty response; verify model name, quota, or proxy configuration`,
+      }
+    }
     return {
       ok: true,
       provider: input.provider,

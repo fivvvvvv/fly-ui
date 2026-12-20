@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ERROR_CODES } from '@shared/constants/workbench'
+import { ERROR_CODES, MAX_PERSISTED_THINKING_BYTES } from '@shared/constants/workbench'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import {
   readDirectoryTreeMap,
@@ -1074,5 +1074,181 @@ describe('Issue #23 Self-Contained Local Asset Sync to Artboard public/assets/',
       db.close()
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Issue #22: Session Snapshot Run Trace Persistence & 16 KB Thinking Stream Trimming', () => {
+  let tempDir: string
+  let dbPath: string
+  let db: AppDatabase
+  let workspaceStore: ProjectWorkspaceStore
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-trace-storage-'))
+    dbPath = join(tempDir, 'app.db')
+    db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    workspaceStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+    })
+    workspaceStore.bootstrap()
+  })
+
+  afterEach(() => {
+    try {
+      db.close()
+    } catch {
+      // ignore
+    }
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('persists successful and failed Run Traces, Design Brief capsules, and structured diagnostics while strictly trimming Thinking Stream to <= 16 KB UTF-8 without corrupting multi-byte characters', () => {
+    const project = workspaceStore.createProject({
+      name: 'Run Trace Persistence Project',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+
+    // Generate > 24 KB of mixed CJK + emoji + ASCII thinking text
+    const hugeThinking = '深度分析配色、排版层级与组件交互细节🚀—'.repeat(700)
+    const rawByteLen = Buffer.byteLength(hugeThinking, 'utf8')
+    expect(rawByteLen).toBeGreaterThan(MAX_PERSISTED_THINKING_BYTES)
+
+    const now = new Date().toISOString()
+    workspaceStore.appendSessionMessage(project.id, {
+      runId: 'run-ok-1',
+      role: 'phase',
+      text: '已完成 Stage 2 生成',
+      textEn: 'Stage 2 completed',
+      badge: 'DONE',
+      steps: [
+        {
+          id: 's1',
+          title: '思考并写入组件',
+          titleEn: 'Planned & wrote components',
+          durationLabel: '1.2s',
+          status: 'done',
+          kind: 'tool',
+        },
+      ],
+      runTrace: {
+        runId: 'run-ok-1',
+        status: 'complete',
+        stage: 'stage2_generate',
+        routeMeta: {
+          routeId: 'route-oa-1',
+          provider: 'openai',
+          label: 'DeepSeek',
+          modelName: 'deepseek-reasoner',
+        },
+        thinking: hugeThinking,
+        thinkingBytes: rawByteLen,
+        hasNativeThinking: true,
+        steps: [
+          {
+            id: 's1',
+            title: '思考并写入组件',
+            titleEn: 'Planned & wrote components',
+            durationLabel: '1.2s',
+            status: 'done',
+            kind: 'tool',
+          },
+        ],
+        startedAt: now,
+        finishedAt: now,
+        durationMs: 1200,
+      },
+    })
+
+    workspaceStore.appendSessionMessage(project.id, {
+      runId: 'run-err-2',
+      role: 'phase',
+      text: 'Stage 2 生成失败：工具参数截断',
+      textEn: 'Stage 2 failed: tool arguments truncated',
+      badge: 'ERROR',
+      errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+      diagnostics: {
+        provider: 'anthropic',
+        modelName: 'claude-sonnet-4-5',
+        routeId: 'route-ant-1',
+        stage: 'stage2_generate',
+        errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+        finishReason: 'length',
+        stepsExecuted: 2,
+        toolCalls: ['write_artboard_files'],
+        rawExcerpt: '{"artboards":[{"title":"Cut',
+        summary: '模型输出达到长度上限导致工具参数被截断',
+        summaryEn: 'Model output hit token length limit truncating tool arguments',
+        retryable: true,
+        occurredAt: now,
+      },
+      runTrace: {
+        runId: 'run-err-2',
+        status: 'error',
+        stage: 'stage2_generate',
+        thinking: hugeThinking,
+        thinkingBytes: rawByteLen,
+        hasNativeThinking: true,
+        steps: [
+          {
+            id: 'err-step',
+            title: '工具参数 JSON 解析失败',
+            titleEn: 'Tool arguments JSON parse failed',
+            durationLabel: 'ERR',
+            status: 'error',
+            kind: 'tool',
+          },
+        ],
+        startedAt: now,
+        finishedAt: now,
+        diagnostics: {
+          provider: 'anthropic',
+          modelName: 'claude-sonnet-4-5',
+          routeId: 'route-ant-1',
+          stage: 'stage2_generate',
+          errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+          finishReason: 'length',
+          stepsExecuted: 2,
+          toolCalls: ['write_artboard_files'],
+          rawExcerpt: '{"artboards":[{"title":"Cut',
+          summary: '模型输出达到长度上限导致工具参数被截断',
+          summaryEn: 'Model output hit token length limit truncating tool arguments',
+          retryable: true,
+          occurredAt: now,
+        },
+      },
+    })
+
+    // Reload from a fresh store instance (simulating restart / project switch)
+    const reloadedStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+    })
+    const session = reloadedStore.getSession(project.id)
+    expect(session).not.toBeNull()
+
+    const okMsg = session!.messages.find((m) => m.runId === 'run-ok-1')
+    expect(okMsg?.runTrace).toBeDefined()
+    expect(okMsg?.runTrace?.status).toBe('complete')
+    expect(okMsg?.runTrace?.thinkingTruncated).toBe(true)
+    expect(okMsg?.runTrace?.thinkingBytes).toBe(rawByteLen)
+    const persistedOkBytes = Buffer.byteLength(okMsg!.runTrace!.thinking, 'utf8')
+    expect(persistedOkBytes).toBeLessThanOrEqual(MAX_PERSISTED_THINKING_BYTES)
+    expect(persistedOkBytes).toBeGreaterThan(MAX_PERSISTED_THINKING_BYTES - 64)
+    // Must not split UTF-8 multi-byte / surrogate codepoints
+    expect(okMsg!.runTrace!.thinking.includes('\uFFFD')).toBe(false)
+
+    const errMsg = session!.messages.find((m) => m.runId === 'run-err-2')
+    expect(errMsg?.badge).toBe('ERROR')
+    expect(errMsg?.errorCode).toBe(ERROR_CODES.TOOL_ARGS_TRUNCATED)
+    expect(errMsg?.diagnostics?.finishReason).toBe('length')
+    expect(errMsg?.diagnostics?.provider).toBe('anthropic')
+    expect(errMsg?.runTrace?.status).toBe('error')
+    expect(errMsg?.runTrace?.thinkingTruncated).toBe(true)
+    expect(Buffer.byteLength(errMsg!.runTrace!.thinking, 'utf8')).toBeLessThanOrEqual(
+      MAX_PERSISTED_THINKING_BYTES,
+    )
+    expect(errMsg!.runTrace!.thinking.includes('\uFFFD')).toBe(false)
   })
 })

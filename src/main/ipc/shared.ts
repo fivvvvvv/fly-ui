@@ -22,6 +22,8 @@ export interface IpcRegistrar {
 export interface AgentRunController {
   provider: IAgentExecutionProvider
   cancelRun(runId: string): boolean
+  resetRouteCooldown(routeId?: string): void
+  resetRouteCooldownBySecretRef(secretRef: string): void
   approvalManager: SandboxApprovalManager
 }
 
@@ -50,6 +52,8 @@ export interface MainIpcDependencies {
   encryptionAvailable: boolean
   systemDefaultTheme?: AppTheme
   approvalManager?: SandboxApprovalManager
+  streamIdleTimeoutMs?: number
+  streamTotalTimeoutMs?: number
   emitAgentEvent?: (event: AgentStreamEvent) => void
   onThemeUpdated?: (theme: AppTheme) => void
 }

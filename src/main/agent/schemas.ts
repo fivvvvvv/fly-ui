@@ -244,7 +244,7 @@ export const GENERIC_FALLBACK_QUICK_CONTROLS: SkillPresetQuickControl[] = [
       { value: '2', label: { zh: '2 个', en: '2 Variants' } },
       { value: '3', label: { zh: '3 个', en: '3 Variants' } },
     ],
-    defaultValue: 2,
+    defaultValue: 1,
   },
 ]
 

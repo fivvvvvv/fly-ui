@@ -9,11 +9,23 @@ import type {
   ModelErrorKind,
 } from './types'
 
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000
+export const DEFAULT_STREAM_TOTAL_TIMEOUT_MS = 300_000
+
 export class ModelAdapterError extends Error {
   public readonly kind: ModelErrorKind
   public readonly statusCode?: number
   public readonly retryable: boolean
   public readonly tripsCircuitBreaker: boolean
+  public readonly timeoutReason?: 'idle' | 'total'
+  public readonly finishReason?: LlmResponse['finishReason']
+  public readonly rawExcerpt?: string
+  public routeMeta?: {
+    routeId?: string
+    label?: string
+    provider?: ModelProviderId
+    modelName?: string
+  }
 
   constructor(
     message: string,
@@ -22,6 +34,15 @@ export class ModelAdapterError extends Error {
       statusCode?: number
       retryable: boolean
       tripsCircuitBreaker?: boolean
+      timeoutReason?: 'idle' | 'total'
+      finishReason?: LlmResponse['finishReason']
+      rawExcerpt?: string
+      routeMeta?: {
+        routeId?: string
+        label?: string
+        provider?: ModelProviderId
+        modelName?: string
+      }
       cause?: unknown
     },
   ) {
@@ -31,6 +52,10 @@ export class ModelAdapterError extends Error {
     this.statusCode = opts.statusCode
     this.retryable = opts.retryable
     this.tripsCircuitBreaker = opts.tripsCircuitBreaker ?? opts.retryable
+    this.timeoutReason = opts.timeoutReason
+    this.finishReason = opts.finishReason
+    this.rawExcerpt = opts.rawExcerpt
+    this.routeMeta = opts.routeMeta
   }
 }
 
@@ -119,16 +144,222 @@ function toImageDataUrl(part: LlmImagePart): string {
   return `data:${part.mimeType};base64,${part.dataBase64 ?? ''}`
 }
 
-function safeJsonParseObject(raw: string): Record<string, unknown> {
-  if (!raw.trim()) return {}
+function parseToolArguments(raw: string): {
+  arguments: Record<string, unknown>
+  parseError?: string
+} {
+  if (!raw.trim()) return { arguments: {} }
   try {
     const parsed = JSON.parse(raw) as unknown
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
+      return { arguments: parsed as Record<string, unknown> }
     }
-    return { value: parsed }
-  } catch {
-    return { _raw: raw }
+    return { arguments: { value: parsed } }
+  } catch (err) {
+    return {
+      arguments: { _raw: raw },
+      parseError: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+function classifyBodyErrorObject(
+  rawError: unknown,
+  fallbackMessage = 'Upstream model returned error payload',
+): ModelAdapterError {
+  let message = fallbackMessage
+  let statusCode: number | undefined
+  let codeStr = ''
+  let typeStr = ''
+
+  if (typeof rawError === 'string' && rawError.trim()) {
+    message = rawError.trim()
+  } else if (rawError && typeof rawError === 'object') {
+    const errObj = rawError as Record<string, unknown>
+    if (typeof errObj.message === 'string' && errObj.message.trim()) {
+      message = errObj.message.trim()
+    } else if (typeof errObj.msg === 'string' && errObj.msg.trim()) {
+      message = errObj.msg.trim()
+    } else if (typeof errObj.error === 'string' && errObj.error.trim()) {
+      message = errObj.error.trim()
+    }
+    if (typeof errObj.code === 'number') {
+      statusCode = errObj.code
+    } else if (typeof errObj.status === 'number') {
+      statusCode = errObj.status
+    } else if (typeof errObj.code === 'string') {
+      codeStr = errObj.code.toLowerCase()
+      const parsedNum = Number.parseInt(errObj.code, 10)
+      if (Number.isFinite(parsedNum) && parsedNum >= 400 && parsedNum < 600) {
+        statusCode = parsedNum
+      }
+    }
+    if (typeof errObj.type === 'string') {
+      typeStr = errObj.type.toLowerCase()
+    }
+    if (typeof errObj.status === 'string') {
+      codeStr = `${codeStr} ${errObj.status.toLowerCase()}`.trim()
+    }
+  }
+
+  const combined = `${message} ${codeStr} ${typeStr}`.toLowerCase()
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    /unauth|auth|invalid.?api.?key|permission_denied|forbidden/.test(combined)
+  ) {
+    return new ModelAdapterError(message, {
+      kind: 'auth',
+      statusCode: statusCode ?? 401,
+      retryable: false,
+      tripsCircuitBreaker: true,
+    })
+  }
+  if (
+    statusCode === 429 ||
+    /rate.?limit|quota|too many requests|resource_exhausted|insufficient_quota/.test(combined)
+  ) {
+    return new ModelAdapterError(message, {
+      kind: 'rate_limit',
+      statusCode: statusCode ?? 429,
+      retryable: true,
+      tripsCircuitBreaker: true,
+    })
+  }
+  if (statusCode === 404 || /not_found|model.*not found/.test(combined)) {
+    return new ModelAdapterError(message, {
+      kind: 'bad_request',
+      statusCode: 404,
+      retryable: false,
+      tripsCircuitBreaker: true,
+    })
+  }
+  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+    return new ModelAdapterError(message, {
+      kind: 'bad_request',
+      statusCode,
+      retryable: false,
+      tripsCircuitBreaker: false,
+    })
+  }
+  return new ModelAdapterError(message, {
+    kind: 'server_error',
+    statusCode,
+    retryable: true,
+    tripsCircuitBreaker: true,
+  })
+}
+
+function extractJsonPayloadError(data: Record<string, unknown>): ModelAdapterError | null {
+  if (data.error !== undefined && data.error !== null && data.error !== false && data.error !== '') {
+    return classifyBodyErrorObject(data.error)
+  }
+  if (data.type === 'error') {
+    return classifyBodyErrorObject(data.error ?? data)
+  }
+  const promptFeedback = data.promptFeedback as { blockReason?: string } | undefined
+  if (promptFeedback?.blockReason) {
+    return new ModelAdapterError(
+      `Gemini request blocked by safety filter (${promptFeedback.blockReason})`,
+      {
+        kind: 'content_filter',
+        finishReason: 'safety',
+        retryable: false,
+        tripsCircuitBreaker: false,
+      },
+    )
+  }
+  if (data.ok === false && typeof data.message === 'string' && data.message.trim()) {
+    return classifyBodyErrorObject({ message: data.message, code: data.code })
+  }
+  return null
+}
+
+function resolveSafeAnthropicMaxTokens(modelName: string): number {
+  const lower = modelName.toLowerCase()
+  if (
+    lower.includes('claude-3-5') ||
+    lower.includes('claude-3.5') ||
+    lower.includes('claude-3-7') ||
+    lower.includes('claude-3.7') ||
+    lower.includes('claude-4') ||
+    lower.includes('sonnet-4') ||
+    lower.includes('opus-4') ||
+    lower.includes('haiku-4')
+  ) {
+    return 8192
+  }
+  return 4096
+}
+
+const OPEN_THINK_TAG = '<think>'
+const CLOSE_THINK_TAG = '</think>'
+
+function findTrailingTagPrefixLength(chunk: string, tagLower: string): number {
+  const maxPrefix = Math.min(chunk.length, tagLower.length - 1)
+  const chunkLower = chunk.toLowerCase()
+  for (let len = maxPrefix; len >= 1; len -= 1) {
+    if (chunkLower.endsWith(tagLower.slice(0, len))) {
+      return len
+    }
+  }
+  return 0
+}
+
+export class InlineThinkStripper {
+  private inThink = false
+  private pending = ''
+
+  constructor(
+    private readonly onText: (text: string) => void,
+    private readonly onReasoning: (reasoning: string) => void,
+  ) {}
+
+  feed(chunk: string): void {
+    if (!chunk) return
+    let data = this.pending + chunk
+    this.pending = ''
+
+    while (data.length > 0) {
+      const lower = data.toLowerCase()
+      if (!this.inThink) {
+        const idx = lower.indexOf(OPEN_THINK_TAG)
+        if (idx !== -1) {
+          if (idx > 0) this.onText(data.slice(0, idx))
+          data = data.slice(idx + OPEN_THINK_TAG.length)
+          this.inThink = true
+          continue
+        }
+        const holdLen = findTrailingTagPrefixLength(data, OPEN_THINK_TAG)
+        const emitLen = data.length - holdLen
+        if (emitLen > 0) this.onText(data.slice(0, emitLen))
+        this.pending = holdLen > 0 ? data.slice(emitLen) : ''
+        return
+      }
+      const idx = lower.indexOf(CLOSE_THINK_TAG)
+      if (idx !== -1) {
+        if (idx > 0) this.onReasoning(data.slice(0, idx))
+        data = data.slice(idx + CLOSE_THINK_TAG.length)
+        this.inThink = false
+        continue
+      }
+      const holdLen = findTrailingTagPrefixLength(data, CLOSE_THINK_TAG)
+      const emitLen = data.length - holdLen
+      if (emitLen > 0) this.onReasoning(data.slice(0, emitLen))
+      this.pending = holdLen > 0 ? data.slice(emitLen) : ''
+      return
+    }
+  }
+
+  flush(): void {
+    if (!this.pending) return
+    const tail = this.pending
+    this.pending = ''
+    if (this.inThink) {
+      this.onReasoning(tail)
+    } else {
+      this.onText(tail)
+    }
   }
 }
 
@@ -174,12 +405,21 @@ function classifyHttpError(status: number, bodyText: string): ModelAdapterError 
   })
 }
 
-async function fetchWithTimeoutAndAbort(
+interface StreamTimeoutHandle {
+  cleanup: () => void
+  resetIdle: () => void
+  getTimeoutReason: () => 'idle' | 'total' | null
+  idleTimeoutMs: number
+  totalTimeoutMs: number
+}
+
+async function fetchWithIdleAndTotalTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs: number,
+  idleTimeoutMs: number,
+  totalTimeoutMs: number,
   callerSignal?: AbortSignal,
-): Promise<{ response: Response; cleanup: () => void; didTimeout: () => boolean }> {
+): Promise<{ response: Response } & StreamTimeoutHandle> {
   if (callerSignal?.aborted) {
     throw new ModelAdapterError('Request aborted by caller', {
       kind: 'aborted',
@@ -189,27 +429,60 @@ async function fetchWithTimeoutAndAbort(
   }
 
   const controller = new AbortController()
-  let timedOut = false
+  let timeoutReason: 'idle' | 'total' | null = null
+  let cleaned = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let totalTimer: ReturnType<typeof setTimeout> | null = null
 
   const onCallerAbort = () => controller.abort()
   callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
 
-  const timer =
-    timeoutMs > 0
-      ? setTimeout(() => {
-          timedOut = true
-          controller.abort()
-        }, timeoutMs)
-      : null
+  const armIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+    if (!cleaned && !controller.signal.aborted && idleTimeoutMs > 0) {
+      idleTimer = setTimeout(() => {
+        timeoutReason = 'idle'
+        controller.abort()
+      }, idleTimeoutMs)
+    }
+  }
+
+  armIdleTimer()
+
+  if (totalTimeoutMs > 0) {
+    totalTimer = setTimeout(() => {
+      timeoutReason = 'total'
+      controller.abort()
+    }, totalTimeoutMs)
+  }
 
   const cleanup = () => {
-    if (timer) clearTimeout(timer)
+    cleaned = true
+    if (idleTimer) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+    if (totalTimer) {
+      clearTimeout(totalTimer)
+      totalTimer = null
+    }
     callerSignal?.removeEventListener('abort', onCallerAbort)
   }
 
   try {
     const response = await fetch(url, { ...init, signal: controller.signal })
-    return { response, cleanup, didTimeout: () => timedOut }
+    armIdleTimer()
+    return {
+      response,
+      cleanup,
+      resetIdle: armIdleTimer,
+      getTimeoutReason: () => timeoutReason,
+      idleTimeoutMs,
+      totalTimeoutMs,
+    }
   } catch (err) {
     cleanup()
     if (callerSignal?.aborted) {
@@ -220,10 +493,20 @@ async function fetchWithTimeoutAndAbort(
         cause: err,
       })
     }
-    if (timedOut) {
-      throw new ModelAdapterError(`Request timed out after ${timeoutMs}ms`, {
+    if (timeoutReason === 'idle') {
+      throw new ModelAdapterError(`Request idle timeout after ${idleTimeoutMs}ms`, {
         kind: 'timeout',
+        timeoutReason: 'idle',
         retryable: true,
+        tripsCircuitBreaker: true,
+        cause: err,
+      })
+    }
+    if (timeoutReason === 'total') {
+      throw new ModelAdapterError(`Request exceeded total timeout ceiling (${totalTimeoutMs}ms)`, {
+        kind: 'timeout',
+        timeoutReason: 'total',
+        retryable: false,
         tripsCircuitBreaker: true,
         cause: err,
       })
@@ -243,7 +526,7 @@ async function fetchWithTimeoutAndAbort(
 async function* iterateBodyChunks(
   body: ReadableStream<Uint8Array>,
   callerSignal?: AbortSignal,
-  didTimeout?: () => boolean,
+  timeoutHandle?: Pick<StreamTimeoutHandle, 'getTimeoutReason' | 'idleTimeoutMs' | 'totalTimeoutMs'>,
 ): AsyncGenerator<string> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -266,13 +549,30 @@ async function* iterateBodyChunks(
         cause: err,
       })
     }
-    if (didTimeout?.()) {
-      throw new ModelAdapterError('Stream timed out', {
-        kind: 'timeout',
-        retryable: true,
-        tripsCircuitBreaker: true,
-        cause: err,
-      })
+    const reason = timeoutHandle?.getTimeoutReason()
+    if (reason === 'idle') {
+      throw new ModelAdapterError(
+        `Stream idle timeout after ${timeoutHandle?.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS}ms without new chunks`,
+        {
+          kind: 'timeout',
+          timeoutReason: 'idle',
+          retryable: true,
+          tripsCircuitBreaker: true,
+          cause: err,
+        },
+      )
+    }
+    if (reason === 'total') {
+      throw new ModelAdapterError(
+        `Stream exceeded maximum total duration (${timeoutHandle?.totalTimeoutMs ?? DEFAULT_STREAM_TOTAL_TIMEOUT_MS}ms)`,
+        {
+          kind: 'timeout',
+          timeoutReason: 'total',
+          retryable: false,
+          tripsCircuitBreaker: true,
+          cause: err,
+        },
+      )
     }
     throw new ModelAdapterError(
       err instanceof Error ? `Stream interrupted: ${err.message}` : 'Stream interrupted',
@@ -291,7 +591,7 @@ async function* iterateBodyChunks(
 async function* iterateSseEvents(
   body: ReadableStream<Uint8Array>,
   callerSignal?: AbortSignal,
-  didTimeout?: () => boolean,
+  timeoutHandle?: Pick<StreamTimeoutHandle, 'getTimeoutReason' | 'idleTimeoutMs' | 'totalTimeoutMs'>,
 ): AsyncGenerator<{ event?: string; data: string }> {
   let buffer = ''
   let currentEvent: string | undefined
@@ -308,7 +608,7 @@ async function* iterateSseEvents(
     return ev
   }
 
-  for await (const chunk of iterateBodyChunks(body, callerSignal, didTimeout)) {
+  for await (const chunk of iterateBodyChunks(body, callerSignal, timeoutHandle)) {
     buffer += chunk
     let nlIndex = buffer.indexOf('\n')
     while (nlIndex !== -1) {
@@ -342,10 +642,10 @@ async function* iterateSseEvents(
 async function* iterateNdjsonLines(
   body: ReadableStream<Uint8Array>,
   callerSignal?: AbortSignal,
-  didTimeout?: () => boolean,
+  timeoutHandle?: Pick<StreamTimeoutHandle, 'getTimeoutReason' | 'idleTimeoutMs' | 'totalTimeoutMs'>,
 ): AsyncGenerator<string> {
   let buffer = ''
-  for await (const chunk of iterateBodyChunks(body, callerSignal, didTimeout)) {
+  for await (const chunk of iterateBodyChunks(body, callerSignal, timeoutHandle)) {
     buffer += chunk
     let nlIndex = buffer.indexOf('\n')
     while (nlIndex !== -1) {
@@ -510,7 +810,7 @@ function buildAnthropicPayload(modelName: string, request: LlmRequest, stream: b
   return {
     model: modelName,
     stream,
-    max_tokens: request.maxTokens ?? 4096,
+    max_tokens: request.maxTokens ?? resolveSafeAnthropicMaxTokens(modelName),
     ...(systemText ? { system: systemText } : {}),
     messages,
     ...(request.tools && request.tools.length > 0
@@ -661,15 +961,32 @@ async function parseOpenAiStream(
   route: ModelRouteConfig,
   body: ReadableStream<Uint8Array>,
   request: LlmRequest,
-  didTimeout: () => boolean,
+  timeoutHandle: StreamTimeoutHandle,
 ): Promise<LlmResponse> {
   let text = ''
+  let reasoning = ''
+  let hasNativeReasoning = false
   let finishReason: LlmResponse['finishReason'] = 'unknown'
   let sawTerminalMarker = false
   let usage: LlmResponse['usage']
   const toolAcc = new Map<number, { id: string; name: string; args: string }>()
 
-  for await (const ev of iterateSseEvents(body, request.signal, didTimeout)) {
+  const emitReasoning = (chunk: string, native: boolean) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    reasoning += chunk
+    hasNativeReasoning = true
+    request.onDelta?.({ type: 'reasoning', text: chunk, native })
+  }
+  const emitText = (chunk: string) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    text += chunk
+    request.onDelta?.({ type: 'text', text: chunk })
+  }
+  const thinkStripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+
+  for await (const ev of iterateSseEvents(body, request.signal, timeoutHandle)) {
     if (ev.data === '[DONE]') {
       sawTerminalMarker = true
       break
@@ -678,6 +995,8 @@ async function parseOpenAiStream(
       choices?: Array<{
         delta?: {
           content?: string | null
+          reasoning_content?: string | null
+          reasoning?: string | null
           tool_calls?: Array<{
             index?: number
             id?: string
@@ -695,11 +1014,8 @@ async function parseOpenAiStream(
       continue
     }
 
-    if (chunk.error?.message) {
-      throw new ModelAdapterError(chunk.error.message, {
-        kind: 'server_error',
-        retryable: true,
-      })
+    if (chunk.error) {
+      throw classifyBodyErrorObject(chunk.error)
     }
 
     if (chunk.usage) {
@@ -712,12 +1028,17 @@ async function parseOpenAiStream(
     const choice = chunk.choices?.[0]
     if (!choice) continue
 
+    const nativeReasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning
+    if (typeof nativeReasoning === 'string' && nativeReasoning.length > 0) {
+      emitReasoning(nativeReasoning, true)
+    }
+
     if (choice.delta?.content) {
-      text += choice.delta.content
-      request.onDelta?.({ type: 'text', text: choice.delta.content })
+      thinkStripper.feed(choice.delta.content)
     }
 
     for (const tc of choice.delta?.tool_calls ?? []) {
+      timeoutHandle.resetIdle()
       const idx = tc.index ?? 0
       const current = toolAcc.get(idx) ?? { id: tc.id ?? `call_${idx}`, name: '', args: '' }
       if (tc.id) current.id = tc.id
@@ -740,9 +1061,13 @@ async function parseOpenAiStream(
           ? 'tool_calls'
           : choice.finish_reason === 'length'
             ? 'length'
-            : 'stop'
+            : choice.finish_reason === 'content_filter'
+              ? 'content_filter'
+              : 'stop'
     }
   }
+
+  thinkStripper.flush()
 
   if (!sawTerminalMarker) {
     throw new ModelAdapterError('OpenAI SSE stream ended prematurely before terminal marker', {
@@ -753,15 +1078,21 @@ async function parseOpenAiStream(
 
   const toolCalls: LlmToolCall[] = [...toolAcc.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([, tc]) => ({
-      id: tc.id,
-      name: tc.name,
-      arguments: safeJsonParseObject(tc.args),
-      rawArguments: tc.args,
-    }))
+    .map(([, tc]) => {
+      const parsed = parseToolArguments(tc.args)
+      return {
+        id: tc.id,
+        name: tc.name,
+        arguments: parsed.arguments,
+        rawArguments: tc.args,
+        ...(parsed.parseError ? { argumentsParseError: parsed.parseError } : {}),
+      }
+    })
 
   return {
     text,
+    ...(reasoning ? { reasoning } : {}),
+    hasNativeReasoning,
     toolCalls,
     finishReason: finishReason === 'unknown' ? (toolCalls.length > 0 ? 'tool_calls' : 'stop') : finishReason,
     usage,
@@ -775,22 +1106,52 @@ async function parseAnthropicStream(
   route: ModelRouteConfig,
   body: ReadableStream<Uint8Array>,
   request: LlmRequest,
-  didTimeout: () => boolean,
+  timeoutHandle: StreamTimeoutHandle,
 ): Promise<LlmResponse> {
   let text = ''
+  let reasoning = ''
+  let hasNativeReasoning = false
   let finishReason: LlmResponse['finishReason'] = 'unknown'
   let sawStop = false
   let inputTokens: number | undefined
   let outputTokens: number | undefined
   const toolAcc = new Map<number, { id: string; name: string; args: string }>()
 
-  for await (const ev of iterateSseEvents(body, request.signal, didTimeout)) {
+  const emitReasoning = (chunk: string, native: boolean) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    reasoning += chunk
+    hasNativeReasoning = true
+    request.onDelta?.({ type: 'reasoning', text: chunk, native })
+  }
+  const emitText = (chunk: string) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    text += chunk
+    request.onDelta?.({ type: 'text', text: chunk })
+  }
+  const thinkStripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+
+  for await (const ev of iterateSseEvents(body, request.signal, timeoutHandle)) {
     let payload: {
       type?: string
       index?: number
       message?: { usage?: { input_tokens?: number } }
-      content_block?: { type?: string; id?: string; name?: string; text?: string }
-      delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string }
+      content_block?: {
+        type?: string
+        id?: string
+        name?: string
+        text?: string
+        thinking?: string
+      }
+      delta?: {
+        type?: string
+        text?: string
+        thinking?: string
+        signature?: string
+        partial_json?: string
+        stop_reason?: string
+      }
       usage?: { output_tokens?: number }
       error?: { message?: string }
     }
@@ -817,16 +1178,21 @@ async function parseAnthropicStream(
           name: payload.content_block.name ?? '',
           args: '',
         })
+      } else if (payload.content_block.type === 'thinking' && payload.content_block.thinking) {
+        emitReasoning(payload.content_block.thinking, true)
       } else if (payload.content_block.type === 'text' && payload.content_block.text) {
-        text += payload.content_block.text
-        request.onDelta?.({ type: 'text', text: payload.content_block.text })
+        thinkStripper.feed(payload.content_block.text)
       }
     } else if (kind === 'content_block_delta' && payload.delta) {
       const idx = payload.index ?? 0
-      if (payload.delta.type === 'text_delta' && payload.delta.text) {
-        text += payload.delta.text
-        request.onDelta?.({ type: 'text', text: payload.delta.text })
+      if (payload.delta.type === 'thinking_delta' && payload.delta.thinking) {
+        emitReasoning(payload.delta.thinking, true)
+      } else if (payload.delta.type === 'signature_delta') {
+        // Explicitly skip cryptographic thinking signature noise
+      } else if (payload.delta.type === 'text_delta' && payload.delta.text) {
+        thinkStripper.feed(payload.delta.text)
       } else if (payload.delta.type === 'input_json_delta' && payload.delta.partial_json) {
+        timeoutHandle.resetIdle()
         const current = toolAcc.get(idx) ?? { id: `tool_${idx}`, name: '', args: '' }
         current.args += payload.delta.partial_json
         toolAcc.set(idx, current)
@@ -856,6 +1222,8 @@ async function parseAnthropicStream(
     }
   }
 
+  thinkStripper.flush()
+
   if (!sawStop) {
     throw new ModelAdapterError('Anthropic SSE stream ended prematurely before message_stop', {
       kind: 'stream_dropped',
@@ -865,15 +1233,21 @@ async function parseAnthropicStream(
 
   const toolCalls: LlmToolCall[] = [...toolAcc.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([, tc]) => ({
-      id: tc.id,
-      name: tc.name,
-      arguments: safeJsonParseObject(tc.args),
-      rawArguments: tc.args,
-    }))
+    .map(([, tc]) => {
+      const parsed = parseToolArguments(tc.args)
+      return {
+        id: tc.id,
+        name: tc.name,
+        arguments: parsed.arguments,
+        rawArguments: tc.args,
+        ...(parsed.parseError ? { argumentsParseError: parsed.parseError } : {}),
+      }
+    })
 
   return {
     text,
+    ...(reasoning ? { reasoning } : {}),
+    hasNativeReasoning,
     toolCalls,
     finishReason: finishReason === 'unknown' ? (toolCalls.length > 0 ? 'tool_calls' : 'stop') : finishReason,
     ...(inputTokens !== undefined || outputTokens !== undefined
@@ -889,19 +1263,39 @@ async function parseGeminiStream(
   route: ModelRouteConfig,
   body: ReadableStream<Uint8Array>,
   request: LlmRequest,
-  didTimeout: () => boolean,
+  timeoutHandle: StreamTimeoutHandle,
 ): Promise<LlmResponse> {
   let text = ''
+  let reasoning = ''
+  let hasNativeReasoning = false
   let finishReason: LlmResponse['finishReason'] = 'unknown'
   let sawTerminal = false
   let usage: LlmResponse['usage']
   const toolCalls: LlmToolCall[] = []
 
-  for await (const ev of iterateSseEvents(body, request.signal, didTimeout)) {
+  const emitReasoning = (chunk: string, native: boolean) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    reasoning += chunk
+    hasNativeReasoning = true
+    request.onDelta?.({ type: 'reasoning', text: chunk, native })
+  }
+  const emitText = (chunk: string) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    text += chunk
+    request.onDelta?.({ type: 'text', text: chunk })
+  }
+  const thinkStripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+
+  for await (const ev of iterateSseEvents(body, request.signal, timeoutHandle)) {
     let chunk: {
+      error?: { code?: number; message?: string; status?: string }
+      promptFeedback?: { blockReason?: string }
       candidates?: Array<{
         content?: {
           parts?: Array<{
+            thought?: boolean
             text?: string
             functionCall?: { name: string; args?: Record<string, unknown> }
           }>
@@ -916,6 +1310,28 @@ async function parseGeminiStream(
       continue
     }
 
+    if (chunk.error) {
+      throw new ModelAdapterError(
+        chunk.error.message ?? `Gemini stream error (${chunk.error.status ?? chunk.error.code ?? 'unknown'})`,
+        {
+          kind: chunk.error.code === 401 || chunk.error.code === 403 ? 'auth' : chunk.error.code === 429 ? 'rate_limit' : 'server_error',
+          statusCode: chunk.error.code,
+          retryable: chunk.error.code === 429 || (chunk.error.code !== undefined && chunk.error.code >= 500),
+        },
+      )
+    }
+
+    if (chunk.promptFeedback?.blockReason) {
+      throw new ModelAdapterError(
+        `Gemini request blocked by safety filter (${chunk.promptFeedback.blockReason})`,
+        {
+          kind: 'content_filter',
+          retryable: false,
+          tripsCircuitBreaker: false,
+        },
+      )
+    }
+
     if (chunk.usageMetadata) {
       usage = {
         inputTokens: chunk.usageMetadata.promptTokenCount,
@@ -927,11 +1343,17 @@ async function parseGeminiStream(
     if (!cand) continue
 
     for (const part of cand.content?.parts ?? []) {
+      if (part.thought === true) {
+        if (part.text) {
+          emitReasoning(part.text, true)
+        }
+        continue
+      }
       if (part.text) {
-        text += part.text
-        request.onDelta?.({ type: 'text', text: part.text })
+        thinkStripper.feed(part.text)
       }
       if (part.functionCall) {
+        timeoutHandle.resetIdle()
         const tc: LlmToolCall = {
           id: `gemini_${toolCalls.length}`,
           name: part.functionCall.name,
@@ -950,14 +1372,24 @@ async function parseGeminiStream(
 
     if (cand.finishReason) {
       sawTerminal = true
-      finishReason =
-        cand.finishReason === 'MAX_TOKENS'
-          ? 'length'
-          : toolCalls.length > 0
-            ? 'tool_calls'
-            : 'stop'
+      const rawReason = cand.finishReason.toUpperCase()
+      if (rawReason === 'MAX_TOKENS') {
+        finishReason = 'length'
+      } else if (
+        rawReason === 'SAFETY' ||
+        rawReason === 'RECITATION' ||
+        rawReason === 'PROHIBITED_CONTENT' ||
+        rawReason === 'BLOCKLIST' ||
+        rawReason === 'SPII'
+      ) {
+        finishReason = 'safety'
+      } else {
+        finishReason = toolCalls.length > 0 ? 'tool_calls' : 'stop'
+      }
     }
   }
+
+  thinkStripper.flush()
 
   if (!sawTerminal) {
     throw new ModelAdapterError('Gemini SSE stream ended prematurely before finishReason', {
@@ -966,8 +1398,19 @@ async function parseGeminiStream(
     })
   }
 
+  if (finishReason === 'safety' && !text.trim() && toolCalls.length === 0) {
+    throw new ModelAdapterError('Gemini stream terminated due to SAFETY / content policy filter', {
+      kind: 'content_filter',
+      finishReason: 'safety',
+      retryable: false,
+      tripsCircuitBreaker: false,
+    })
+  }
+
   return {
     text,
+    ...(reasoning ? { reasoning } : {}),
+    hasNativeReasoning,
     toolCalls,
     finishReason: finishReason === 'unknown' ? (toolCalls.length > 0 ? 'tool_calls' : 'stop') : finishReason,
     usage,
@@ -981,18 +1424,36 @@ async function parseOllamaStream(
   route: ModelRouteConfig,
   body: ReadableStream<Uint8Array>,
   request: LlmRequest,
-  didTimeout: () => boolean,
+  timeoutHandle: StreamTimeoutHandle,
 ): Promise<LlmResponse> {
   let text = ''
+  let reasoning = ''
+  let hasNativeReasoning = false
   let sawDone = false
   let finishReason: LlmResponse['finishReason'] = 'unknown'
   let usage: LlmResponse['usage']
   const toolCalls: LlmToolCall[] = []
 
-  for await (const line of iterateNdjsonLines(body, request.signal, didTimeout)) {
+  const emitReasoning = (chunk: string, native: boolean) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    reasoning += chunk
+    hasNativeReasoning = true
+    request.onDelta?.({ type: 'reasoning', text: chunk, native })
+  }
+  const emitText = (chunk: string) => {
+    if (!chunk) return
+    timeoutHandle.resetIdle()
+    text += chunk
+    request.onDelta?.({ type: 'text', text: chunk })
+  }
+  const thinkStripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+
+  for await (const line of iterateNdjsonLines(body, request.signal, timeoutHandle)) {
     let chunk: {
       message?: {
         content?: string
+        thinking?: string
         tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>
       }
       done?: boolean
@@ -1011,13 +1472,17 @@ async function parseOllamaStream(
       throw new ModelAdapterError(chunk.error, { kind: 'server_error', retryable: true })
     }
 
+    if (chunk.message?.thinking) {
+      emitReasoning(chunk.message.thinking, true)
+    }
+
     if (chunk.message?.content) {
-      text += chunk.message.content
-      request.onDelta?.({ type: 'text', text: chunk.message.content })
+      thinkStripper.feed(chunk.message.content)
     }
 
     for (const tc of chunk.message?.tool_calls ?? []) {
       if (!tc.function?.name) continue
+      timeoutHandle.resetIdle()
       const call: LlmToolCall = {
         id: `ollama_${toolCalls.length}`,
         name: tc.function.name,
@@ -1047,6 +1512,8 @@ async function parseOllamaStream(
     }
   }
 
+  thinkStripper.flush()
+
   if (!sawDone) {
     throw new ModelAdapterError('Ollama NDJSON stream ended prematurely before done:true', {
       kind: 'stream_dropped',
@@ -1056,6 +1523,8 @@ async function parseOllamaStream(
 
   return {
     text,
+    ...(reasoning ? { reasoning } : {}),
+    hasNativeReasoning,
     toolCalls,
     finishReason: finishReason === 'unknown' ? (toolCalls.length > 0 ? 'tool_calls' : 'stop') : finishReason,
     usage,
@@ -1065,70 +1534,196 @@ async function parseOllamaStream(
   }
 }
 
+function parseOpenAiNonStreamingJson(
+  route: ModelRouteConfig,
+  data: Record<string, unknown>,
+  request?: LlmRequest,
+): LlmResponse {
+  const choices = data.choices as
+    | Array<{
+        message?: {
+          content?: string | null
+          reasoning_content?: string | null
+          reasoning?: string | null
+          tool_calls?: Array<{
+            id?: string
+            function?: { name?: string; arguments?: string }
+          }>
+        }
+        finish_reason?: string | null
+      }>
+    | undefined
+  if (!Array.isArray(choices) || choices.length === 0) {
+    throw new ModelAdapterError('OpenAI response missing choices array', {
+      kind: 'parse_error',
+      retryable: false,
+      tripsCircuitBreaker: false,
+      rawExcerpt: JSON.stringify(data).slice(0, 300),
+    })
+  }
+  const choice = choices[0]
+  const msg = choice?.message
+  let text = ''
+  let reasoning = ''
+  let hasNativeReasoning = false
+
+  const emitReasoning = (chunk: string, native: boolean) => {
+    if (!chunk) return
+    reasoning += chunk
+    hasNativeReasoning = true
+    request?.onDelta?.({ type: 'reasoning', text: chunk, native })
+  }
+  const emitText = (chunk: string) => {
+    if (!chunk) return
+    text += chunk
+    request?.onDelta?.({ type: 'text', text: chunk })
+  }
+
+  const nativeReasoning = msg?.reasoning_content ?? msg?.reasoning
+  if (typeof nativeReasoning === 'string' && nativeReasoning.length > 0) {
+    emitReasoning(nativeReasoning, true)
+  }
+  if (typeof msg?.content === 'string' && msg.content.length > 0) {
+    const stripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+    stripper.feed(msg.content)
+    stripper.flush()
+  }
+
+  const toolCalls: LlmToolCall[] = (msg?.tool_calls ?? []).map((tc, i) => {
+    const rawArgs = tc.function?.arguments ?? '{}'
+    const parsed = parseToolArguments(rawArgs)
+    const call: LlmToolCall = {
+      id: tc.id ?? `call_${i}`,
+      name: tc.function?.name ?? '',
+      arguments: parsed.arguments,
+      rawArguments: tc.function?.arguments,
+      ...(parsed.parseError ? { argumentsParseError: parsed.parseError } : {}),
+    }
+    request?.onDelta?.({
+      type: 'tool_call_delta',
+      index: i,
+      id: call.id,
+      name: call.name,
+      argumentsDelta: rawArgs,
+    })
+    return call
+  })
+
+  const rawFinish = choice?.finish_reason
+  const finishReason: LlmResponse['finishReason'] =
+    rawFinish === 'length'
+      ? 'length'
+      : rawFinish === 'content_filter'
+        ? 'content_filter'
+        : rawFinish === 'tool_calls' || toolCalls.length > 0
+          ? 'tool_calls'
+          : 'stop'
+  const usageRaw = data.usage as
+    | { prompt_tokens?: number; completion_tokens?: number }
+    | undefined
+  return {
+    text,
+    ...(reasoning ? { reasoning } : {}),
+    hasNativeReasoning,
+    toolCalls,
+    finishReason,
+    ...(usageRaw
+      ? { usage: { inputTokens: usageRaw.prompt_tokens, outputTokens: usageRaw.completion_tokens } }
+      : {}),
+    routeId: route.id,
+    provider: route.provider,
+    modelName: route.modelName,
+  }
+}
+
 function parseNonStreamingJson(
   route: ModelRouteConfig,
   data: Record<string, unknown>,
+  request?: LlmRequest,
 ): LlmResponse {
+  const payloadErr = extractJsonPayloadError(data)
+  if (payloadErr) {
+    throw payloadErr
+  }
+
   switch (route.provider) {
-    case 'openai': {
-      const choices = data.choices as
-        | Array<{
-            message?: {
-              content?: string | null
-              tool_calls?: Array<{
-                id?: string
-                function?: { name?: string; arguments?: string }
-              }>
-            }
-            finish_reason?: string
-          }>
-        | undefined
-      const msg = choices?.[0]?.message
-      const toolCalls: LlmToolCall[] = (msg?.tool_calls ?? []).map((tc, i) => ({
-        id: tc.id ?? `call_${i}`,
-        name: tc.function?.name ?? '',
-        arguments: safeJsonParseObject(tc.function?.arguments ?? '{}'),
-        rawArguments: tc.function?.arguments,
-      }))
-      const usageRaw = data.usage as
-        | { prompt_tokens?: number; completion_tokens?: number }
-        | undefined
-      return {
-        text: msg?.content ?? '',
-        toolCalls,
-        finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
-        ...(usageRaw
-          ? { usage: { inputTokens: usageRaw.prompt_tokens, outputTokens: usageRaw.completion_tokens } }
-          : {}),
-        routeId: route.id,
-        provider: route.provider,
-        modelName: route.modelName,
-      }
-    }
+    case 'openai':
+      return parseOpenAiNonStreamingJson(route, data, request)
     case 'anthropic': {
-      const blocks = (data.content ?? []) as Array<{
+      if (!Array.isArray(data.content) && Array.isArray(data.choices)) {
+        return parseOpenAiNonStreamingJson(route, data, request)
+      }
+      if (!Array.isArray(data.content)) {
+        throw new ModelAdapterError('Anthropic response missing content array', {
+          kind: 'parse_error',
+          retryable: false,
+          tripsCircuitBreaker: false,
+          rawExcerpt: JSON.stringify(data).slice(0, 300),
+        })
+      }
+      const blocks = data.content as Array<{
         type?: string
         text?: string
+        thinking?: string
         id?: string
         name?: string
         input?: Record<string, unknown>
       }>
-      const text = blocks
-        .filter((b) => b.type === 'text' && b.text)
-        .map((b) => b.text!)
-        .join('')
+      let text = ''
+      let reasoning = ''
+      let hasNativeReasoning = false
+      const emitReasoning = (chunk: string, native: boolean) => {
+        if (!chunk) return
+        reasoning += chunk
+        hasNativeReasoning = true
+        request?.onDelta?.({ type: 'reasoning', text: chunk, native })
+      }
+      const emitText = (chunk: string) => {
+        if (!chunk) return
+        text += chunk
+        request?.onDelta?.({ type: 'text', text: chunk })
+      }
+      const stripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+      for (const b of blocks) {
+        if (b.type === 'thinking' && b.thinking) {
+          emitReasoning(b.thinking, true)
+        } else if (b.type === 'text' && b.text) {
+          stripper.feed(b.text)
+        }
+      }
+      stripper.flush()
+
       const toolCalls: LlmToolCall[] = blocks
         .filter((b) => b.type === 'tool_use')
-        .map((b, i) => ({
-          id: b.id ?? `tool_${i}`,
-          name: b.name ?? '',
-          arguments: b.input ?? {},
-        }))
+        .map((b, i) => {
+          const call: LlmToolCall = {
+            id: b.id ?? `tool_${i}`,
+            name: b.name ?? '',
+            arguments: b.input ?? {},
+          }
+          request?.onDelta?.({
+            type: 'tool_call_delta',
+            index: i,
+            id: call.id,
+            name: call.name,
+            argumentsDelta: JSON.stringify(call.arguments),
+          })
+          return call
+        })
+      const stopReason = typeof data.stop_reason === 'string' ? data.stop_reason : undefined
+      const finishReason: LlmResponse['finishReason'] =
+        stopReason === 'max_tokens'
+          ? 'length'
+          : stopReason === 'tool_use' || toolCalls.length > 0
+            ? 'tool_calls'
+            : 'stop'
       const usageRaw = data.usage as { input_tokens?: number; output_tokens?: number } | undefined
       return {
         text,
+        ...(reasoning ? { reasoning } : {}),
+        hasNativeReasoning,
         toolCalls,
-        finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
+        finishReason,
         ...(usageRaw
           ? { usage: { inputTokens: usageRaw.input_tokens, outputTokens: usageRaw.output_tokens } }
           : {}),
@@ -1138,33 +1733,96 @@ function parseNonStreamingJson(
       }
     }
     case 'gemini': {
-      const cands = (data.candidates ?? []) as Array<{
+      if (!Array.isArray(data.candidates) || data.candidates.length === 0) {
+        throw new ModelAdapterError('Gemini response missing candidates array', {
+          kind: 'parse_error',
+          retryable: false,
+          tripsCircuitBreaker: false,
+          rawExcerpt: JSON.stringify(data).slice(0, 300),
+        })
+      }
+      const cands = data.candidates as Array<{
         content?: {
           parts?: Array<{
+            thought?: boolean
             text?: string
             functionCall?: { name: string; args?: Record<string, unknown> }
           }>
         }
+        finishReason?: string
       }>
       const parts = cands[0]?.content?.parts ?? []
-      const text = parts
-        .filter((p) => p.text)
-        .map((p) => p.text!)
-        .join('')
+      let text = ''
+      let reasoning = ''
+      let hasNativeReasoning = false
+      const emitReasoning = (chunk: string, native: boolean) => {
+        if (!chunk) return
+        reasoning += chunk
+        hasNativeReasoning = true
+        request?.onDelta?.({ type: 'reasoning', text: chunk, native })
+      }
+      const emitText = (chunk: string) => {
+        if (!chunk) return
+        text += chunk
+        request?.onDelta?.({ type: 'text', text: chunk })
+      }
+      const stripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+      for (const p of parts) {
+        if (p.thought === true) {
+          if (p.text) emitReasoning(p.text, true)
+          continue
+        }
+        if (p.text) stripper.feed(p.text)
+      }
+      stripper.flush()
+
       const toolCalls: LlmToolCall[] = parts
         .filter((p) => p.functionCall)
-        .map((p, i) => ({
-          id: `gemini_${i}`,
-          name: p.functionCall!.name,
-          arguments: p.functionCall!.args ?? {},
-        }))
+        .map((p, i) => {
+          const call: LlmToolCall = {
+            id: `gemini_${i}`,
+            name: p.functionCall!.name,
+            arguments: p.functionCall!.args ?? {},
+          }
+          request?.onDelta?.({
+            type: 'tool_call_delta',
+            index: i,
+            id: call.id,
+            name: call.name,
+            argumentsDelta: JSON.stringify(call.arguments),
+          })
+          return call
+        })
+      const rawFinish = (cands[0]?.finishReason ?? '').toUpperCase()
+      const finishReason: LlmResponse['finishReason'] =
+        rawFinish === 'MAX_TOKENS'
+          ? 'length'
+          : rawFinish === 'SAFETY' ||
+              rawFinish === 'RECITATION' ||
+              rawFinish === 'PROHIBITED_CONTENT' ||
+              rawFinish === 'BLOCKLIST' ||
+              rawFinish === 'SPII'
+            ? 'safety'
+            : toolCalls.length > 0
+              ? 'tool_calls'
+              : 'stop'
+      if (finishReason === 'safety' && !text.trim() && toolCalls.length === 0) {
+        throw new ModelAdapterError('Gemini response blocked by SAFETY / content policy filter', {
+          kind: 'content_filter',
+          finishReason: 'safety',
+          retryable: false,
+          tripsCircuitBreaker: false,
+        })
+      }
       const usageRaw = data.usageMetadata as
         | { promptTokenCount?: number; candidatesTokenCount?: number }
         | undefined
       return {
         text,
+        ...(reasoning ? { reasoning } : {}),
+        hasNativeReasoning,
         toolCalls,
-        finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
+        finishReason,
         ...(usageRaw
           ? {
               usage: {
@@ -1182,18 +1840,63 @@ function parseNonStreamingJson(
       const msg = data.message as
         | {
             content?: string
+            thinking?: string
             tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>
           }
         | undefined
-      const toolCalls: LlmToolCall[] = (msg?.tool_calls ?? []).map((tc, i) => ({
-        id: `ollama_${i}`,
-        name: tc.function?.name ?? '',
-        arguments: tc.function?.arguments ?? {},
-      }))
+      if (!msg) {
+        throw new ModelAdapterError('Ollama response missing message object', {
+          kind: 'parse_error',
+          retryable: false,
+          tripsCircuitBreaker: false,
+          rawExcerpt: JSON.stringify(data).slice(0, 300),
+        })
+      }
+      let text = ''
+      let reasoning = ''
+      let hasNativeReasoning = false
+      const emitReasoning = (chunk: string, native: boolean) => {
+        if (!chunk) return
+        reasoning += chunk
+        hasNativeReasoning = true
+        request?.onDelta?.({ type: 'reasoning', text: chunk, native })
+      }
+      const emitText = (chunk: string) => {
+        if (!chunk) return
+        text += chunk
+        request?.onDelta?.({ type: 'text', text: chunk })
+      }
+      if (msg.thinking) {
+        emitReasoning(msg.thinking, true)
+      }
+      if (msg.content) {
+        const stripper = new InlineThinkStripper(emitText, (r) => emitReasoning(r, false))
+        stripper.feed(msg.content)
+        stripper.flush()
+      }
+      const toolCalls: LlmToolCall[] = (msg.tool_calls ?? []).map((tc, i) => {
+        const call: LlmToolCall = {
+          id: `ollama_${i}`,
+          name: tc.function?.name ?? '',
+          arguments: tc.function?.arguments ?? {},
+        }
+        request?.onDelta?.({
+          type: 'tool_call_delta',
+          index: i,
+          id: call.id,
+          name: call.name,
+          argumentsDelta: JSON.stringify(call.arguments),
+        })
+        return call
+      })
+      const doneReason = typeof data.done_reason === 'string' ? data.done_reason : undefined
       return {
-        text: msg?.content ?? '',
+        text,
+        ...(reasoning ? { reasoning } : {}),
+        hasNativeReasoning,
         toolCalls,
-        finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
+        finishReason:
+          doneReason === 'length' ? 'length' : toolCalls.length > 0 ? 'tool_calls' : 'stop',
         routeId: route.id,
         provider: route.provider,
         modelName: route.modelName,
@@ -1202,13 +1905,81 @@ function parseNonStreamingJson(
   }
 }
 
+async function readJsonResponseSafe(
+  response: Response,
+  timeoutHandle: StreamTimeoutHandle,
+  callerSignal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  let rawText: string
+  try {
+    rawText = await response.text()
+  } catch (err) {
+    if (callerSignal?.aborted) {
+      throw new ModelAdapterError('Request aborted by caller', {
+        kind: 'aborted',
+        retryable: false,
+        tripsCircuitBreaker: false,
+        cause: err,
+      })
+    }
+    const reason = timeoutHandle.getTimeoutReason()
+    if (reason) {
+      throw new ModelAdapterError(
+        reason === 'idle'
+          ? `Response body idle timeout after ${timeoutHandle.idleTimeoutMs}ms`
+          : `Response body exceeded total timeout (${timeoutHandle.totalTimeoutMs}ms)`,
+        {
+          kind: 'timeout',
+          timeoutReason: reason,
+          retryable: reason === 'idle',
+          tripsCircuitBreaker: true,
+          cause: err,
+        },
+      )
+    }
+    throw new ModelAdapterError(
+      err instanceof Error ? `Failed to read response body: ${err.message}` : 'Failed to read response body',
+      {
+        kind: 'network',
+        retryable: true,
+        tripsCircuitBreaker: true,
+        cause: err,
+      },
+    )
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawText)
+  } catch {
+    throw new ModelAdapterError('Upstream returned non-JSON response body', {
+      kind: 'parse_error',
+      retryable: false,
+      tripsCircuitBreaker: false,
+      rawExcerpt: rawText.slice(0, 300),
+    })
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ModelAdapterError('Upstream returned non-object JSON payload', {
+      kind: 'parse_error',
+      retryable: false,
+      tripsCircuitBreaker: false,
+      rawExcerpt: rawText.slice(0, 300),
+    })
+  }
+  return parsed as Record<string, unknown>
+}
+
 export async function invokeModelAdapter(
   route: ModelRouteConfig,
   apiKey: string | null,
   request: LlmRequest,
 ): Promise<LlmResponse> {
   const stream = request.stream ?? true
-  const timeoutMs = request.timeoutMs ?? 60_000
+  const idleTimeoutMs = request.idleTimeoutMs ?? request.timeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
+  const totalTimeoutMs =
+    request.totalTimeoutMs ??
+    (stream ? Math.max(DEFAULT_STREAM_TOTAL_TIMEOUT_MS, idleTimeoutMs) : idleTimeoutMs)
   const endpoint = buildProviderEndpoint(route.provider, route.baseUrl, route.modelName, stream)
 
   const headers: Record<string, string> = {
@@ -1236,38 +2007,92 @@ export async function invokeModelAdapter(
       break
   }
 
-  const { response, cleanup, didTimeout } = await fetchWithTimeoutAndAbort(
-    endpoint,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(bodyPayload),
-    },
-    timeoutMs,
-    request.signal,
-  )
+  const routeMeta = {
+    routeId: route.id,
+    label: route.label,
+    provider: route.provider,
+    modelName: route.modelName,
+  }
+
+  let timeoutHandle: ({ response: Response } & StreamTimeoutHandle) | undefined
+  try {
+    timeoutHandle = await fetchWithIdleAndTotalTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyPayload),
+      },
+      idleTimeoutMs,
+      totalTimeoutMs,
+      request.signal,
+    )
+  } catch (err) {
+    if (err instanceof ModelAdapterError && !err.routeMeta) {
+      err.routeMeta = routeMeta
+    }
+    throw err
+  }
+  const { response, cleanup } = timeoutHandle
 
   try {
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
-      throw classifyHttpError(response.status, errText)
+      const httpErr = classifyHttpError(response.status, errText)
+      httpErr.routeMeta = routeMeta
+      throw httpErr
     }
 
-    if (!stream || !response.body) {
-      const json = (await response.json()) as Record<string, unknown>
-      return parseNonStreamingJson(route, json)
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    const isPlainJsonFallback =
+      stream &&
+      route.provider !== 'ollama' &&
+      contentType.includes('application/json') &&
+      !contentType.includes('text/event-stream')
+
+    if (!stream || !response.body || isPlainJsonFallback) {
+      const json = await readJsonResponseSafe(response, timeoutHandle, request.signal)
+      return parseNonStreamingJson(route, json, request)
+    }
+
+    if (
+      route.provider === 'ollama' &&
+      contentType.includes('application/json') &&
+      !contentType.includes('ndjson')
+    ) {
+      const rawBody = await response.text()
+      try {
+        const single = JSON.parse(rawBody) as unknown
+        if (single && typeof single === 'object' && !Array.isArray(single)) {
+          return parseNonStreamingJson(route, single as Record<string, unknown>, request)
+        }
+      } catch {
+        // Fall through to NDJSON parsing below
+      }
+      const replayStream = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(new TextEncoder().encode(rawBody))
+          ctrl.close()
+        },
+      })
+      return await parseOllamaStream(route, replayStream, request, timeoutHandle)
     }
 
     switch (route.provider) {
       case 'openai':
-        return await parseOpenAiStream(route, response.body, request, didTimeout)
+        return await parseOpenAiStream(route, response.body, request, timeoutHandle)
       case 'anthropic':
-        return await parseAnthropicStream(route, response.body, request, didTimeout)
+        return await parseAnthropicStream(route, response.body, request, timeoutHandle)
       case 'gemini':
-        return await parseGeminiStream(route, response.body, request, didTimeout)
+        return await parseGeminiStream(route, response.body, request, timeoutHandle)
       case 'ollama':
-        return await parseOllamaStream(route, response.body, request, didTimeout)
+        return await parseOllamaStream(route, response.body, request, timeoutHandle)
     }
+  } catch (err) {
+    if (err instanceof ModelAdapterError && !err.routeMeta) {
+      err.routeMeta = routeMeta
+    }
+    throw err
   } finally {
     cleanup()
   }

@@ -1,17 +1,22 @@
 import { PROVIDER_PRESETS, type ModelRoleSlot } from '@shared/constants/workbench'
-import type { AgentStreamEvent, ModelRouteConfig } from '@shared/types/domain'
+import type { AgentRunRouteMeta, AgentStreamEvent, ModelRouteConfig } from '@shared/types/domain'
 import type { AppDatabase } from '../storage/database'
 import type { SafeStorageSecretStore } from '../storage/secretStore'
+import { sanitizeDiagnosticText } from '../utils/diagnosticSanitizer'
 import { invokeModelAdapter, ModelAdapterError } from './llmAdapter'
 import type { LlmRequest, LlmResponse, ModelFailoverEvent } from './types'
 
 export class ModelRouterError extends Error {
+  public readonly routeMeta?: AgentRunRouteMeta
+
   constructor(
     public readonly code: 'NO_ROUTES' | 'ALL_IN_COOLDOWN' | 'MISSING_SECRET',
     message: string,
+    routeMeta?: AgentRunRouteMeta,
   ) {
     super(message)
     this.name = 'ModelRouterError'
+    this.routeMeta = routeMeta
   }
 }
 
@@ -106,6 +111,15 @@ export class ModelRouter {
     }
   }
 
+  resetCooldownBySecretRef(secretRef: string): void {
+    const routes = this.deps.database.listModelRoutes()
+    for (const route of routes) {
+      if (route.secretRef === secretRef) {
+        this.cooldownUntil.delete(route.id)
+      }
+    }
+  }
+
   resolveSlotChain(roleSlot: ModelRoleSlot): {
     resolvedFromSlot: ModelRoleSlot
     allEnabled: ModelRouteConfig[]
@@ -166,12 +180,23 @@ export class ModelRouter {
       throw new ModelRouterError(
         'NO_ROUTES',
         `No enabled Model Route configured for slot "${roleSlot}"`,
+        { roleSlot },
       )
     }
     if (healthy.length === 0) {
+      const firstRoute = allEnabled[0]
       throw new ModelRouterError(
         'ALL_IN_COOLDOWN',
         `All Model Routes for slot "${roleSlot}" are currently in cooldown`,
+        firstRoute
+          ? {
+              routeId: firstRoute.id,
+              roleSlot: resolvedFromSlot,
+              provider: firstRoute.provider,
+              label: firstRoute.label,
+              modelName: firstRoute.modelName,
+            }
+          : { roleSlot },
       )
     }
 
@@ -180,12 +205,28 @@ export class ModelRouter {
     for (let i = 0; i < healthy.length; i++) {
       const route = healthy[i]
       const nextRoute = healthy[i + 1]
+      const routeMeta: AgentRunRouteMeta = {
+        routeId: route.id,
+        roleSlot: resolvedFromSlot,
+        provider: route.provider,
+        label: route.label,
+        modelName: route.modelName,
+      }
+      request.onRouteSelected?.({
+        routeId: route.id,
+        roleSlot: resolvedFromSlot,
+        provider: route.provider,
+        label: route.label,
+        modelName: route.modelName,
+      })
+
       const preset = PROVIDER_PRESETS.find((p) => p.id === route.provider)
       const apiKey = await this.deps.secretStore.getSecretPlaintext(route.secretRef)
       if (preset?.requiresKey && !apiKey) {
         const err = new ModelRouterError(
           'MISSING_SECRET',
           `Missing encrypted API key for route ${route.id}`,
+          routeMeta,
         )
         lastError = err
         this.tripCooldown(route, err.message)
@@ -201,17 +242,21 @@ export class ModelRouter {
         if (err instanceof ModelAdapterError && err.kind === 'aborted') {
           throw err
         }
+        if (err instanceof ModelAdapterError && !err.routeMeta) {
+          err.routeMeta = routeMeta
+        }
         lastError = err
-        const reason = err instanceof Error ? err.message : String(err)
+        const rawReason = err instanceof Error ? err.message : String(err)
+        const safeReason = sanitizeDiagnosticText(rawReason, [apiKey], 280)
         const statusCode = err instanceof ModelAdapterError ? err.statusCode : undefined
         const shouldTrip =
           err instanceof ModelAdapterError ? err.tripsCircuitBreaker : true
 
         if (shouldTrip) {
-          this.tripCooldown(route, reason)
+          this.tripCooldown(route, safeReason)
         }
         if (nextRoute) {
-          this.emitFailover(roleSlot, resolvedFromSlot, route, nextRoute, reason, statusCode)
+          this.emitFailover(roleSlot, resolvedFromSlot, route, nextRoute, safeReason, statusCode)
         }
       }
     }
@@ -236,10 +281,11 @@ export class ModelRouter {
   }
 
   private tripCooldown(route: ModelRouteConfig, reason: string): void {
+    const safeReason = sanitizeDiagnosticText(reason, undefined, 240)
     this.cooldownUntil.set(route.id, this.now() + this.cooldownMs)
     this.deps.database.logAudit(
       'model-router',
-      `Route ${route.id} (${route.provider}/${route.modelName}) entered ${Math.round(this.cooldownMs / 1000)}s cooldown: ${reason}`,
+      `Route ${route.id} (${route.provider}/${route.modelName}) entered ${Math.round(this.cooldownMs / 1000)}s cooldown: ${safeReason}`,
     )
   }
 

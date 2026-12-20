@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { ERROR_CODES, PROVIDER_PRESETS, type ModelRoleSlot } from '@shared/constants/workbench'
-import type { AgentStreamEvent, DesignBriefDraft } from '@shared/types/domain'
+import type {
+  AgentRunRetryPayload,
+  AgentRunStage,
+  AgentStreamEvent,
+  DesignBriefDraft,
+} from '@shared/types/domain'
 import { ModelAdapterError } from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
@@ -9,9 +14,17 @@ import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import type { SafeStorageSecretStore } from '../storage/secretStore'
 import { DesignFlowOrchestrator } from './designFlowOrchestrator'
+import {
+  AgentStageError,
+  buildStructuredDiagnostics,
+  logSanitizedBoundaryError,
+  sanitizeDiagnosticText,
+} from './runDiagnostics'
+import { RunTraceRecorder } from './runTraceRecorder'
 import type {
   AgentConfirmBriefParams,
   AgentProviderCapabilities,
+  AgentRetryRunParams,
   AgentRunResult,
   AgentScopedEditParams,
   AgentSendPromptParams,
@@ -29,6 +42,8 @@ export interface BuiltInAgentProviderDeps {
   userDataPath: string
   bundledSkillsDir?: string
   env?: NodeJS.ProcessEnv
+  streamIdleTimeoutMs?: number
+  streamTotalTimeoutMs?: number
   onRunProjectBound?: (runId: string, projectId: string) => void
   emitEvent?: (event: AgentStreamEvent) => void
 }
@@ -43,6 +58,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   private readonly activeControllers = new Map<string, AbortController>()
+  private readonly runRetryPayloads = new Map<string, AgentRunRetryPayload>()
   private readonly orchestrator: DesignFlowOrchestrator
 
   constructor(private readonly deps: BuiltInAgentProviderDeps) {
@@ -55,12 +71,33 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       userDataPath: deps.userDataPath,
       bundledSkillsDir: deps.bundledSkillsDir,
       env: deps.env,
+      streamIdleTimeoutMs: deps.streamIdleTimeoutMs,
+      streamTotalTimeoutMs: deps.streamTotalTimeoutMs,
       emitEvent: (ev) => this.emit(ev),
     })
   }
 
   private emit(event: AgentStreamEvent): void {
     this.deps.emitEvent?.(event)
+  }
+
+  private async collectKnownSecrets(): Promise<string[]> {
+    const routes = this.deps.database.listModelRoutes()
+    const seenRefs = new Set<string>()
+    const secrets: string[] = []
+    for (const route of routes) {
+      if (!route.secretRef || seenRefs.has(route.secretRef)) continue
+      seenRefs.add(route.secretRef)
+      try {
+        const val = await this.deps.secretStore.getSecretPlaintext(route.secretRef)
+        if (val && val.trim().length >= 4) {
+          secrets.push(val)
+        }
+      } catch {
+        // ignore secret store read failures during diagnostics redaction
+      }
+    }
+    return secrets
   }
 
   private async ensureModelConfigured(
@@ -96,6 +133,9 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   async startBrief(params: AgentStartBriefParams): Promise<DesignBriefDraft> {
+    if (params.resetCooldown) {
+      this.deps.modelRouter.resetCooldown()
+    }
     const runId = `run-${randomUUID().slice(0, 8)}`
     const ready = await this.ensureModelConfigured('architect', runId)
     if (!ready) {
@@ -107,6 +147,11 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     const controller = new AbortController()
     this.activeControllers.set(runId, controller)
     this.deps.onRunProjectBound?.(runId, params.projectId)
+    const recorder = new RunTraceRecorder({
+      runId,
+      stage: 'stage1_brief',
+      emit: (ev) => this.emit(ev),
+    })
     try {
       return await this.orchestrator.runStage1Brief({
         runId,
@@ -118,8 +163,21 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
         targetMode: params.targetMode,
         targetArtboardId: params.targetArtboardId,
         targetLoc: params.targetLoc,
+        recorder,
         signal: controller.signal,
       })
+    } catch (err) {
+      if (!controller.signal.aborted && !(err instanceof ModelAdapterError && err.kind === 'aborted')) {
+        const secrets = await this.collectKnownSecrets()
+        const diagnostics = buildStructuredDiagnostics({
+          error: err,
+          stage: 'stage1_brief',
+          routeMeta: recorder.getRouteMeta(),
+          secrets,
+        })
+        logSanitizedBoundaryError('agent-start-brief', diagnostics, this.deps.database)
+      }
+      throw err
     } finally {
       this.activeControllers.delete(runId)
     }
@@ -128,28 +186,97 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   private launchBackgroundRun(options: {
     runId: string
     projectId: string
+    initialStage: AgentRunStage
     errorPrefixZh: string
     errorPrefixEn: string
-    task: (signal: AbortSignal) => Promise<void>
+    retryPayload: AgentRunRetryPayload
+    task: (signal: AbortSignal, recorder: RunTraceRecorder) => Promise<void>
   }): AgentRunResult {
-    const { runId, projectId, errorPrefixZh, errorPrefixEn, task } = options
+    const { runId, projectId, initialStage, errorPrefixZh, errorPrefixEn, retryPayload, task } = options
     const controller = new AbortController()
     this.activeControllers.set(runId, controller)
+    this.runRetryPayloads.set(runId, retryPayload)
     this.deps.onRunProjectBound?.(runId, projectId)
+
+    const recorder = new RunTraceRecorder({
+      runId,
+      stage: initialStage,
+      emit: (ev) => this.emit(ev),
+      retryPayload,
+    })
 
     void (async () => {
       try {
-        await task(controller.signal)
+        await task(controller.signal, recorder)
       } catch (err) {
         if (controller.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
           return
         }
-        const detail = err instanceof Error ? err.message : String(err)
+        const secrets = await this.collectKnownSecrets()
+        const diagnostics = buildStructuredDiagnostics({
+          error: err,
+          stage: recorder.getStage(),
+          routeMeta: recorder.getRouteMeta(),
+          secrets,
+        })
+        const rawDetail = err instanceof Error ? err.message : String(err)
+        const safeDetail = sanitizeDiagnosticText(rawDetail, secrets, 360)
+        const msgZh = `${errorPrefixZh}：${diagnostics.summary || safeDetail}`
+        const msgEn = `${errorPrefixEn}: ${diagnostics.summaryEn || safeDetail}`
+
+        const baseTrace =
+          err instanceof AgentStageError && err.trace
+            ? {
+                ...err.trace,
+                status: 'error' as const,
+                diagnostics,
+                retryPayload,
+                thinking: sanitizeDiagnosticText(err.trace.thinking, secrets, 32_768),
+              }
+            : recorder.snapshot('error', { diagnostics, finished: true })
+
+        if (!baseTrace.steps.some((st) => st.status === 'error')) {
+          baseTrace.steps = [
+            ...baseTrace.steps,
+            {
+              id: `err-step-${runId}`,
+              title: diagnostics.summary || safeDetail,
+              titleEn: diagnostics.summaryEn || safeDetail,
+              durationLabel: 'ERR',
+              status: 'error',
+              kind: 'system',
+            },
+          ]
+        }
+
+        this.deps.workspaceStore.upsertRunTraceMessage(projectId, {
+          id: `trace-${runId}`,
+          runId,
+          role: 'phase',
+          text: msgZh,
+          textEn: msgEn,
+          steps: baseTrace.steps,
+          badge: 'ERROR',
+          errorCode: diagnostics.errorCode,
+          diagnostics,
+          runTrace: baseTrace,
+        })
+
+        logSanitizedBoundaryError('agent-runtime', diagnostics, this.deps.database)
+
         this.emit({
           runId,
           type: 'error',
-          message: `${errorPrefixZh}：${detail}`,
-          messageEn: `${errorPrefixEn}: ${detail}`,
+          stage: diagnostics.stage,
+          routeMeta: baseTrace.routeMeta,
+          errorCode: diagnostics.errorCode,
+          badge: 'ERROR',
+          steps: baseTrace.steps,
+          progress: baseTrace.progress,
+          diagnostics,
+          trace: baseTrace,
+          message: msgZh,
+          messageEn: msgEn,
         })
       } finally {
         this.activeControllers.delete(runId)
@@ -160,24 +287,45 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   async sendPrompt(params: AgentSendPromptParams): Promise<AgentRunResult> {
+    if (params.resetCooldown) {
+      this.deps.modelRouter.resetCooldown()
+    }
     const runId = `run-${randomUUID().slice(0, 8)}`
     const ready = await this.ensureModelConfigured('architect', runId)
     if (!ready) {
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
 
-    this.deps.workspaceStore.appendSessionMessage(params.projectId, {
-      role: 'user',
-      text: params.prompt,
+    if (!params.skipUserMessage) {
+      this.deps.workspaceStore.appendSessionMessage(params.projectId, {
+        role: 'user',
+        text: params.prompt,
+        attachmentLabels: params.attachmentLabels,
+      })
+    }
+
+    const retryPayload: AgentRunRetryPayload = {
+      kind: 'send_prompt',
+      projectId: params.projectId,
+      prompt: params.prompt,
       attachmentLabels: params.attachmentLabels,
-    })
+      attachments: params.attachments,
+      cdpAudit: params.cdpAudit,
+      fastSkip: params.fastSkip,
+      artifactEngine: params.artifactEngine,
+      targetMode: params.targetMode,
+      targetArtboardId: params.targetArtboardId,
+      targetLoc: params.targetLoc,
+    }
 
     return this.launchBackgroundRun({
       runId,
       projectId: params.projectId,
+      initialStage: 'stage1_brief',
       errorPrefixZh: 'Design Flow 运行失败',
       errorPrefixEn: 'Design Flow failed',
-      task: async (signal) => {
+      retryPayload,
+      task: async (signal, recorder) => {
         const brief = await this.orchestrator.runStage1Brief({
           runId,
           projectId: params.projectId,
@@ -191,6 +339,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetMode: params.targetMode,
           targetArtboardId: params.targetArtboardId,
           targetLoc: params.targetLoc,
+          recorder,
           signal,
         })
 
@@ -204,6 +353,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
             targetMode: params.targetMode,
             targetArtboardId: params.targetArtboardId,
             targetLoc: params.targetLoc,
+            recorder,
             signal,
           })
         }
@@ -212,24 +362,46 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   async confirmBrief(params: AgentConfirmBriefParams): Promise<AgentRunResult> {
+    if (params.resetCooldown) {
+      this.deps.modelRouter.resetCooldown()
+    }
     const runId = `run-${randomUUID().slice(0, 8)}`
     const ready = await this.ensureModelConfigured('architect', runId)
     if (!ready) {
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
 
-    this.deps.workspaceStore.appendSessionMessage(params.projectId, {
-      role: 'system',
-      text: `已确认 Design Brief（${params.variantCount} 个 Variant）`,
-      textEn: `Confirmed Design Brief (${params.variantCount} Variant(s))`,
-    })
+    if (!params.skipConfirmMessage) {
+      this.deps.workspaceStore.appendSessionMessage(params.projectId, {
+        role: 'system',
+        text: `已确认 Design Brief（${params.variantCount} 个 Variant）`,
+        textEn: `Confirmed Design Brief (${params.variantCount} Variant(s))`,
+      })
+    }
+
+    const retryPayload: AgentRunRetryPayload = {
+      kind: 'confirm_brief',
+      projectId: params.projectId,
+      briefId: params.briefId,
+      accent: params.accent,
+      direction: params.direction,
+      variantCount: params.variantCount,
+      fastSkip: params.fastSkip,
+      artifactEngine: params.artifactEngine,
+      controlValues: params.controlValues,
+      targetMode: params.targetMode,
+      targetArtboardId: params.targetArtboardId,
+      targetLoc: params.targetLoc,
+    }
 
     return this.launchBackgroundRun({
       runId,
       projectId: params.projectId,
+      initialStage: 'stage2_generate',
       errorPrefixZh: 'Stage 2 生成失败',
       errorPrefixEn: 'Stage 2 generation failed',
-      task: async (signal) => {
+      retryPayload,
+      task: async (signal, recorder) => {
         await this.orchestrator.runStage2Generation({
           runId,
           projectId: params.projectId,
@@ -241,6 +413,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetMode: params.targetMode,
           targetArtboardId: params.targetArtboardId,
           targetLoc: params.targetLoc,
+          recorder,
           signal,
         })
       },
@@ -248,6 +421,9 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   async selectAreaForAI(params: AgentScopedEditParams): Promise<AgentRunResult> {
+    if (params.resetCooldown) {
+      this.deps.modelRouter.resetCooldown()
+    }
     const runId = `run-${randomUUID().slice(0, 8)}`
     const ready = await this.ensureModelConfigured('fast', runId)
     if (!ready) {
@@ -268,18 +444,32 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       : params.loc
 
     const promptText = `Scoped edit on ${params.artboardId} (${targetSummaryEn}): ${params.instruction}`
-    this.deps.workspaceStore.appendSessionMessage(params.projectId, {
-      role: 'user',
-      text: `局部 AI 迭代 (${targetSummaryZh})：${params.instruction}`,
-      textEn: `Scoped AI iteration (${targetSummaryEn}): ${params.instruction}`,
-    })
+    if (!params.skipUserMessage) {
+      this.deps.workspaceStore.appendSessionMessage(params.projectId, {
+        role: 'user',
+        text: `局部 AI 迭代 (${targetSummaryZh})：${params.instruction}`,
+        textEn: `Scoped AI iteration (${targetSummaryEn}): ${params.instruction}`,
+      })
+    }
+
+    const retryPayload: AgentRunRetryPayload = {
+      kind: 'scoped_edit',
+      projectId: params.projectId,
+      artboardId: params.artboardId,
+      loc: params.loc,
+      locs,
+      regionSummary: params.regionSummary,
+      instruction: params.instruction,
+    }
 
     return this.launchBackgroundRun({
       runId,
       projectId: params.projectId,
+      initialStage: 'scoped_iteration',
       errorPrefixZh: '局部 AI 迭代失败',
       errorPrefixEn: 'Scoped AI iteration failed',
-      task: async (signal) => {
+      retryPayload,
+      task: async (signal, recorder) => {
         await this.orchestrator.runStage2Generation({
           runId,
           projectId: params.projectId,
@@ -290,10 +480,85 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           targetLoc: params.loc,
           targetLocs: locs,
           regionSummary: params.regionSummary,
+          recorder,
           signal,
         })
       },
     })
+  }
+
+  async retryRun(params: AgentRetryRunParams): Promise<AgentRunResult> {
+    this.deps.modelRouter.resetCooldown(params.routeId)
+
+    let payload = params.runId ? this.runRetryPayloads.get(params.runId) : undefined
+    if (!payload) {
+      const session = this.deps.workspaceStore.getSession(params.projectId)
+      const messages = session?.messages ?? []
+      if (params.runId) {
+        payload = messages.find((m) => m.runId === params.runId && m.runTrace?.retryPayload)?.runTrace
+          ?.retryPayload
+      }
+      if (!payload) {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i].runTrace?.retryPayload) {
+            payload = messages[i].runTrace!.retryPayload
+            break
+          }
+        }
+      }
+    }
+
+    if (!payload) {
+      throw new Error(
+        `${ERROR_CODES.NOT_FOUND}: No retryable run context found for project ${params.projectId}`,
+      )
+    }
+
+    let result: AgentRunResult
+    if (payload.kind === 'send_prompt' && payload.prompt) {
+      result = await this.sendPrompt({
+        projectId: payload.projectId,
+        prompt: payload.prompt,
+        attachmentLabels: payload.attachmentLabels ?? [],
+        attachments: payload.attachments,
+        cdpAudit: payload.cdpAudit ?? true,
+        fastSkip: payload.fastSkip,
+        artifactEngine: payload.artifactEngine,
+        targetMode: payload.targetMode,
+        targetArtboardId: payload.targetArtboardId,
+        targetLoc: payload.targetLoc,
+        skipUserMessage: true,
+      })
+    } else if (payload.kind === 'confirm_brief' && payload.briefId) {
+      result = await this.confirmBrief({
+        briefId: payload.briefId,
+        projectId: payload.projectId,
+        accent: payload.accent ?? '#2563EB',
+        direction: payload.direction ?? 'editorial',
+        variantCount: payload.variantCount ?? 1,
+        fastSkip: payload.fastSkip ?? false,
+        artifactEngine: payload.artifactEngine,
+        controlValues: payload.controlValues,
+        targetMode: payload.targetMode,
+        targetArtboardId: payload.targetArtboardId,
+        targetLoc: payload.targetLoc,
+        skipConfirmMessage: true,
+      })
+    } else if (payload.kind === 'scoped_edit' && payload.artboardId && payload.loc && payload.instruction) {
+      result = await this.selectAreaForAI({
+        projectId: payload.projectId,
+        artboardId: payload.artboardId,
+        loc: payload.loc,
+        locs: payload.locs,
+        regionSummary: payload.regionSummary,
+        instruction: payload.instruction,
+        skipUserMessage: true,
+      })
+    } else {
+      throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: Incomplete retry payload for run`)
+    }
+
+    return { ...result, cooldownCleared: true }
   }
 
   cancelRun(runId: string): boolean {

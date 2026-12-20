@@ -60,7 +60,7 @@ export function registerIpcHandlers(deps: MainIpcDependencies): RegisteredIpcRun
   registerCdpHandlers(resolvedDeps)
   registerMcpHandlers(resolvedDeps)
   registerExportHandlers(resolvedDeps)
-  registerSettingsHandlers(resolvedDeps)
+  registerSettingsHandlers(resolvedDeps, agentCtrl)
 
   return { repoDevManager }
 }
