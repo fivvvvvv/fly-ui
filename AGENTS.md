@@ -22,7 +22,7 @@ Electron 进程边界、IPC 契约、模块布局与视觉系统红线详见 `do
 
 ### Verification & standards
 
-提交前运行 `npm run check:ci`（静态类型 + Lint/护栏 + 单测 + 生产构建）或 `npm run check`（含实机 CDP E2E）；代码审查判断标准见 `CODING_STANDARDS.md`。
+提交前运行 `npm run check:ci`（静态类型 + Lint/护栏 + 单测 + 生产构建）或 `npm run check`（含实机 CDP E2E）；涉及真实模型、预览运行时或端到端主链路验收时按需运行 `npm run test:live`（隔离复用本机模型配置，不纳入离线 CI）；代码审查判断标准见 `CODING_STANDARDS.md`。
 
 ### Environment & worktrees
 

@@ -13,6 +13,7 @@
     "lint": "biome lint && node scripts/check-guardrails.mjs",
     "test": "node scripts/run-vitest.mjs",
     "test:e2e": "node tests/e2e/verify-electron.mjs",
+    "test:live": "node scripts/verify-live-smoke.mjs",
     "prepare:preview-runtime": "node scripts/prepare-preview-runtime.mjs",
     "check:ci": "npm run typecheck && npm run lint && npm test && npm run build",
     "check": "npm run check:ci && npm run test:e2e",

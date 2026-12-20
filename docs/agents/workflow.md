@@ -32,7 +32,7 @@
    - 机械性失误 → 升级为确定性自动化门禁（Linter / 脚本检查 / CI）；
    - 需跨文件判断的遗漏 → 沉淀入根目录 `CODING_STANDARDS.md`；
    - 导航困难或耗时查找 → 精炼 [AGENTS.md](../../AGENTS.md) 中的上下文指针。
-2. **Phase 里程碑封板**：全量门禁通过后合并至 `main`，同步轻量回写产生漂移的 `docs/ARCHITECTURE.md` / `docs/DESIGN_SYSTEM.md` 关键契约，推送远端并打里程碑 tag（如 `v0.1.0-phase1`）。
+2. **Phase 里程碑封板**：先在集成分支通过 `gh workflow run ci.yml --ref <branch>`（或 Draft PR）跑通 `macos-latest` + `windows-latest` 双平台 CI，并在本地通过 `npm run check`（涉及真实模型/预览主链路时补跑 `npm run test:live`）；确认全绿后再合并至 `main`、同步轻量回写产生漂移的 `docs/ARCHITECTURE.md` / `docs/DESIGN_SYSTEM.md` 关键契约、推送远端并打里程碑 tag（如 `v0.4.0-phase4`）。
 
 ---
 

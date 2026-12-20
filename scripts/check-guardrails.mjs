@@ -28,8 +28,12 @@ function walkFiles(dir, exts) {
   return results
 }
 
+function toPosixRel(file) {
+  return relative(REPO_ROOT, file).replace(/\\/g, '/')
+}
+
 function addViolation(file, line, rule, message) {
-  violations.push(`${relative(REPO_ROOT, file)}:${line} [${rule}] ${message}`)
+  violations.push(`${toPosixRel(file)}:${line} [${rule}] ${message}`)
 }
 
 function scanLines(files, callback) {
@@ -47,7 +51,7 @@ const testFiles = walkFiles(join(REPO_ROOT, 'tests'), ['.ts', '.tsx', '.mjs'])
 
 // 1) Ban deprecated sync safeStorage API outside secretStore.ts compatibility adapter
 scanLines(srcFiles, (file, lineNo, text) => {
-  if (file.endsWith('src/main/storage/secretStore.ts')) return
+  if (toPosixRel(file) === 'src/main/storage/secretStore.ts') return
   if (text.trimStart().startsWith('//') || text.trimStart().startsWith('*')) return
   if (/\bsafeStorage\.(isEncryptionAvailable|encryptString|decryptString)\s*\(/.test(text)) {
     addViolation(
@@ -77,7 +81,8 @@ for (const file of srcFiles) {
 }
 
 // 3) GLOSSARY.md _Avoid_ term detector across src/ and tests/
-const glossaryBanPattern = /变体|画布|输入坞|Input Dock|桌宠|挂件|聊天框|toggle-pet|cmdk_toggle_pet/
+const glossaryBanPattern =
+  /变体|画布|输入坞|Input Dock|桌宠|挂件|聊天框|toggle-pet|cmdk_toggle_pet|局部重绘|区域重生成|内联聊天|行号标签|热补丁|动态锁定/
 scanLines([...srcFiles, ...testFiles], (file, lineNo, text) => {
   const m = glossaryBanPattern.exec(text)
   if (m) {
@@ -91,16 +96,17 @@ scanLines([...srcFiles, ...testFiles], (file, lineNo, text) => {
 })
 
 // 4) Hardcoded color detector in UI components and workbench.css
-const uiCodeFiles = walkFiles(join(REPO_ROOT, 'src/renderer'), ['.ts', '.tsx']).filter(
-  (f) => f.includes('/components/') || f.includes('/features/'),
-)
+const uiCodeFiles = walkFiles(join(REPO_ROOT, 'src/renderer'), ['.ts', '.tsx']).filter((f) => {
+  const rel = toPosixRel(f)
+  return rel.includes('/components/') || rel.includes('/features/')
+})
 const colorWhitelistFiles = new Set([
   'src/renderer/features/composer/StudioCompanion.tsx',
   'src/renderer/features/design-flow/LeftFlowPanel.tsx',
   'src/renderer/features/inspector/RightInspector.tsx',
 ])
 scanLines(uiCodeFiles, (file, lineNo, text) => {
-  const rel = relative(REPO_ROOT, file)
+  const rel = toPosixRel(file)
   if (colorWhitelistFiles.has(rel)) return
   if (/\bbg-white\b|#[0-9A-Fa-f]{3,8}\b/.test(text)) {
     addViolation(
@@ -266,6 +272,49 @@ const i18nFile = join(REPO_ROOT, 'src/renderer/i18n/index.ts')
     }
   }
 }
+
+// 9) Ban raw realpathSync(...) outside pathConfinement.ts (Windows 8.3 short paths break Vite fs.strict)
+scanLines([...srcFiles, ...testFiles], (file, lineNo, text) => {
+  if (toPosixRel(file) === 'src/main/utils/pathConfinement.ts') return
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('*')) return
+  if (/\brealpathSync\s*\(/.test(text)) {
+    addViolation(
+      file,
+      lineNo,
+      'no-raw-realpath-sync',
+      'Use realpathNativeSync() from src/main/utils/pathConfinement.ts instead of raw realpathSync() to expand Windows 8.3 short paths.',
+    )
+  }
+})
+
+// 10) Ban copying process.execPath in tests (Vitest runs under electron.exe which requires sibling DLLs on Windows)
+scanLines(testFiles, (file, lineNo, text) => {
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('*')) return
+  if (/\bcopyFileSync\s*\(\s*process\.execPath\b/.test(text)) {
+    addViolation(
+      file,
+      lineNo,
+      'no-copy-execpath',
+      'Never copyFileSync(process.execPath, ...) in tests; resolve standalone node.exe on win32 so copied binaries do not fail with missing Electron DLLs.',
+    )
+  }
+})
+
+// 11) Require diagnostic message when asserting AgentStreamEvent type === 'complete' in tests
+scanLines(testFiles, (file, lineNo, text) => {
+  const trimmed = text.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('*')) return
+  if (/\bexpect\s*\(\s*[a-zA-Z0-9_$.]+\.type\s*\)\s*\.toBe\s*\(\s*['"]complete['"]\s*\)/.test(text)) {
+    addViolation(
+      file,
+      lineNo,
+      'require-event-complete-diagnostic',
+      'Include event error message in expect(ev.type, ev.messageEn ?? ev.message).toBe("complete") so CI logs expose failure reasons immediately.',
+    )
+  }
+})
 
 if (violations.length > 0) {
   console.error(`Guardrails failed (${violations.length} violation(s)):`)

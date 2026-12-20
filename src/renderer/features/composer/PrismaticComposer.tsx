@@ -143,7 +143,7 @@ export const PrismaticComposer: React.FC = () => {
     const ta = textareaRef.current
     if (!ta) return
     ta.style.height = 'auto'
-    ta.style.height = `${Math.min(200, Math.max(24, ta.scrollHeight))}px`
+    ta.style.height = draftText ? `${Math.min(200, Math.max(24, ta.scrollHeight))}px` : '24px'
   }, [draftText])
 
   const foldPrdIntoChip = (content: string) => {

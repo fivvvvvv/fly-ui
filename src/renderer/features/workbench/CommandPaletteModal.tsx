@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { StudioDialog } from '../../components/ui/StudioPrimitives'
 import { useCanvasStore } from '../../stores/useCanvasStore'
@@ -192,15 +192,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
 
   const filtered = commands.filter((c) => c.label.toLowerCase().includes(query.toLowerCase()))
 
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [query, open])
-
   const executeIndex = (idx: number) => {
     const cmd = filtered[idx]
     if (!cmd) return
     setOpen(false)
     setQuery('')
+    setActiveIndex(0)
     cmd.run()
   }
 
@@ -209,6 +206,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
       open={open}
       onOpenChange={(v) => {
         setOpen(v)
+        setActiveIndex(0)
         if (!v) setQuery('')
       }}
       title="Command Palette"
@@ -218,7 +216,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ onFitS
         className="cmdk-input"
         autoFocus
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          setQuery(e.target.value)
+          setActiveIndex(0)
+        }}
         placeholder={t('cmdk_ph')}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {

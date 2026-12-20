@@ -346,6 +346,8 @@ function startLoopbackLlmStub() {
               themeMode: 'light',
               artifactTier: 'app-runtime',
               files: {
+                'index.html':
+                  '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
                 'src/components/TelemetryBadge.tsx':
                   'export function TelemetryBadge({ text }: { text: string }) { return <span className="px-2 py-1 text-xs rounded border">{text}</span> }\n',
                 'src/App.tsx': [
@@ -377,6 +379,8 @@ function startLoopbackLlmStub() {
               themeMode: 'light',
               artifactTier: 'app-runtime',
               files: {
+                'index.html':
+                  '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
                 'src/components/TelemetryBadge.tsx':
                   'export function TelemetryBadge({ text }: { text: string }) { return <span className="px-2 py-1 text-xs rounded border">{text}</span> }\n',
                 'src/App.tsx': [
@@ -405,6 +409,7 @@ function startLoopbackLlmStub() {
                   '        ))}',
                   '      </ul>',
                   '      <img src="https://offline-blocked.example.com/hero.png" alt="Studio Cover" width={280} height={120} />',
+                  '      <h2 data-testid="br-subtitle" className="text-base font-medium">LINE_ONE<br />LINE_TWO</h2>',
                   '    </main>',
                   '  )',
                   '}',
@@ -2129,6 +2134,30 @@ async function run() {
       4000,
       'app-runtime h1 restored to PHASE3_REACT_HERO after undo',
     )
+
+    // Verify real-LLM edge case: root-absolute /src/main.tsx was normalized on disk & <br /> heading Direct Patch + Undo causes zero React HMR removeChild errors
+    const primaryIndexHtml = readFileSync(join(activePhase4Proj.rootPath, 'artboards', primaryAppId, 'index.html'), 'utf8')
+    assert.ok(primaryIndexHtml.includes('./src/main.tsx'), 'Root-absolute /src/main.tsx must be normalized to ./src/main.tsx on disk')
+    assert.equal(primaryIndexHtml.includes('src="/src/main.tsx"'), false, 'No root-absolute /src/main.tsx should remain on disk')
+
+    await appIframeCdp.eval(`document.querySelector('[data-testid="br-subtitle"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="inspector-text-input"]')?.value?.includes('LINE_ONE')`,
+      4000,
+      'inspector loaded <br /> heading text',
+    )
+    await cdp.setInputValue('[data-testid="inspector-text-input"]', 'PATCHED_BR_HEADING')
+    await waitDiskContains(primaryAppSrcFile, 'PATCHED_BR_HEADING', true, 5000)
+    await waitForCondition(
+      appIframeCdp,
+      `document.querySelector('[data-testid="br-subtitle"]')?.textContent?.trim() === 'PATCHED_BR_HEADING'`,
+      4000,
+      'app-runtime Vite HMR updated <br /> heading cleanly without React removeChild crash',
+    )
+    await cdp.eval(`document.activeElement?.blur()`)
+    await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }))`)
+    await waitDiskContains(primaryAppSrcFile, 'LINE_ONE<br />LINE_TWO', true, 5000)
 
     // Replace <img> in app-runtime Artboard with local ./assets/e2e-cover.png & assert 0 broken images
     await appIframeCdp.eval(`document.querySelector('main img')?.click()`)

@@ -1306,7 +1306,7 @@ describe('Phase 4 Scoped Iteration IPC + Loopback LLM Integration (#18)', () => 
       )
       expect(runOk.code).toBeUndefined()
       const evOk = await waitForEvent(harness.events, runOk.runId, ['error', 'complete'])
-      expect(evOk.type).toBe('complete')
+      expect(evOk.type, `runOk failed: ${evOk.messageEn ?? evOk.message}`).toBe('complete')
       expect(capturedRequests[0]?.model).toBe('arch-ok-model')
       expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('ARCH_FALLBACK_TITLE')
     } finally {

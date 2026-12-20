@@ -13,6 +13,7 @@
 - **评论 Issue**：`gh issue comment <number> --body "..."`。
 - **添加 / 移除标签**：`gh issue edit <number> --add-label "..."` / `--remove-label "..."`。
 - **关闭 Issue**：先通过 `gh issue comment <number> --body "..."` 发表说明，再执行 `gh issue close <number>`。对于已关闭的 Issue，`gh issue close --comment` 会丢弃评论且仍返回退出码 0。
+- **Shell 与 CI 查询约定**：在 `zsh` 下发送含反引号的 Issue/PR 正文或评论时，一律使用单引号 heredoc（`cat <<'EOF' | gh pr comment <n> --body-file -` 或 `gh api ... -F body=@-`），避免双引号把反引号当成命令替换执行；使用 `gh run list --commit "$(git rev-parse HEAD)"` 查询 CI 运行记录时须传 40 位完整 SHA（短 SHA 返回空）。
 
 仓库信息由 `git remote -v` 自动推断；在本地克隆目录中运行 `gh` 时会自动识别。
 
