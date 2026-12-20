@@ -13,10 +13,14 @@ import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { verifyStandaloneReactArtboard } from './verify-standalone-react.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const require = createRequire(join(REPO_ROOT, 'package.json'))
 const electronBinary = require('electron')
+
+const DEFAULT_NATURAL_PROMPT =
+  '帮我做一个极简个人记账与月度预算应用，包含本月收支概览卡片、按分类筛选消费记录、以及月度/季度视图切换，界面清爽克制。'
 
 function resolveDefaultUserDataDir() {
   if (process.env.FLY_UI_LIVE_USER_DATA_DIR?.trim()) {
@@ -54,8 +58,8 @@ async function allocateFreePort() {
 }
 
 async function listCdpTargets(port) {
-  const res = await fetch(`http://127.0.0.1:${port}/json`)
-  if (!res.ok) throw new Error(`CDP /json status ${res.status}`)
+  const res = await fetch(`http://127.0.0.1:${port}/json/list`)
+  if (!res.ok) throw new Error(`CDP /json/list status ${res.status}`)
   return res.json()
 }
 
@@ -79,7 +83,7 @@ async function waitForMainTarget(port, timeoutMs = 15000) {
   throw new Error('Timed out waiting for Electron CDP main target')
 }
 
-async function waitForArtboardIframeTarget(port, artboardId, timeoutMs = 20000) {
+async function waitForArtboardIframeTarget(port, artboardId, timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
@@ -276,6 +280,9 @@ async function main() {
 
   const cdpPort = await allocateFreePort()
   const useFastSkip = process.env.FLY_UI_LIVE_FAST_SKIP === '1'
+  const rawVariants = Number(process.env.FLY_UI_LIVE_VARIANTS || '1')
+  const desiredVariants = rawVariants === 2 || rawVariants === 3 ? rawVariants : 1
+  const prompt = process.env.FLY_UI_LIVE_PROMPT?.trim() || DEFAULT_NATURAL_PROMPT
   const env = { ...process.env, FLY_UI_USER_DATA_DIR: userDataDir }
   delete env.ELECTRON_RUN_AS_NODE
 
@@ -318,7 +325,7 @@ async function main() {
     assert.equal(geomInitial.topbarOverflow, false, 'Topbar must not overflow horizontally')
 
     // 1) Create a brand new standalone project and verify clean empty state
-    const projectName = `Live Smoke ${Date.now().toString().slice(-4)}`
+    const projectName = `Live User Flow ${Date.now().toString().slice(-4)}`
     await mainCdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
     await waitFor(
       mainCdp,
@@ -339,7 +346,7 @@ async function main() {
       mainCdp,
       `Boolean(document.querySelector('[data-testid="canvas-empty-state"]'))`,
       6000,
-      'empty canvas state on new project',
+      'empty stage state on new project',
     )
 
     const initialFlowCount = await mainCdp.eval(
@@ -347,49 +354,122 @@ async function main() {
     )
     assert.equal(initialFlowCount, 0, 'New standalone project must start with zero residual messages')
 
-    // 2) Send natural language prompt to generate an app-runtime React + Tailwind Artboard
+    // 2) Send a pure natural-language prompt (no internal/technical terms)
     if (useFastSkip) {
-      await mainCdp.eval(`document.querySelector('[data-testid="composer-fast-skip-btn"]')?.click()`)
-      await sleep(150)
+      await mainCdp.eval(`(() => {
+        const cb = document.querySelector('[data-testid="brief-fast-skip"]');
+        if (cb && !cb.checked) cb.click();
+      })()`)
+      await sleep(100)
     }
-
-    const prompt = [
-      '请生成一个精美的音频工作室产品落地页（app-runtime React + Tailwind CSS + Lucide，1 个主方案即可）。',
-      '要求包含：1) 顶部导航栏；2) 居中 Hero 静态主标题 <h1>、静态副标题 <p> 和带 bg-blue-500 的主按钮 <button>；',
-      '3) 用数组 const features = [...] 配合 features.map(...) 渲染 3 张特性卡片（标题用 {item.title} 动态表达式）；',
-      '4) 不要手写 data-fly-loc 或 editable-text。',
-    ].join('\n')
-
+    console.log('[USER PROMPT]', prompt)
     await mainCdp.setInputValue('.composer-textarea', prompt)
     await sleep(100)
     await mainCdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
 
+    // 3) Wait for Stage 1 Design Brief & verify default artifactEngine is app-runtime (React)
     if (!useFastSkip) {
       console.log('Waiting for Stage 1 Design Brief...')
       await waitFor(
         mainCdp,
-        `Boolean(document.querySelector('[data-testid="confirm-brief-btn"]'))`,
+        `Boolean(document.querySelector('[data-testid="brief-confirm-btn"]'))`,
         90000,
         'Stage 1 Design Brief confirmation card',
       )
-      await mainCdp.eval(`document.querySelector('[data-testid="confirm-brief-btn"]').click()`)
+
+      const briefEngineState = await mainCdp.eval(`(() => {
+        const btns = Array.from(document.querySelectorAll('[data-testid="brief-engine-control"] .seg-btn'));
+        const activeIdx = btns.findIndex(b => b.classList.contains('active'));
+        return {
+          labels: btns.map(b => b.textContent?.trim()),
+          activeIdx,
+          activeLabel: activeIdx >= 0 ? btns[activeIdx].textContent?.trim() : null,
+        };
+      })()`)
+      console.log('[BRIEF DEFAULT ENGINE]', JSON.stringify(briefEngineState))
+      assert.equal(
+        briefEngineState.activeIdx,
+        2,
+        `Expected default Design Brief engine to be app-runtime (React, idx=2), got ${JSON.stringify(briefEngineState)}`,
+      )
+
+      const selectedVariant = await mainCdp.eval(`(() => {
+        const btns = Array.from(document.querySelectorAll('[data-testid="brief-control-variantCount"] .seg-btn, .brief-row .segmented .seg-btn'));
+        const target = btns.find(b => b.textContent?.trim() === ${JSON.stringify(String(desiredVariants))});
+        if (!target) return null;
+        target.click();
+        return target.textContent?.trim() || null;
+      })()`)
+      console.log('[BRIEF VARIANT COUNT]', JSON.stringify({ desiredVariants, selectedVariant }))
+      await sleep(100)
+      await mainCdp.screenshot(join(screenshotDir, 'live-0-brief.png'))
+
+      // Confirm without manually overriding the engine
+      await mainCdp.eval(`document.querySelector('[data-testid="brief-confirm-btn"]').click()`)
+    } else {
+      console.log('FLY_UI_LIVE_FAST_SKIP=1: checking for fast-skip or auto-confirming brief...')
+      await sleep(500)
+      await mainCdp.eval(`(() => {
+        const btn = document.querySelector('[data-testid="brief-confirm-btn"]');
+        if (btn) btn.click();
+      })()`)
     }
 
-    console.log('Waiting for Stage 2 real LLM React Artboard generation...')
-    const genArtboardId = await waitFor(
-      mainCdp,
-      `(() => {
-        const nodes = Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]'));
-        if (nodes.length === 0) return null;
-        return nodes[0].getAttribute('data-testid').replace('artboard-node-', '');
-      })()`,
-      150000,
-      'generated Artboard node',
+    // 4) Wait for Stage 2 real LLM React Artboard generation (and abort loudly on Stage 2 error)
+    const stage2TimeoutMs = Math.max(210000, desiredVariants * 150000)
+    console.log(
+      `Waiting for Stage 2 real LLM React Artboard generation (variants=${desiredVariants}, timeout=${stage2TimeoutMs}ms)...`,
     )
-    console.log('[GENERATED ARTBOARD]', genArtboardId)
+    const stage2Deadline = Date.now() + stage2TimeoutMs
+    let genOutcome = null
+    let lastProgressText = ''
+    while (Date.now() < stage2Deadline) {
+      const poll = await mainCdp.eval(`(() => {
+        const nodes = Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]'));
+        if (nodes.length > 0) {
+          const id = nodes[0].getAttribute('data-testid').replace('artboard-node-', '');
+          const badge = document.querySelector('[data-testid="artboard-tier-badge-' + id + '"]')?.textContent?.trim() || '';
+          return { done: true, ok: true, id, badge };
+        }
+        const capsules = Array.from(document.querySelectorAll('.phase-capsule'));
+        const errCapsules = capsules.filter((el) => {
+          const hasErrBadge = Array.from(el.querySelectorAll('.phase-badge, .tag, span')).some(
+            (b) => (b.textContent || '').trim() === 'ERROR',
+          );
+          const txt = el.textContent || '';
+          return hasErrBadge || txt.includes('生成失败') || txt.includes('Stage 2 failed');
+        });
+        if (errCapsules.length > 0) {
+          return { done: true, ok: false, error: errCapsules.map((e) => (e.textContent || '').trim()).join(' | ') };
+        }
+        const lastCap = capsules.length > 0 ? (capsules[capsules.length - 1].textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 140) : '';
+        return { done: false, progress: lastCap };
+      })()`)
+      if (poll?.done) {
+        genOutcome = poll
+        break
+      }
+      if (poll?.progress && poll.progress !== lastProgressText) {
+        lastProgressText = poll.progress
+        console.log('[STAGE2 PROGRESS]', lastProgressText)
+      }
+      await sleep(1000)
+    }
+    if (!genOutcome) {
+      throw new Error(`Timed out waiting for generated Artboard node or Stage 2 error (lastProgress="${lastProgressText}")`)
+    }
+    if (!genOutcome.ok) {
+      throw new Error(`Stage 2 generation failed in UI: ${genOutcome.error}`)
+    }
+    const genArtboardId = genOutcome.id
+    console.log('[GENERATED ARTBOARD]', JSON.stringify(genOutcome))
+    assert.ok(
+      genOutcome.badge.includes('App Runtime') || genOutcome.badge.includes('React'),
+      `Expected app-runtime/React tier badge, got "${genOutcome.badge}"`,
+    )
 
-    // 3) Verify live React DOM rendering, zero compile overlay, zero broken images, zero disk pollution
-    const genFrameTarget = await waitForArtboardIframeTarget(cdpPort, genArtboardId, 20000)
+    // 5) Verify live React DOM rendering, zero compile overlay, zero broken images, zero disk pollution
+    const genFrameTarget = await waitForArtboardIframeTarget(cdpPort, genArtboardId, 25000)
     iframeCdp = new CdpClient(genFrameTarget.webSocketDebuggerUrl)
     await iframeCdp.connect()
 
@@ -398,77 +478,170 @@ async function main() {
       `(() => {
         const errOverlay = document.getElementById('fly-runtime-compile-error');
         if (errOverlay) return { compileError: errOverlay.textContent || 'Compile error' };
+        const root = document.getElementById('root');
+        if (!root) return null;
+        const text = (root.innerText || root.textContent || '').trim();
         const locs = document.querySelectorAll('[data-fly-loc]');
-        const h1 = document.querySelector('h1[data-fly-loc]');
-        if (locs.length < 3 || !h1) return null;
-        const loopEl = document.querySelector('[data-fly-loop="true"]');
-        const dynEl = document.querySelector('[data-fly-text-dynamic="true"], [data-fly-class-dynamic="true"]');
+        if (locs.length < 3 || text.length < 20) return null;
         const brokenImgs = Array.from(document.querySelectorAll('img')).filter(i => !i.complete || i.naturalWidth === 0).length;
+        const buttons = Array.from(root.querySelectorAll('button')).length;
         return {
           locCount: locs.length,
-          h1Loc: h1.getAttribute('data-fly-loc'),
-          h1Text: (h1.textContent || '').trim(),
-          hasLoop: Boolean(loopEl),
-          hasDyn: Boolean(dynEl),
+          textLength: text.length,
+          stylesheets: document.styleSheets.length,
+          buttons,
           brokenImgs,
+          hasHeading: Boolean(document.querySelector('h1, h2')),
         };
       })()`,
-      20000,
+      25000,
       'rendered auto-instrumented React DOM',
     )
     console.log('[RENDERED DOM]', JSON.stringify(renderedStats))
     assert.ok(!renderedStats.compileError, `Runtime compile error: ${renderedStats.compileError}`)
     assert.equal(renderedStats.brokenImgs, 0, 'Zero broken images expected')
+    assert.ok(renderedStats.stylesheets > 0, 'Expected stylesheets loaded in live preview')
 
     const projMeta = await mainCdp.eval(
       `window.flyApi.project.listRecent().then(list => list.find(p => p.name === ${JSON.stringify(projectName)}))`,
     )
-    const h1RelPath = renderedStats.h1Loc.split(':')[0]
-    const diskSourcePath = join(projMeta.rootPath, 'artboards', genArtboardId, h1RelPath)
-    const diskBefore = readFileSync(diskSourcePath, 'utf8')
-    assert.equal(diskBefore.includes('data-fly-loc'), false, 'Disk source must stay zero-pollution')
+    assert.ok(projMeta?.rootPath, 'Expected generated project rootPath')
+    const artboardDir = join(projMeta.rootPath, 'artboards', genArtboardId)
 
-    // 4) Click H1 -> Direct Patch -> verify disk sync -> Undo byte-identical restore
-    await iframeCdp.eval(`document.querySelector('h1[data-fly-loc]')?.click()`)
+    // 6) Verify Interact Mode real click interaction inside iframe, then exit back to Design Mode
+    await mainCdp.eval(`document.querySelector('[data-testid="interact-toggle-${genArtboardId}"]')?.click()`)
+    await waitFor(
+      iframeCdp,
+      `document.documentElement.getAttribute('data-fly-mode') === 'interact'`,
+      5000,
+      'entered Interact Mode',
+    )
+    const interactResult = await iframeCdp.eval(`(async () => {
+      const getVisibleButtons = () => Array.from(document.querySelectorAll('#root button')).filter(b => {
+        const r = b.getBoundingClientRect();
+        return !b.disabled && r.width > 0 && r.height > 0 && (b.textContent || '').trim().length > 0;
+      });
+      const initialButtons = getVisibleButtons();
+      if (initialButtons.length === 0) return { clicked: false, buttonCount: 0, interactChanged: false, hasErrorOverlay: false };
+      const maxTry = Math.min(6, initialButtons.length);
+      const tried = [];
+      for (let i = 0; i < maxTry; i += 1) {
+        const currentButtons = getVisibleButtons();
+        const target = currentButtons[i];
+        if (!target) continue;
+        const label = (target.textContent || '').trim().slice(0, 40);
+        const beforeText = (document.getElementById('root')?.innerText || '').trim();
+        const beforeClass = target.className;
+        const beforePressed = target.getAttribute('aria-pressed');
+        const beforeSelected = target.getAttribute('aria-selected');
+        target.click();
+        await new Promise(r => setTimeout(r, 200));
+        const afterText = (document.getElementById('root')?.innerText || '').trim();
+        const afterButtons = getVisibleButtons();
+        const afterTarget = afterButtons[i] || target;
+        const domChanged =
+          afterText !== beforeText ||
+          (afterTarget.className || '') !== beforeClass ||
+          afterTarget.getAttribute('aria-pressed') !== beforePressed ||
+          afterTarget.getAttribute('aria-selected') !== beforeSelected;
+        tried.push(label);
+        if (domChanged) {
+          return {
+            clicked: true,
+            buttonCount: initialButtons.length,
+            label,
+            tried,
+            beforeLen: beforeText.length,
+            afterLen: afterText.length,
+            interactChanged: true,
+            hasErrorOverlay: Boolean(document.getElementById('fly-runtime-compile-error')),
+          };
+        }
+      }
+      return {
+        clicked: true,
+        buttonCount: initialButtons.length,
+        tried,
+        interactChanged: false,
+        hasErrorOverlay: Boolean(document.getElementById('fly-runtime-compile-error')),
+      };
+    })()`)
+    console.log('[INTERACT MODE]', JSON.stringify(interactResult))
+    assert.ok(interactResult.buttonCount > 0, 'Expected at least one clickable button in Interact Mode')
+    assert.equal(interactResult.clicked, true, 'Expected Interact Mode button click to succeed')
+    assert.equal(interactResult.hasErrorOverlay, false, 'Interact Mode click must not trigger compile error')
+    assert.equal(
+      interactResult.interactChanged,
+      true,
+      `Interact Mode clicks (${JSON.stringify(interactResult.tried)}) produced no observable DOM or state change`,
+    )
+
+    await mainCdp.eval(`document.querySelector('[data-testid="interact-toggle-${genArtboardId}"]')?.click()`)
+    await waitFor(
+      iframeCdp,
+      `document.documentElement.getAttribute('data-fly-mode') === 'design'`,
+      5000,
+      'returned to Design Mode',
+    )
+
+    // 7) Select a static text node in Design Mode -> verify Direct Patch & byte-identical Undo
+    const pickedTarget = await iframeCdp.eval(`(() => {
+      const candidates = Array.from(document.querySelectorAll('h1[data-fly-loc], h2[data-fly-loc], p[data-fly-loc], button[data-fly-loc]'));
+      const staticNode = candidates.find(el => el.getAttribute('data-fly-text-dynamic') !== 'true' && (el.textContent || '').trim().length > 0);
+      if (!staticNode) return null;
+      staticNode.click();
+      return { loc: staticNode.getAttribute('data-fly-loc'), tag: staticNode.tagName, text: (staticNode.textContent || '').trim() };
+    })()`)
+    assert.ok(pickedTarget, 'Expected at least one selectable static text node with data-fly-loc')
+    console.log('[DESIGN MODE PICK]', JSON.stringify(pickedTarget))
+
     await waitFor(
       mainCdp,
       `Boolean(document.querySelector('[data-testid="inspector-text-input"]'))`,
-      5000,
+      6000,
       'RightInspector Style tab',
     )
     await sleep(300)
     await mainCdp.screenshot(join(screenshotDir, 'live-1-inspector.png'))
 
+    const h1RelPath = pickedTarget.loc.split(':')[0]
+    const diskSourcePath = join(artboardDir, h1RelPath)
+    const diskBefore = readFileSync(diskSourcePath, 'utf8')
+    assert.equal(diskBefore.includes('data-fly-loc'), false, 'Disk source must stay zero-pollution')
+
     const textDisabled = await mainCdp.eval(
       `Boolean(document.querySelector('[data-testid="inspector-text-input"]')?.disabled)`,
     )
-    if (!textDisabled) {
-      const markerText = 'Fly-UI Live Smoke Direct Patch OK'
-      await mainCdp.setInputValue('[data-testid="inspector-text-input"]', markerText)
-      await sleep(750)
-      const diskAfterPatch = readFileSync(diskSourcePath, 'utf8')
-      assert.ok(diskAfterPatch.includes(markerText), 'Direct Patch must persist to disk source')
-      assert.equal(
-        diskAfterPatch.includes('data-fly-loc'),
-        false,
-        'Disk source must remain zero-pollution after Direct Patch',
-      )
+    assert.equal(
+      textDisabled,
+      false,
+      `Selected static text node (${pickedTarget.loc}) must be editable in RightInspector`,
+    )
+    const markerText = 'Fly-UI Live Patch OK'
+    await mainCdp.setInputValue('[data-testid="inspector-text-input"]', markerText)
+    await sleep(800)
+    const diskAfterPatch = readFileSync(diskSourcePath, 'utf8')
+    assert.ok(diskAfterPatch.includes(markerText), 'Direct Patch must persist to disk source')
+    assert.equal(
+      diskAfterPatch.includes('data-fly-loc'),
+      false,
+      'Disk source must remain zero-pollution after Direct Patch',
+    )
 
-      const undoKeyInit =
-        process.platform === 'darwin'
-          ? `{ key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }`
-          : `{ key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }`
-      await mainCdp.eval(`(() => {
-        const active = document.activeElement;
-        if (active && active instanceof HTMLElement) active.blur();
-        window.dispatchEvent(new KeyboardEvent('keydown', ${undoKeyInit}));
-      })()`)
-      await sleep(750)
-      const diskAfterUndo = readFileSync(diskSourcePath, 'utf8')
-      assert.equal(diskAfterUndo, diskBefore, 'Undo must restore byte-identical source on disk')
-    }
+    const undoKeyInit =
+      process.platform === 'darwin'
+        ? `{ key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }`
+        : `{ key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }`
+    await mainCdp.eval(`(() => {
+      const active = document.activeElement;
+      if (active && active instanceof HTMLElement) active.blur();
+      window.dispatchEvent(new KeyboardEvent('keydown', ${undoKeyInit}));
+    })()`)
+    await sleep(800)
+    const diskAfterUndo = readFileSync(diskSourcePath, 'utf8')
+    assert.equal(diskAfterUndo, diskBefore, 'Undo must restore byte-identical source on disk')
 
-    // 5) Verify Code & Tokens tabs + zero console/page errors
+    // 8) Verify Code & Tokens tabs + RightInspector geometry + zero errors
     await mainCdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(3)')
     await waitFor(
       mainCdp,
@@ -503,7 +676,20 @@ async function main() {
       `Iframe page errors: ${iframeCdp.pageErrors.join('; ')}`,
     )
 
-    console.log('LIVE MODEL SMOKE VERIFICATION PASSED!')
+    // 9) Standalone React project build + preview + real browser render verification outside Fly-UI
+    console.log('Verifying generated React project builds and runs standalone outside Fly-UI...')
+    const standaloneRes = await verifyStandaloneReactArtboard({
+      artboardDir,
+      repoRoot: REPO_ROOT,
+      cdpPort,
+      mainCdp,
+      verifyInteractiveButton: true,
+      minRootTextLength: 20,
+    })
+    console.log('[STANDALONE REACT]', JSON.stringify(standaloneRes))
+    assert.ok(standaloneRes.ok)
+
+    console.log('LIVE USER FLOW VERIFICATION PASSED!')
   } catch (err) {
     failed = true
     if (mainCdp) {

@@ -37,9 +37,9 @@ import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import {
   assembleArtboardItem,
-  detectStubArtboardIssue,
   parseWriteArtboardFilesToolArgs,
   type StagedArtboardItem,
+  validateArtboardPreflight,
 } from './artifactAssembler'
 import { sanitizeSelfContainedHtml, sanitizeSourceAssetReferences } from './htmlSanitizer'
 import { type ReActToolHandler, runBoundedReActLoop } from './reactLoop'
@@ -518,7 +518,8 @@ export class DesignFlowOrchestrator {
       visionSummary ? `Reference Image Visual Analysis: ${visionSummary}` : '',
       `Available Quick Controls Schema: ${JSON.stringify(quickControls)}`,
       `Target Mode: ${params.targetMode ?? 'new'}${params.targetArtboardId ? ` (artboard=${params.targetArtboardId})` : ''}${params.targetLoc ? ` (loc=${params.targetLoc})` : ''}.`,
-      'Return ONLY valid JSON immediately (only call tools if you need extra reference files or CSV knowledge lookup). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3, "controlValues": object, "knowledgeNotes": string[] }.',
+      'Return ONLY valid JSON immediately (only call tools if you need extra reference files or CSV knowledge lookup). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3, "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
+      'Default Engine Rule: For normal web apps, dashboards, landing pages, admin consoles, tools, and interactive UI requests, set "artifactEngine": "app-runtime" (standalone React 19 + Tailwind CSS v4 + lucide-react project). ONLY set "static" when the user explicitly asks for a single-file static HTML/SVG page, or "auto" for non-web native code (SwiftUI, Flutter, Kotlin) or pure Markdown specs.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -1011,6 +1012,22 @@ export class DesignFlowOrchestrator {
               merged[relPath] = content
               touched.push(relPath)
             }
+            if (targetTierResolved === 'app-runtime') {
+              const qualityIssue = validateArtboardPreflight(
+                {
+                  title: targetEntry?.artboard.title ?? 'Scoped Artboard',
+                  titleEn: targetEntry?.artboard.titleEn ?? 'Scoped Artboard',
+                  themeMode: targetEntry?.artboard.themeMode ?? 'light',
+                  artifactTier: 'app-runtime',
+                  html: merged['index.html'] ?? '',
+                  files: merged,
+                },
+                'iterate',
+              )
+              if (qualityIssue) {
+                throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
+              }
+            }
             stageScopedMergedFiles(merged, touched)
             lastSecurityOrValidationError = null
             return JSON.stringify({
@@ -1026,9 +1043,9 @@ export class DesignFlowOrchestrator {
             requestedEngine: effectiveArtifactEngine,
           })
           for (const item of parsedItems) {
-            const stubIssue = detectStubArtboardIssue(item, targetMode)
-            if (stubIssue) {
-              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${stubIssue}`)
+            const qualityIssue = validateArtboardPreflight(item, targetMode)
+            if (qualityIssue) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
             }
           }
           if (
@@ -1052,6 +1069,11 @@ export class DesignFlowOrchestrator {
             requiredCount: targetMode === 'iterate' ? 1 : effectiveVariantCount,
             remainingCount,
             tiers: stagedFiles.map((s) => s.artifactTier),
+            ...(remainingCount > 0
+              ? {
+                  nextHint: `Generate the next distinct Variant (${stagedFiles.length + 1}/${effectiveVariantCount}) by calling write_artboard_files with 1 Artboard.`,
+                }
+              : {}),
           })
         } catch (err) {
           const errorObj = err instanceof Error ? err : new Error(String(err))
@@ -1078,10 +1100,11 @@ export class DesignFlowOrchestrator {
     const engineRequirementBlock =
       effectiveArtifactEngine === 'app-runtime'
         ? [
-            'ARTIFACT ENGINE: app-runtime (React 19 + Tailwind CSS v4 + lucide-react multi-file project).',
+            'ARTIFACT ENGINE: app-runtime (standalone runnable React 19 + Tailwind CSS v4 + lucide-react project).',
             '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
-            '- Fly-UI automatically scaffolds `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, interactive React state (filters, tabs, toggles, mini-interactions), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
-            '- Import icons offline from `lucide-react` (only real Lucide icon names); do NOT reference external http(s) scripts, CDNs, or external image URLs.',
+            '- Fly-UI automatically scaffolds `package.json` (with dev/build/preview/typecheck scripts), `vite.config.ts`, `tsconfig.json`, `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, working interactive React state (filters, tabs, view toggles, forms/modals), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
+            '- `src/App.tsx` MUST export a default component (`export default function App() { ... }`).',
+            '- Strictly import ONLY `react`, `react-dom`, and `lucide-react` (real exported Lucide icon names only — do NOT invent icon names or import third-party packages like recharts/framer-motion/clsx/axios). Do NOT reference external http(s) scripts, CDNs, or external image URLs.',
             '- Write clean standard React + Tailwind JSX without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
           ].join('\n')
         : effectiveArtifactEngine === 'static'
@@ -1093,10 +1116,10 @@ export class DesignFlowOrchestrator {
               '- Write clean semantic HTML without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
             ].join('\n')
           : [
-              'ARTIFACT ENGINE: auto (choose the best fit for the user prompt & repo):',
-              '- For interactive React/Tailwind component apps: use `artifactTier: "app-runtime"` with multi-file `files` (`src/App.tsx`, `src/components/...`, `src/index.css`, etc.).',
-              '- For non-web native UI (SwiftUI `.swift`, Flutter `.dart`, Kotlin `.kt`) or spec docs (`.md`): use `artifactTier: "source-tree"` with multi-file `files` map.',
-              '- For lightweight single-screen prototypes: use `artifactTier: "static"` with self-contained HTML.',
+              'ARTIFACT ENGINE: auto (prefer runnable React app by default):',
+              '- DEFAULT to `artifactTier: "app-runtime"` (React 19 + Tailwind CSS v4 + lucide-react) for all normal web apps, dashboards, landing pages, tools, and UI requests. Provide complete working React state (`useState`/`useMemo`), `export default function App()`, and import ONLY `react`, `react-dom`, and real `lucide-react` icon names.',
+              '- ONLY use `artifactTier: "static"` with self-contained HTML when the user explicitly requests a single-file static HTML/SVG prototype.',
+              '- Use `artifactTier: "source-tree"` with multi-file `files` map for non-web native UI (SwiftUI `.swift`, Flutter `.dart`, Kotlin `.kt`) or spec docs (`.md`).',
               '- Never emit external http(s) scripts/images or traversal/absolute file paths.',
             ].join('\n')
 
@@ -1129,7 +1152,11 @@ export class DesignFlowOrchestrator {
       engineRequirementBlock,
       isScopedIteration
         ? 'Call `patch_artboard_source` immediately with `{ patches: [{ filePath, targetText, replacementText }] }` to patch 1..N matched files cleanly without modifying untouched lines or files. Only if a complex cross-line rewrite prevents exact anchor matching, fall back to `write_artboard_files` with ONLY the modified matched file(s) (never delete or overwrite untouched files).'
-        : `Call write_artboard_files immediately in your first turn with all ${targetMode === 'iterate' ? 1 : effectiveVariantCount} complete Artboard(s) ({ artboards: [...] }) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.`,
+        : targetMode === 'new' &&
+            effectiveVariantCount > 1 &&
+            effectiveArtifactEngine === 'app-runtime'
+          ? `To prevent tool-call JSON truncation, call write_artboard_files with ONE complete React Artboard per call (${effectiveVariantCount} sequential calls total). After each call returns \`remainingCount > 0\`, immediately generate the next distinct Variant until all ${effectiveVariantCount} Artboards are staged.`
+          : `Call write_artboard_files immediately in your first turn with all ${targetMode === 'iterate' ? 1 : effectiveVariantCount} complete Artboard(s) ({ artboards: [...] }) OR output valid JSON matching { "summary": string, "summaryEn": string, "artboards": [{ "title": string, "titleEn": string, "variantLabel": string, "themeMode": "light"|"dark", "artifactTier": "static"|"app-runtime"|"source-tree", "html"?: string, "files"?: Record<string, string> }] }.`,
     ]
       .filter(Boolean)
       .join('\n')
@@ -1147,7 +1174,7 @@ export class DesignFlowOrchestrator {
       systemPrompt: stage2SystemPrompt,
       initialMessages: [{ role: 'user', content: userPrompt }],
       tools: stage2Tools,
-      maxSteps: 6,
+      maxSteps: effectiveVariantCount > 1 ? Math.max(6, effectiveVariantCount + 4) : 6,
       stepTimeoutMs: 120_000,
       maxTokens: 16_384,
       signal: params.signal,
@@ -1155,6 +1182,8 @@ export class DesignFlowOrchestrator {
         targetMode === 'iterate'
           ? stagedFiles.length >= 1
           : stagedFiles.length >= effectiveVariantCount,
+      emptyResponseNudge:
+        'Your previous turn produced empty output without calling write_artboard_files. Call write_artboard_files immediately with the complete Artboard(s).',
       onStep: (stepIndex, toolCalls) => {
         const names = toolCalls.map((t) => t.name).join(', ')
         this.deps.emitEvent({
@@ -1210,9 +1239,9 @@ export class DesignFlowOrchestrator {
               }),
             )
           for (const item of assembledItems) {
-            const stubIssue = detectStubArtboardIssue(item, targetMode)
-            if (stubIssue) {
-              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${stubIssue}`)
+            const qualityIssue = validateArtboardPreflight(item, targetMode)
+            if (qualityIssue) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
             }
           }
           finalItems = assembledItems
@@ -1226,7 +1255,9 @@ export class DesignFlowOrchestrator {
           if (msg.includes(ERROR_CODES.SECURITY_VIOLATION) || msg.includes(ERROR_CODES.INVALID_PAYLOAD)) {
             throw err
           }
-          throw new Error('Stage 2 did not produce valid Artboard output via tool or JSON output')
+          throw new Error(
+            `Stage 2 did not produce valid Artboard output via tool or JSON output (steps=${reactResult.stepsExecuted}, tools=[${reactResult.toolNamesCalled.join(',')}], textLen=${reactResult.text.length})`,
+          )
         }
       }
     }
@@ -1235,21 +1266,21 @@ export class DesignFlowOrchestrator {
       if (lastSecurityOrValidationError) {
         throw lastSecurityOrValidationError
       }
-      throw new Error('Stage 2 produced zero Artboards')
+      throw new Error(
+        `Stage 2 produced zero Artboards (steps=${reactResult.stepsExecuted}, tools=[${reactResult.toolNamesCalled.join(',')}], textLen=${reactResult.text.length})`,
+      )
     }
 
-    if (targetMode === 'new') {
-      for (const item of finalItems) {
-        const stubIssue = detectStubArtboardIssue(item, targetMode)
-        if (stubIssue) {
-          throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${stubIssue}`)
-        }
+    for (const item of finalItems) {
+      const qualityIssue = validateArtboardPreflight(item, targetMode)
+      if (qualityIssue) {
+        throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
       }
-      if (finalItems.length < effectiveVariantCount) {
-        throw new Error(
-          `${ERROR_CODES.INVALID_PAYLOAD}: Stage 2 generated ${finalItems.length} of ${effectiveVariantCount} requested Artboard(s)`,
-        )
-      }
+    }
+    if (targetMode === 'new' && finalItems.length < effectiveVariantCount) {
+      throw new Error(
+        `${ERROR_CODES.INVALID_PAYLOAD}: Stage 2 generated ${finalItems.length} of ${effectiveVariantCount} requested Artboard(s)`,
+      )
     }
 
     if (targetMode === 'iterate') {

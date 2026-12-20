@@ -109,7 +109,7 @@ _Avoid_: 插件市场, 商店源, 仓库源
 ### 分层预览、Variant 树与资产管线
 
 **Artifact Tier**:
-按产物目录结构自动判定的 **Artboard** 预览形态层级，分为 `static`（单文件 HTML/SVG 静态直出）、`app-runtime`（React + Tailwind + Lucide 前端工程预览）与 `source-tree`（非 Web 原生代码树展示），显式区分于表示安全权限边界的 **Sandbox Tier**（`L0`/`L1`/`L2`）。
+按产物目录结构自动判定的 **Artboard** 预览形态层级，分为 `static`（单文件 HTML/SVG 静态直出）、`app-runtime`（自带标准最小工程脚手架、可脱离工作台独立构建与运行的 React 前端工程）与 `source-tree`（非 Web 原生代码树展示），显式区分于表示安全权限边界的 **Sandbox Tier**（`L0`/`L1`/`L2`）。
 _Avoid_: 预览层级, 沙箱层级, 渲染层 L1/L2/L3
 
 **Preview Engine**:
@@ -145,3 +145,17 @@ _Avoid_: 局部重绘, 区域重生成, 内联聊天
 **Dynamic Guard**:
 当系统识别到选中节点的文案、样式或重复结构由动态表达式驱动时触发的只读保护状态，用于防止直改破坏源码逻辑并引导一键转入 **Scoped Iteration**。
 _Avoid_: 动态锁定, 只读警告, 禁用态
+
+### 执行可观测性与思考流
+
+**Run Trace**:
+对话流中记录单次 **Design Flow** 或 **Scoped Iteration** 全过程的实时演进载体，整合可折叠的 **Thinking Stream**、步进时间线与终态诊断详情。
+_Avoid_: 日志卡, 气泡记录, 生成日志
+
+**Thinking Stream**:
+从模型流式响应中实时提取并严格隔离于产物代码之外的推理过程流，仅用于过程透明可视化与受限存档，绝不污染结构化解析或磁盘源码。
+_Avoid_: 推理原文, 思考日志, 思维链文本
+
+**Run Pill**:
+驻留于 **Workbench Chrome** 顶栏的全局常驻执行指示器，用于在全部工作台布局下随时观测当前阶段、待办确认或失败告警，并一键定位至对应 **Run Trace**。
+_Avoid_: 状态徽章, 进度弹窗, 加载条

@@ -2,6 +2,12 @@
   "name": "fly-ui-artboard-runtime",
   "private": true,
   "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "lucide-react": "^1.87.0",
     "react": "^19.3.1",
@@ -9,8 +15,11 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
     "vite": "^8.4.1"
   }
 }

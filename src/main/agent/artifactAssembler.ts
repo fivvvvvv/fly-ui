@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, posix } from 'node:path'
+import { parse as parseBabel } from '@babel/parser'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import type { ArtifactEngineChoice, ArtifactTier, ProjectTokens } from '@shared/types/domain'
+import { getAvailableLucideReactExports } from '../assets/lucideIconResolver'
 import { resolvePreviewRuntimeBase } from '../preview/previewRuntimeBase'
 import { normalizeSafeRelativePath } from '../storage/casSnapshotStore'
 import {
@@ -276,6 +278,23 @@ export function assembleArtboardItem(
     assembled['src/index.css'] = normalizeEntryCss(tplCss, tokens)
   }
 
+  // Always enforce controlled standalone Vite + React 19 + Tailwind v4 + TypeScript scaffold files
+  // so LLM output cannot tamper with executable build scripts/plugins or omit required config fields.
+  delete assembled['vite.config.js']
+  delete assembled['vite.config.mjs']
+  assembled['package.json'] = readRuntimeTemplateFile(
+    'package.json',
+    '{"name":"fly-ui-artboard-runtime","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build","preview":"vite preview","typecheck":"tsc --noEmit"}}\n',
+  )
+  assembled['vite.config.ts'] = readRuntimeTemplateFile(
+    'vite.config.ts',
+    "import tailwindcss from '@tailwindcss/vite'\nimport react from '@vitejs/plugin-react'\nimport { defineConfig } from 'vite'\n\nexport default defineConfig({\n  plugins: [react(), tailwindcss()],\n})\n",
+  )
+  assembled['tsconfig.json'] = readRuntimeTemplateFile(
+    'tsconfig.json',
+    '{"compilerOptions":{"target":"ES2022","lib":["ES2022","DOM","DOM.Iterable"],"module":"ESNext","moduleResolution":"bundler","jsx":"react-jsx","noEmit":true,"strict":true},"include":["src"]}\n',
+  )
+
   return {
     title,
     titleEn,
@@ -389,6 +408,11 @@ export function parseWriteArtboardFilesToolArgs(
 
   const rawFiles = Array.isArray(maybeFiles) ? maybeFiles : []
   if (rawFiles.length === 0) {
+    if (typeof args._raw === 'string' && args._raw.trim().length > 0) {
+      throw new Error(
+        `${ERROR_CODES.INVALID_PAYLOAD}: Tool call JSON arguments were truncated or malformed (${args._raw.length} chars). Call write_artboard_files with ONE complete, concise Artboard per call (sequentially until all requested Variants are staged) so the JSON payload never truncates.`,
+      )
+    }
     throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: write_artboard_files requires non-empty artboards or files`)
   }
 
@@ -459,6 +483,11 @@ export function parseWriteArtboardFilesToolArgs(
 }
 
 const APP_RUNTIME_SCAFFOLD_PATHS = new Set([
+  'package.json',
+  'vite.config.ts',
+  'vite.config.js',
+  'vite.config.mjs',
+  'tsconfig.json',
   'index.html',
   'src/main.tsx',
   'src/main.jsx',
@@ -467,6 +496,158 @@ const APP_RUNTIME_SCAFFOLD_PATHS = new Set([
   'src/index.css',
   'index.css',
 ])
+
+const APP_RUNTIME_CONFIG_PATHS = new Set([
+  'vite.config.ts',
+  'vite.config.js',
+  'vite.config.mjs',
+])
+
+const ALLOWED_APP_RUNTIME_PACKAGES = new Set([
+  'react',
+  'react/jsx-runtime',
+  'react/jsx-dev-runtime',
+  'react-dom',
+  'react-dom/client',
+  'lucide-react',
+])
+
+const APP_ENTRY_CANDIDATES = ['src/App.tsx', 'src/App.jsx', 'App.tsx', 'App.jsx']
+
+function isAllowedRuntimeModule(specifier: string): boolean {
+  if (specifier.startsWith('.')) return true
+  if (ALLOWED_APP_RUNTIME_PACKAGES.has(specifier)) return true
+  return false
+}
+
+function getParserPluginsForFile(relPath: string): Array<'jsx' | 'typescript'> {
+  const ext = extname(relPath).toLowerCase()
+  if (ext === '.tsx' || ext === '.jsx') return ['jsx', 'typescript']
+  if (ext === '.ts' || ext === '.mts') return ['typescript']
+  return []
+}
+
+function getExportedOrImportedName(
+  node: { type: string; name?: string; value?: string },
+): string | null {
+  if (node.type === 'Identifier' && typeof node.name === 'string') return node.name
+  if (node.type === 'StringLiteral' && typeof node.value === 'string') return node.value
+  return null
+}
+
+function validateAppRuntimeCodeQuality(
+  title: string,
+  files: Record<string, string>,
+): string | null {
+  const codeEntries = Object.entries(files).filter(([rel]) => {
+    const lower = rel.toLowerCase()
+    if (APP_RUNTIME_CONFIG_PATHS.has(lower)) return false
+    return /\.(?:tsx|jsx|ts|mts|js|mjs)$/i.test(lower)
+  })
+
+  // 1) Parse each file ONCE and cache its Babel AST (unified plugins per extension)
+  const astCache = new Map<string, ReturnType<typeof parseBabel>>()
+  for (const [relPath, source] of codeEntries) {
+    try {
+      const ast = parseBabel(source, {
+        sourceType: 'module',
+        plugins: getParserPluginsForFile(relPath),
+        errorRecovery: false,
+      })
+      astCache.set(relPath, ast)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return `Artboard "${title}" has syntax error in "${relPath}": ${msg}. Fix the syntax error and retry write_artboard_files.`
+    }
+  }
+
+  // 2) Entry App file must have a default export so src/main.tsx renders cleanly
+  const entryKey = APP_ENTRY_CANDIDATES.find((cand) => astCache.has(cand))
+  if (entryKey) {
+    const ast = astCache.get(entryKey)!
+    const hasDefaultExport = ast.program.body.some((stmt) => {
+      if (stmt.type === 'ExportDefaultDeclaration') return true
+      if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
+        return stmt.specifiers.some(
+          (spec) =>
+            spec.type === 'ExportSpecifier' &&
+            spec.exportKind !== 'type' &&
+            getExportedOrImportedName(
+              spec.exported as { type: string; name?: string; value?: string },
+            ) === 'default',
+        )
+      }
+      return false
+    })
+    if (!hasDefaultExport) {
+      return `Artboard "${title}" entry "${entryKey}" is missing a default export (e.g. \`export default function App() { ... }\`). Add a default export and retry write_artboard_files.`
+    }
+  }
+
+  // 3) Third-party dependency whitelist (including `import type` / `export type`)
+  //    + 4) lucide-react runtime named export validation (imports and re-exports)
+  const lucideExports = getAvailableLucideReactExports()
+  const disallowedDeps = new Set<string>()
+  const unknownLucideIcons = new Set<string>()
+
+  for (const [relPath, ast] of astCache.entries()) {
+    for (const stmt of ast.program.body) {
+      if (stmt.type === 'ImportDeclaration') {
+        const specVal = stmt.source.value
+        if (!isAllowedRuntimeModule(specVal)) {
+          disallowedDeps.add(`${specVal} (in ${relPath})`)
+          continue
+        }
+        if (specVal === 'lucide-react' && stmt.importKind !== 'type' && lucideExports) {
+          for (const spec of stmt.specifiers) {
+            if (spec.type !== 'ImportSpecifier' || spec.importKind === 'type') continue
+            const importedName = getExportedOrImportedName(
+              spec.imported as { type: string; name?: string; value?: string },
+            )
+            if (importedName && !lucideExports.has(importedName)) {
+              unknownLucideIcons.add(`${importedName} (in ${relPath})`)
+            }
+          }
+        }
+      } else if (
+        (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportAllDeclaration') &&
+        stmt.source
+      ) {
+        const specVal = stmt.source.value
+        if (!isAllowedRuntimeModule(specVal)) {
+          disallowedDeps.add(`${specVal} (in ${relPath})`)
+          continue
+        }
+        if (
+          stmt.type === 'ExportNamedDeclaration' &&
+          specVal === 'lucide-react' &&
+          stmt.exportKind !== 'type' &&
+          lucideExports
+        ) {
+          for (const spec of stmt.specifiers) {
+            if (spec.type !== 'ExportSpecifier' || spec.exportKind === 'type') continue
+            const sourceExportName = getExportedOrImportedName(
+              spec.local as { type: string; name?: string; value?: string },
+            )
+            if (sourceExportName && !lucideExports.has(sourceExportName)) {
+              unknownLucideIcons.add(`${sourceExportName} (in ${relPath})`)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (disallowedDeps.size > 0) {
+    return `Artboard "${title}" imports unsupported third-party package(s): ${[...disallowedDeps].slice(0, 6).join(', ')}. Only "react", "react-dom", and "lucide-react" are pre-installed; replace them with built-in React state, Tailwind CSS, or inline SVG.`
+  }
+
+  if (unknownLucideIcons.size > 0) {
+    return `Artboard "${title}" imports unknown icon(s) from "lucide-react": ${[...unknownLucideIcons].slice(0, 8).join(', ')}. Replace them with real exported icon names from lucide-react.`
+  }
+
+  return null
+}
 
 const TRIVIAL_SINGLE_ELEMENT_JSX_RE =
   /return\s*\(?\s*<(div|main|section|header|h1|h2|p|span)\b[^>]*>[^<>]{0,80}<\/\1>\s*;?\s*\)?/i
@@ -508,41 +689,50 @@ function findMissingRelativeImports(files: Record<string, string>): string[] {
 }
 
 /**
- * Detect blank/placeholder stub Artboards or broken relative imports generated in `new` mode
- * so Stage 2 rejects incomplete builds instead of persisting white-screen Artboards as DONE.
+ * Validate Artboard preflight quality before staging/persisting:
+ * - `new` mode: rejects blank/placeholder stubs in both `app-runtime` and `static`
+ * - `new` & `iterate` (`app-runtime`): checks missing relative imports, JS/TS/JSX/TSX syntax,
+ *   entry `export default`, pre-installed package whitelist (including type imports/exports),
+ *   and real `lucide-react` runtime exports (imports & re-exports).
  */
-export function detectStubArtboardIssue(
+export function validateArtboardPreflight(
   item: StagedArtboardItem,
   targetMode: 'new' | 'iterate',
 ): string | null {
-  if (targetMode !== 'new') return null
-
   if (item.artifactTier === 'app-runtime') {
     const files = item.files ?? {}
-    const userEntries = Object.entries(files).filter(
-      ([rel]) => !APP_RUNTIME_SCAFFOLD_PATHS.has(rel.toLowerCase()),
-    )
-    if (userEntries.length === 0) {
-      return `Artboard "${item.title}" has no user source files (only scaffold files)`
-    }
-    if (userEntries.length === 1) {
-      const source = userEntries[0][1].trim()
-      const hasImport = /\bimport\b/.test(source)
-      const tagMatches = source.match(/<[a-zA-Z][a-zA-Z0-9.]*\b/g) ?? []
-      if (
-        source.length < 150 &&
-        !hasImport &&
-        (tagMatches.length <= 2 || TRIVIAL_SINGLE_ELEMENT_JSX_RE.test(source))
-      ) {
-        return `Artboard "${item.title}" contains only a minimal placeholder/stub (${source.length} chars). Write a complete, interactive multi-section React + Tailwind UI implementing the Design Brief.`
+    if (targetMode === 'new') {
+      const userEntries = Object.entries(files).filter(
+        ([rel]) => !APP_RUNTIME_SCAFFOLD_PATHS.has(rel.toLowerCase()),
+      )
+      if (userEntries.length === 0) {
+        return `Artboard "${item.title}" has no user source files (only scaffold files)`
+      }
+      if (userEntries.length === 1) {
+        const source = userEntries[0][1].trim()
+        const hasImport = /\bimport\b/.test(source)
+        const tagMatches = source.match(/<[a-zA-Z][a-zA-Z0-9.]*\b/g) ?? []
+        if (
+          source.length < 150 &&
+          !hasImport &&
+          (tagMatches.length <= 2 || TRIVIAL_SINGLE_ELEMENT_JSX_RE.test(source))
+        ) {
+          return `Artboard "${item.title}" contains only a minimal placeholder/stub (${source.length} chars). Write a complete, interactive multi-section React + Tailwind UI implementing the Design Brief.`
+        }
       }
     }
     const missingImports = findMissingRelativeImports(files)
     if (missingImports.length > 0) {
       return `Artboard "${item.title}" imports missing local file(s): ${missingImports.slice(0, 6).join(', ')}. Include ALL imported component files in the same write_artboard_files call (or inline them into src/App.tsx).`
     }
+    const qualityIssue = validateAppRuntimeCodeQuality(item.title, files)
+    if (qualityIssue) {
+      return qualityIssue
+    }
     return null
   }
+
+  if (targetMode !== 'new') return null
 
   if (item.artifactTier === 'static') {
     const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(item.html)
@@ -558,3 +748,6 @@ export function detectStubArtboardIssue(
 
   return null
 }
+
+/** @deprecated Use `validateArtboardPreflight` directly. */
+export const detectStubArtboardIssue = validateArtboardPreflight

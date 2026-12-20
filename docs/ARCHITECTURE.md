@@ -257,12 +257,12 @@ Fly-UI 不限制 **Design Skill** 输出单一格式，由 `ArtifactDetector` �
 | Artifact Tier | 自动识别特征 | Preview Engine 策略 | 支持交互能力 |
 | :--- | :--- | :--- | :--- |
 | **`static`（静态直出层）** | 单文件 `index.html`、`*.svg` | 本地静态路由直接响应并执行离线图标/矢量占位图净化与桥接注入，**`< 50ms` 毫秒级渲染**（零 Vite 唤醒开销） | 完整点选直改、框选 AI、CDP 出图、Figma MCP |
-| **`app-runtime`（前端工程层）** | 存在 `src/main.tsx` / `src/App.tsx` 或 `package.json` + React/Vite 前端源码 | 懒加载单项目共享 Vite `middlewareMode` MPA 实例（挂载同一 `127.0.0.1` 网关，支持模块级 HMR），或将 **Mounted Repo** 经 `L2` 授权后的本地 Dev Server 通过环回反向代理接入同源预览 | 完整点选直改（插桩+AST）、框选 AI、CDP 出图、Figma MCP、源码工程导出/回写 |
+| **`app-runtime`（前端工程层）** | 存在 `src/main.tsx` / `src/App.tsx` 或 `package.json` + React/Vite 前端源码 | 懒加载单项目共享 Vite `middlewareMode` MPA 实例（挂载同一 `127.0.0.1` 网关，支持模块级 HMR），或将 **Mounted Repo** 经 `L2` 授权后的本地 Dev Server 通过环回反向代理接入同源预览；落盘时自动补齐干净的最小 Vite 脚手架以支持脱离 Fly-UI 独立构建与运行 | 完整点选直改（插桩+AST）、框选 AI、CDP 出图、Figma MCP、源码工程独立运行与导出/回写 |
 | **`source-tree`（非 Web 原生层）** | 仅含 `.dart` (Flutter) / `.swift` (SwiftUI) / 纯规范 `.md` 等无 Web 入口目录 | 在 **Artboard** 内渲染结构化只读文件树与源码/文档高亮预览卡（V1 不内置移动端原生模拟器） | 源码查看、AI 对话迭代、完整工程导出 |
 
 ### 5.2 零配置前端秒开预览池 vs Mounted Repo 挂载已有代码仓
 - **独立新建设计项目（`standalone` 秒开体验）**：
-  - 安装包内 `resources/preview-runtime/` 预置标准轻量 React 19 + Tailwind CSS v4 + Lucide 模板底座与预解析配置，配合共享预优化依赖缓存及显式 `resolve.alias` / `server.fs.allow`，确保任意磁盘路径下的 `app-runtime` **Artboard** 与并行 **Variant** **零联网 `npm install`、`3 秒` 内完成首帧热渲染**；每个 **Artboard** CSS 通过 `@import "tailwindcss" source("../");` 隔离扫描范围；导出工程时自动生成标准干净的 `package.json` 与独立工程文件。
+  - 安装包内 `resources/preview-runtime/` 预置标准轻量 React 19 + Tailwind CSS v4 + Lucide 模板底座（含 `package.json`、`vite.config.ts`、`tsconfig.json`）与预解析配置，配合共享预优化依赖缓存及显式 `resolve.alias` / `server.fs.allow`，确保任意磁盘路径下的 `app-runtime` **Artboard** 与并行 **Variant** **零联网 `npm install`、`3 秒` 内完成首帧热渲染**；落盘的每个 `app-runtime` **Artboard** 目录自动补齐干净、零污染的 `package.json`（含 `dev`/`build`/`preview`/`typecheck`）、`vite.config.ts` 与 `tsconfig.json`，脱离工作台即可直接 `npm run dev` / `npm run build` / `npm run preview`；每个 **Artboard** CSS 通过 `@import "tailwindcss" source("../");` 隔离扫描范围，**Snapshot** 仓自动忽略 `node_modules`、`dist`、`.vite` 等运行时产物目录。
 - **挂载已有本地代码仓库（`Mounted Repo`，`mode: 'repo'`）**：
   - 挂载时零污染扫描仓内 `package.json`（框架/包管理器/脚本）与 Tailwind/CSS 变量提取为初始 `.fly-ui/tokens.json`，**禁止向业务仓库注入 Demo 模板**；
   - 所有 Fly-UI 元数据与探索期 **Artboard** 严格隔离在 `<repo>/.fly-ui/`（含 `.fly-ui/artboards/`）并引导追加到 `.gitignore`；
@@ -349,7 +349,7 @@ Fly-UI 在主进程内置标准 **MCP Client Host**（同时支持 `Streamable H
 ├── assets/                         # （standalone 模式）项目导入的本地图片与矢量资产目录（repo 模式隔离于 .fly-ui/assets/）
 ├── design-system/                  # （可选）由特定 Skill 生成的规范文档（如 MASTER.md）
 ├── artboards/                      # （standalone 模式）各 Artboard/Variant 的真实源码目录
-│   ├── home-v1/                    # 例：static 单 HTML 或 app-runtime Vite+React+Tailwind 源码目录
+│   ├── home-v1/                    # 例：static 单 HTML 或自带 package.json/vite.config.ts/tsconfig.json 的 app-runtime 独立工程
 │   └── home-v2-dark/               # 例：从 v1 或指定历史 Snapshot Fork 出的暗黑 Variant
 └── src/                            # （repo 挂载模式）用户原有业务代码仓库目录（Phase 3 只读探测，零污染）
 ```

@@ -20,6 +20,8 @@ const REQUIRED_PACKAGES = [
 
 const REQUIRED_TEMPLATE_FILES = [
   'package.json',
+  'vite.config.ts',
+  'tsconfig.json',
   'index.html',
   'src/main.tsx',
   'src/index.css',

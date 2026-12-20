@@ -37,6 +37,7 @@ const FALLBACK_ICON_NODES: LucideSvgNode[] = [
 
 const iconNodesCache = new Map<string, LucideSvgNode[] | null>()
 let cachedLucideIconsDir: string | null | undefined
+let cachedLucideReactExports: ReadonlySet<string> | null | undefined
 
 function getLucideIconsDir(): string | null {
   if (cachedLucideIconsDir !== undefined) {
@@ -51,6 +52,50 @@ function getLucideIconsDir(): string | null {
     cachedLucideIconsDir = null
   }
   return cachedLucideIconsDir
+}
+
+/**
+ * Return the set of valid runtime named exports provided by the bundled `lucide-react` package.
+ * Returns `null` if the package entry cannot be inspected (graceful skip).
+ */
+export function getAvailableLucideReactExports(): ReadonlySet<string> | null {
+  if (cachedLucideReactExports !== undefined) {
+    return cachedLucideReactExports
+  }
+  try {
+    const req = createRequire(import.meta.url)
+    const pkgPath = req.resolve('lucide-react/package.json')
+    const esmEntry = join(dirname(pkgPath), 'dist', 'esm', 'lucide-react.mjs')
+    if (!existsSync(esmEntry)) {
+      cachedLucideReactExports = null
+      return null
+    }
+    const src = readFileSync(esmEntry, 'utf8')
+    const exportsSet = new Set<string>()
+    const exportBlockRe = /export\s*\{([^}]+)\}/g
+    for (let m = exportBlockRe.exec(src); m !== null; m = exportBlockRe.exec(src)) {
+      const items = m[1].split(',')
+      for (const rawItem of items) {
+        const cleaned = rawItem.trim()
+        if (!cleaned) continue
+        const asMatch = /\bas\s+([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(cleaned)
+        if (asMatch) {
+          exportsSet.add(asMatch[1])
+        } else if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(cleaned)) {
+          exportsSet.add(cleaned)
+        }
+      }
+    }
+    if (exportsSet.size < 100) {
+      cachedLucideReactExports = null
+      return null
+    }
+    cachedLucideReactExports = exportsSet
+    return exportsSet
+  } catch {
+    cachedLucideReactExports = null
+    return null
+  }
 }
 
 /**

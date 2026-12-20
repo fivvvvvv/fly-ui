@@ -896,4 +896,39 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
     expect(statSync(join(treeDir, 'src', 'Footer.tsx')).ino).toBe(footerInoBefore)
     expect(readFileSync(join(treeDir, 'src', 'App.tsx'), 'utf8')).toBe('export const app = 2\n')
   })
+
+  it('ignores node_modules (including external symlink), dist, and .vite during snapshot tree read/replace', () => {
+    const abDir = join(tempDir, 'artboard-with-runtime-artifacts')
+    const externalPkgDir = join(tempDir, 'external-node-modules')
+    mkdirSync(join(abDir, 'src'), { recursive: true })
+    mkdirSync(join(abDir, 'dist', 'assets'), { recursive: true })
+    mkdirSync(join(abDir, '.vite'), { recursive: true })
+    mkdirSync(externalPkgDir, { recursive: true })
+    writeFileSync(join(externalPkgDir, 'marker.txt'), 'keep-me', 'utf8')
+    writeFileSync(join(abDir, 'src', 'App.tsx'), 'export default function App() { return null }\n')
+    writeFileSync(join(abDir, 'dist', 'index.html'), '<html>built</html>', 'utf8')
+    writeFileSync(join(abDir, '.vite', 'cache.json'), '{}', 'utf8')
+
+    symlinkSync(
+      externalPkgDir,
+      join(abDir, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+
+    const snapshotFiles = readDirectoryTreeMap(abDir)
+    expect(Object.keys(snapshotFiles)).toEqual(['src/App.tsx'])
+
+    replaceDirectoryTree(abDir, {
+      'src/App.tsx': Buffer.from('export default function App() { return <div /> }\n', 'utf8'),
+      'node_modules/evil/index.js': Buffer.from('pwned', 'utf8'),
+      'dist/stale.js': Buffer.from('stale', 'utf8'),
+      '.vite/deps.json': Buffer.from('{}', 'utf8'),
+    })
+    expect(readFileSync(join(abDir, 'node_modules', 'marker.txt'), 'utf8')).toBe('keep-me')
+    expect(existsSync(join(abDir, 'node_modules', 'evil', 'index.js'))).toBe(false)
+    expect(existsSync(join(abDir, 'dist', 'stale.js'))).toBe(false)
+    expect(existsSync(join(abDir, '.vite', 'deps.json'))).toBe(false)
+    expect(readFileSync(join(abDir, 'dist', 'index.html'), 'utf8')).toBe('<html>built</html>')
+    expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('<div />')
+  })
 })

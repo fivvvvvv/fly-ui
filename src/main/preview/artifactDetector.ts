@@ -1,8 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, posix } from 'node:path'
 import type { ArtifactTier } from '@shared/types/domain'
-
-const IGNORED_DIRS = new Set(['node_modules', '.git', '.fly-ui', '.vite', 'dist', 'out'])
+import { IGNORED_ARTBOARD_DIRS } from '../storage/casSnapshotStore'
 
 const APP_RUNTIME_ENTRY_RE = /^(?:src\/)?(?:main|app|index)\.(?:tsx|jsx)$/i
 const APP_RUNTIME_SCRIPT_EXTS = new Set(['.tsx', '.jsx'])
@@ -30,7 +29,7 @@ export function collectArtboardRelativeFiles(artboardDir: string): string[] {
       return
     }
     for (const name of entries) {
-      if (IGNORED_DIRS.has(name)) continue
+      if (IGNORED_ARTBOARD_DIRS.has(name)) continue
       const fullPath = join(currentDir, name)
       const relPath = relPrefix ? posix.join(relPrefix, name) : name
       try {

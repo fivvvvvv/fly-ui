@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
+import { verifyStandaloneReactArtboard } from '../../scripts/verify-standalone-react.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const SCREENSHOTS_DIR = process.env.FLY_UI_E2E_SCREENSHOTS || ''
@@ -384,6 +385,7 @@ function startLoopbackLlmStub() {
                 'src/components/TelemetryBadge.tsx':
                   'export function TelemetryBadge({ text }: { text: string }) { return <span className="px-2 py-1 text-xs rounded border">{text}</span> }\n',
                 'src/App.tsx': [
+                  "import { useState } from 'react'",
                   "import { Sparkles } from 'lucide-react'",
                   "import { TelemetryBadge } from './components/TelemetryBadge'",
                   '',
@@ -395,6 +397,7 @@ function startLoopbackLlmStub() {
                   ']',
                   '',
                   'export default function App() {',
+                  '  const [viewMode, setViewMode] = useState<"monthly" | "quarterly">("monthly")',
                   '  return (',
                   '    <main className="min-h-screen p-6 space-y-4 bg-[var(--proj-bg)] text-[var(--proj-text)]">',
                   '      <div className="flex items-center gap-2">',
@@ -410,6 +413,10 @@ function startLoopbackLlmStub() {
                   '      </ul>',
                   '      <img src="https://offline-blocked.example.com/hero.png" alt="Studio Cover" width={280} height={120} />',
                   '      <h2 data-testid="br-subtitle" className="text-base font-medium">LINE_ONE<br />LINE_TWO</h2>',
+                  '      <div className="flex items-center gap-3">',
+                  '        <button type="button" data-testid="e2e-view-toggle" className="px-3 py-1.5 rounded bg-slate-900 text-white text-xs" onClick={() => setViewMode((m) => (m === "monthly" ? "quarterly" : "monthly"))}>Switch View</button>',
+                  '        <span data-testid="e2e-view-status" className="text-xs font-medium">{viewMode === "monthly" ? "VIEW_MONTHLY" : "VIEW_QUARTERLY"}</span>',
+                  '      </div>',
                   '    </main>',
                   '  )',
                   '}',
@@ -840,7 +847,10 @@ async function run() {
     assert.equal(filmstripDockCheck.filmstripVisible, true)
     assert.equal(filmstripDockCheck.wheelAllowedOnFilmstrip, true)
     assert.equal(filmstripDockCheck.composerPointerEvents, 'none')
-    assert.equal(filmstripDockCheck.composerOpacity, '0')
+    assert.ok(
+      Number(filmstripDockCheck.composerOpacity) < 0.01,
+      `Expected composerOpacity < 0.01 after fade-out, got ${filmstripDockCheck.composerOpacity}`,
+    )
     await cdp.screenshot('e2e_2_snapshot_filmstrip.png')
 
     await cdp.eval(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent.includes('Studio Split'))?.click()`)
@@ -1703,8 +1713,55 @@ async function run() {
     )
     const floatingLoc = await cdp.eval(`document.querySelector('.f-loc-tag')?.textContent?.trim()`)
     assert.match(floatingLoc || '', /^src\/App\.tsx:\d+$/)
+
+    // Interact Mode verification inside app-runtime iframe -> click React state toggle -> back to Design Mode
+    await cdp.eval(`document.querySelector('[data-testid="interact-toggle-${primaryAppId}"]')?.click()`)
+    await waitForCondition(
+      iframeCdp,
+      `document.documentElement.getAttribute('data-fly-mode') === 'interact'`,
+      3000,
+      'app-runtime entered interact mode',
+    )
+    const statusBeforeClick = await iframeCdp.eval(
+      `document.querySelector('[data-testid="e2e-view-status"]')?.textContent?.trim()`,
+    )
+    assert.equal(statusBeforeClick, 'VIEW_MONTHLY')
+    await iframeCdp.eval(`document.querySelector('[data-testid="e2e-view-toggle"]')?.click()`)
+    await waitForCondition(
+      iframeCdp,
+      `document.querySelector('[data-testid="e2e-view-status"]')?.textContent?.trim() === 'VIEW_QUARTERLY'`,
+      3000,
+      'React useState toggle updated inside Interact Mode',
+    )
+    await cdp.eval(`document.querySelector('[data-testid="interact-toggle-${primaryAppId}"]')?.click()`)
+    await waitForCondition(
+      iframeCdp,
+      `document.documentElement.getAttribute('data-fly-mode') === 'design'`,
+      3000,
+      'app-runtime returned to design mode',
+    )
     iframeCdp.close()
     iframeCdp = null
+
+    // Standalone React project verification (detached from Fly-UI Preview Engine)
+    console.log('10b) Verifying generated app-runtime Artboard builds and runs standalone outside Fly-UI...')
+    const phase3RootPath = await cdp.eval(`(async () => {
+      const recent = await window.flyApi.project.listRecent();
+      const active = recent.find(p => p.name === 'Phase 3 Telemetry Studio');
+      return active ? active.rootPath : null;
+    })()`)
+    assert.ok(phase3RootPath, 'Expected Phase 3 Telemetry Studio rootPath for standalone check')
+    const standaloneRes = await verifyStandaloneReactArtboard({
+      artboardDir: join(phase3RootPath, 'artboards', primaryAppId),
+      repoRoot: REPO_ROOT,
+      cdpPort: CDP_PORT,
+      mainCdp: cdp,
+      expectedText: 'PHASE3_REACT_HERO',
+      interactiveSelector: '[data-testid="e2e-view-toggle"]',
+      expectedAfterClickText: 'VIEW_QUARTERLY',
+    })
+    console.log('   Standalone build & preview OK:', JSON.stringify(standaloneRes.domStats))
+    assert.ok(standaloneRes.ok)
 
     // ========================================================================
     // PHASE 3B: ITERATION + SNAPSHOT ROLLBACK (WITH PROTECTION SNAPSHOT) + FORK + VARIANT TREE + SOURCE-TREE

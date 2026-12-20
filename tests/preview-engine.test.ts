@@ -170,6 +170,17 @@ describe('Pre-warmed React 19 + Tailwind v4 + Lucide Preview Runtime Base', () =
     const indexCss = readFileSync(join(runtimeBase.templateDir, 'src/index.css'), 'utf8')
     expect(indexCss).toContain('@import "tailwindcss" source("../");')
     expect(indexCss).toContain('--proj-accent')
+    const tplPkg = JSON.parse(readFileSync(join(runtimeBase.templateDir, 'package.json'), 'utf8'))
+    expect(tplPkg.scripts?.dev).toBe('vite')
+    expect(tplPkg.scripts?.build).toBe('vite build')
+    expect(tplPkg.scripts?.preview).toBe('vite preview')
+    expect(tplPkg.scripts?.typecheck).toBe('tsc --noEmit')
+    expect(readFileSync(join(runtimeBase.templateDir, 'vite.config.ts'), 'utf8')).toContain(
+      '@tailwindcss/vite',
+    )
+    expect(readFileSync(join(runtimeBase.templateDir, 'tsconfig.json'), 'utf8')).toContain(
+      'react-jsx',
+    )
 
     const status = verifyPreviewRuntimeReady()
     expect(status.ready).toBe(true)

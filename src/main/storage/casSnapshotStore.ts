@@ -33,6 +33,14 @@ export interface CasSnapshotIndex {
 }
 
 const ATOMIC_TEMP_FILE_RE = /\.tmp-\d+-[a-f0-9]{6}$/i
+export const IGNORED_ARTBOARD_DIRS = new Set([
+  'node_modules',
+  'dist',
+  '.vite',
+  '.git',
+  '.fly-ui',
+  'out',
+])
 const WINDOWS_TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 const RENAME_RETRY_DELAYS_MS = [15, 30, 60, 100, 150]
 const FALLBACK_WRITE_RETRY_DELAYS_MS = [20, 50, 100]
@@ -176,6 +184,7 @@ export function readDirectoryTreeMap(baseDir: string): Record<string, Buffer> {
     const entries = readdirSync(dir)
     for (const name of entries) {
       if (ATOMIC_TEMP_FILE_RE.test(name)) continue
+      if (IGNORED_ARTBOARD_DIRS.has(name)) continue
       const full = join(dir, name)
       const lstat = lstatSync(full)
       const rel = relPrefix ? `${relPrefix}/${name}` : name
@@ -217,6 +226,10 @@ export function replaceDirectoryTree(baseDir: string, files: Record<string, Buff
   const entries: Array<{ rel: string; buf: Buffer }> = []
   for (const [rawKey, buf] of Object.entries(files)) {
     const rel = normalizeSafeRelativePath(rawKey)
+    const topDir = rel.split('/')[0]
+    if (IGNORED_ARTBOARD_DIRS.has(topDir)) {
+      continue
+    }
     normalizedTargetKeys.add(rel)
     entries.push({ rel, buf })
   }

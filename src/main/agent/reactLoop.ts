@@ -22,6 +22,7 @@ export interface BoundedReActOptions {
   onTextDelta?: (delta: string) => void
   onProgress?: (info: { step: number; textBytes: number; toolBytes: number }) => void
   shouldFinalize?: () => boolean
+  emptyResponseNudge?: string
 }
 
 export interface BoundedReActResult {
@@ -54,6 +55,7 @@ export async function runBoundedReActLoop(
 
   let textBytes = 0
   let toolBytes = 0
+  let emptyRetries = 0
 
   for (let step = 0; step < maxSteps; step += 1) {
     throwIfAborted(options.signal)
@@ -79,6 +81,16 @@ export async function runBoundedReActLoop(
     })
 
     if (response.toolCalls.length === 0) {
+      if (
+        !response.text.trim() &&
+        options.emptyResponseNudge &&
+        step < maxSteps - 1 &&
+        emptyRetries < 2
+      ) {
+        emptyRetries += 1
+        messages.push({ role: 'user', content: options.emptyResponseNudge })
+        continue
+      }
       return {
         text: response.text,
         stepsExecuted: step + 1,

@@ -32,8 +32,10 @@ const RUNTIME_PACKAGES = [
   'tailwindcss',
 ] as const
 
-const TEMPLATE_FILES = [
+export const PREVIEW_RUNTIME_TEMPLATE_FILES = [
   'package.json',
+  'vite.config.ts',
+  'tsconfig.json',
   'index.html',
   'src/main.tsx',
   'src/index.css',
@@ -227,7 +229,7 @@ export function verifyPreviewRuntimeReady(): PreviewRuntimeReadiness {
   const packages: Record<string, string> = {}
   const missing: string[] = []
 
-  for (const rel of TEMPLATE_FILES) {
+  for (const rel of PREVIEW_RUNTIME_TEMPLATE_FILES) {
     if (!existsSync(join(base.templateDir, rel))) {
       missing.push(`template:${rel}`)
     }

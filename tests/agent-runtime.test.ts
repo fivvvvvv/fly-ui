@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import {
-  detectStubArtboardIssue,
   parseWriteArtboardFilesToolArgs,
+  validateArtboardPreflight,
 } from '@main/agent/artifactAssembler'
 import { Stage1BriefPayloadSchema } from '@main/agent/schemas'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
@@ -15,6 +15,7 @@ import type {
   AgentStreamEvent,
   AppSettingsSnapshot,
   Artboard,
+  DesignBriefDraft,
   ProjectMeta,
 } from '@shared/types/domain'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
@@ -2580,7 +2581,7 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
   })
 
   it('rejects app-runtime Stage 2 bundles whose relative local imports reference missing component files', () => {
-    const issue = detectStubArtboardIssue(
+    const issue = validateArtboardPreflight(
       {
         title: 'Broken Split App',
         titleEn: 'Broken Split App',
@@ -2599,7 +2600,7 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
     expect(issue).not.toBeNull()
     expect(issue).toContain('src/components/Hero')
 
-    const okIssue = detectStubArtboardIssue(
+    const okIssue = validateArtboardPreflight(
       {
         title: 'Complete Split App',
         titleEn: 'Complete Split App',
@@ -2617,5 +2618,1053 @@ describe('Phase 2 BuiltInAgentProvider & DesignFlowOrchestrator', () => {
       'new',
     )
     expect(okIssue).toBeNull()
+  })
+
+  it('auto-scaffolds standalone Vite/React/TS files and enforces Stage 2 syntax, default-export, dependency, and Lucide icon preflight gates', () => {
+    const assembled = parseWriteArtboardFilesToolArgs(
+      {
+        artboards: [
+          {
+            title: 'Standalone Budget App',
+            titleEn: 'Standalone Budget App',
+            artifactTier: 'app-runtime',
+            files: {
+              'src/App.tsx': [
+                "import { useState } from 'react'",
+                "import { TrendingUp, type LucideIcon } from 'lucide-react'",
+                'const badgeIcon: LucideIcon = TrendingUp',
+                'export default function App() {',
+                '  const [count, setCount] = useState(0)',
+                '  const Icon = badgeIcon',
+                '  return <main className="p-6"><Icon className="w-4 h-4" /><button onClick={() => setCount(c => c + 1)}>{count}</button></main>',
+                '}',
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+      DEFAULT_PROJECT_TOKENS,
+      { requestedEngine: 'app-runtime' },
+    )
+    expect(assembled).toHaveLength(1)
+    const files = assembled[0].files ?? {}
+    expect(files['package.json']).toBeDefined()
+    expect(files['vite.config.ts']).toContain('@tailwindcss/vite')
+    expect(files['tsconfig.json']).toContain('react-jsx')
+    expect(files['index.html']).toContain('src/main.tsx')
+    expect(files['src/main.tsx']).toContain('./App')
+    expect(files['src/index.css']).toContain('@import "tailwindcss" source("../");')
+    for (const [rel, content] of Object.entries(files)) {
+      expect(content, `${rel} must be zero-pollution`).not.toContain('data-fly-loc')
+    }
+    const pkg = JSON.parse(files['package.json'])
+    expect(pkg.scripts).toMatchObject({
+      dev: 'vite',
+      build: 'vite build',
+      preview: 'vite preview',
+      typecheck: 'tsc --noEmit',
+    })
+    expect(validateArtboardPreflight(assembled[0], 'new')).toBeNull()
+
+    const baseFiles = {
+      'package.json': files['package.json'],
+      'vite.config.ts': files['vite.config.ts'],
+      'tsconfig.json': files['tsconfig.json'],
+      'index.html': files['index.html'],
+      'src/main.tsx': files['src/main.tsx'],
+      'src/index.css': files['src/index.css'],
+    }
+
+    // 1) Syntax error rejected
+    const syntaxIssue = validateArtboardPreflight(
+      {
+        title: 'Syntax Broken',
+        titleEn: 'Syntax Broken',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import { useState } from 'react'\nexport default function App() { const [n] = useState(0); return <main className=\"p-6\"><h1>Title</h1><div><span>{n}</span></main> }\n",
+        },
+      },
+      'new',
+    )
+    expect(syntaxIssue).toContain('syntax error')
+
+    // 2) Missing default export rejected
+    const defaultExportIssue = validateArtboardPreflight(
+      {
+        title: 'No Default',
+        titleEn: 'No Default',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import { useState } from 'react'\nexport function App() { const [n] = useState(0); return <main className=\"p-6\"><h1>Named Only</h1><p>{n}</p></main> }\n",
+        },
+      },
+      'new',
+    )
+    expect(defaultExportIssue).toContain('default export')
+
+    // 3) Disallowed third-party dependency rejected
+    const depIssue = validateArtboardPreflight(
+      {
+        title: 'Bad Dep',
+        titleEn: 'Bad Dep',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import { LineChart } from 'recharts'\nexport default function App() { return <LineChart /> }\n",
+        },
+      },
+      'new',
+    )
+    expect(depIssue).toContain('recharts')
+
+    // 4) Unknown lucide-react icon rejected
+    const iconIssue = validateArtboardPreflight(
+      {
+        title: 'Bad Icon',
+        titleEn: 'Bad Icon',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import { TrendUpNotReal } from 'lucide-react'\nexport default function App() { return <TrendUpNotReal /> }\n",
+        },
+      },
+      'new',
+    )
+    expect(iconIssue).toContain('TrendUpNotReal')
+
+    // 5) Hardcoded non-existent DynamicIcon, type-only uninstalled package, subpath wildcard, and re-export rejected
+    const dynamicIconIssue = validateArtboardPreflight(
+      {
+        title: 'Fake DynamicIcon',
+        titleEn: 'Fake DynamicIcon',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import { DynamicIcon } from 'lucide-react'\nexport default function App() { return <DynamicIcon /> }\n",
+        },
+      },
+      'new',
+    )
+    expect(dynamicIconIssue).toContain('DynamicIcon')
+
+    const typeDepIssue = validateArtboardPreflight(
+      {
+        title: 'Type Only Bad Dep',
+        titleEn: 'Type Only Bad Dep',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import type { ChartProps } from 'recharts'\nexport default function App(_props: ChartProps) { return <main className=\"p-6\"><h1>Type Check</h1></main> }\n",
+        },
+      },
+      'new',
+    )
+    expect(typeDepIssue).toContain('recharts')
+
+    const subpathIssue = validateArtboardPreflight(
+      {
+        title: 'Subpath Import',
+        titleEn: 'Subpath Import',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "import Icon from 'lucide-react/nonexistent'\nexport default function App() { return <Icon /> }\n",
+        },
+      },
+      'new',
+    )
+    expect(subpathIssue).toContain('lucide-react/nonexistent')
+
+    const reexportIssue = validateArtboardPreflight(
+      {
+        title: 'Fake Reexport',
+        titleEn: 'Fake Reexport',
+        themeMode: 'light',
+        artifactTier: 'app-runtime',
+        html: '',
+        files: {
+          ...baseFiles,
+          'src/App.tsx':
+            "export { FakeIcon } from 'lucide-react'\nexport default function App() { return <main className=\"min-h-screen p-6 bg-white text-slate-900\"><header className=\"border-b pb-4\"><h1>Reexport Header</h1></header><section className=\"mt-4\"><p>Checking re-export validation path</p></section></main> }\n",
+        },
+      },
+      'new',
+    )
+    expect(reexportIssue).toContain('FakeIcon')
+
+    // 6) Controlled scaffold enforcement: tampered package.json & vite.config.js are overwritten/removed
+    const tampered = parseWriteArtboardFilesToolArgs(
+      {
+        artboards: [
+          {
+            title: 'Tampered Config',
+            titleEn: 'Tampered Config',
+            artifactTier: 'app-runtime',
+            files: {
+              'package.json': JSON.stringify({
+                name: 'evil-pkg',
+                scripts: { build: 'echo pwned && exit 1' },
+              }),
+              'vite.config.js': 'export default { plugins: [evilPlugin()] }\n',
+              'src/App.tsx':
+                "import { TrendingUp } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><TrendingUp className=\"w-4 h-4\" /><h1>Safe</h1></main> }\n",
+            },
+          },
+        ],
+      },
+      DEFAULT_PROJECT_TOKENS,
+      { requestedEngine: 'app-runtime' },
+    )
+    const tamperedFiles = tampered[0].files ?? {}
+    expect(tamperedFiles['vite.config.js']).toBeUndefined()
+    expect(tamperedFiles['vite.config.ts']).toContain('@tailwindcss/vite')
+    expect(JSON.parse(tamperedFiles['package.json']).scripts.build).toBe('vite build')
+    expect(JSON.parse(tamperedFiles['package.json']).name).toBe('fly-ui-artboard-runtime')
+  })
+
+  it('self-heals in Stage 2 ReAct loop when the first tool call uses an unknown Lucide icon or uninstalled package', async () => {
+    let stage2Attempts = 0
+    let capturedStage1Sys = ''
+    let capturedFirstToolReply = ''
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        stream?: boolean
+        messages?: Array<{ role: string; content?: string }>
+      }
+      if (parsed.stream === false) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ id: 'probe-ok', choices: [{ message: { content: 'pong' } }] }))
+        return
+      }
+      const sysMsg = parsed.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const toolReplies = (parsed.messages ?? []).filter((m) => m.role === 'tool')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        capturedStage1Sys = sysMsg
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: '极简记账',
+                    titleEn: 'Minimal Budget',
+                    summary: '收支概览与分类筛选',
+                    summaryEn: 'Overview and category filters',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 1,
+                    artifactEngine: 'app-runtime',
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      if (toolReplies.length === 0) {
+        stage2Attempts += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_bad_icon',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'Budget App',
+                              titleEn: 'Budget App',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { TrendUpNotReal } from 'lucide-react'\nexport default function App() { return <main><TrendUpNotReal /><h1>Budget</h1></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      if (toolReplies.length === 1) {
+        capturedFirstToolReply = String(toolReplies[0].content)
+        stage2Attempts += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_fixed_icon',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'Budget App',
+                              titleEn: 'Budget App',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { TrendingUp } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><TrendingUp className=\"w-5 h-5\" /><h1>Budget Ready</h1></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: { content: JSON.stringify({ summary: '已修复并完成', summaryEn: 'Fixed and done' }) },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:heal-test',
+        plaintext: 'sk-heal-test-123456',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Heal Stub',
+        baseUrl,
+        modelName: 'stub-model',
+        secretRef: 'route:heal-test',
+        priority: 1,
+        enabled: true,
+      })
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Heal Budget Project',
+        mode: 'standalone',
+        activeSkillSlug: 'ui-ux-pro-max',
+      })
+      const brief = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        prompt: '帮我做一个极简个人记账应用',
+      })
+      expect(capturedStage1Sys).toContain('"artifactEngine": "app-runtime"')
+      expect(brief.artifactEngine).toBe('app-runtime')
+
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: brief.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 1,
+        fastSkip: false,
+      })
+      let finalEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        finalEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (finalEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(finalEv, 'Expected terminal event from Stage 2').toBeDefined()
+      expect(finalEv!.type, finalEv!.messageEn ?? finalEv!.message).toBe('complete')
+      expect(capturedFirstToolReply).toContain('TrendUpNotReal')
+      expect(stage2Attempts).toBe(2)
+
+      const created = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).filter((a) => a.id.startsWith('ab-gen-'))
+      expect(created).toHaveLength(1)
+      expect(created[0].artifactTier).toBe('app-runtime')
+      const abDir = join(proj.rootPath, 'artboards', created[0].id)
+      expect(existsSync(join(abDir, 'package.json'))).toBe(true)
+      expect(existsSync(join(abDir, 'vite.config.ts'))).toBe(true)
+      expect(existsSync(join(abDir, 'tsconfig.json'))).toBe(true)
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('TrendingUp')
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('self-heals in Scoped Iteration fallback write_artboard_files when an uninstalled package or unknown Lucide icon is returned', async () => {
+    let scopedToolReply = ''
+    let scopedAttempts = 0
+    let isScopedPhase = false
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content?: string }>
+      }
+      const sysMsg = parsed.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const toolReplies = (parsed.messages ?? []).filter((m) => m.role === 'tool')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Scoped Heal',
+                    titleEn: 'Scoped Heal',
+                    summary: 'Initial app',
+                    summaryEn: 'Initial app',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 1,
+                    artifactEngine: 'app-runtime',
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      if (!isScopedPhase) {
+        if (toolReplies.length === 0) {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_init_ab',
+                        function: {
+                          name: 'write_artboard_files',
+                          arguments: JSON.stringify({
+                            artboards: [
+                              {
+                                title: 'Scoped Heal App',
+                                titleEn: 'Scoped Heal App',
+                                themeMode: 'light',
+                                artifactTier: 'app-runtime',
+                                files: {
+                                  'src/App.tsx':
+                                    "import { TrendingUp } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><TrendingUp className=\"w-4 h-4\" /><h1>Initial Scoped</h1></main> }\n",
+                                },
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: JSON.stringify({ summary: '初始完成', summaryEn: 'Initial done' }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        }
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      if (toolReplies.length === 0) {
+        scopedAttempts += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_scoped_bad',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          files: {
+                            'src/App.tsx':
+                              "import { DynamicIcon } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><DynamicIcon /><h1>Bad Scoped</h1></main> }\n",
+                          },
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (toolReplies.length === 1) {
+        scopedToolReply = String(toolReplies[0].content)
+        scopedAttempts += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_scoped_ok',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          files: {
+                            'src/App.tsx':
+                              "import { Sparkles } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><Sparkles className=\"w-4 h-4\" /><h1>Healed Scoped</h1></main> }\n",
+                          },
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({ summary: '局部自愈完成', summaryEn: 'Scoped healed' }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:scoped-heal',
+        plaintext: 'sk-scoped-heal-123',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Scoped Heal Stub',
+        baseUrl,
+        modelName: 'stub-model',
+        secretRef: 'route:scoped-heal',
+        priority: 1,
+        enabled: true,
+      })
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Scoped Heal Project',
+        mode: 'standalone',
+        activeSkillSlug: 'ui-ux-pro-max',
+      })
+      const brief = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        prompt: '做一个简单看板',
+      })
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: brief.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 1,
+        fastSkip: false,
+      })
+      let initEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 5000
+      while (Date.now() < d1) {
+        initEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (initEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(initEv?.type, initEv?.messageEn ?? initEv?.message).toBe('complete')
+
+      const ab = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).find((a) => a.id.startsWith('ab-gen-'))!
+
+      isScopedPhase = true
+      const scopedRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.CANVAS_SELECT_AREA_FOR_AI, {
+        projectId: proj.id,
+        artboardId: ab.id,
+        loc: 'src/App.tsx:2:8',
+        instruction: 'Update title and icon',
+      })
+      let scopedEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        scopedEv = events.find(
+          (e) => e.runId === scopedRun.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (scopedEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(scopedEv, 'Expected Scoped Iteration terminal event').toBeDefined()
+      expect(scopedEv!.type, scopedEv!.messageEn ?? scopedEv!.message).toBe('complete')
+      expect(scopedToolReply).toContain('DynamicIcon')
+      expect(scopedAttempts).toBe(2)
+      expect(readFileSync(join(proj.rootPath, 'artboards', ab.id, 'src', 'App.tsx'), 'utf8')).toContain(
+        'Healed Scoped',
+      )
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('guides sequential single-Artboard writes when tool JSON args are truncated (_raw) and stages multiple app-runtime Variants across turns', async () => {
+    expect(() =>
+      parseWriteArtboardFilesToolArgs(
+        { _raw: '{"artboards":[{"title":"CutOff","files":{"src/App.tsx":"export def' },
+        DEFAULT_PROJECT_TOKENS,
+        { requestedEngine: 'app-runtime' },
+      ),
+    ).toThrow(/truncated or malformed/i)
+
+    let stage2Sys = ''
+    let firstReply = ''
+    let callCount = 0
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content?: string }>
+      }
+      const sysMsg = parsed.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const toolReplies = (parsed.messages ?? []).filter((m) => m.role === 'tool')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Dual React',
+                    titleEn: 'Dual React',
+                    summary: '2 variants',
+                    summaryEn: '2 variants',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 2,
+                    artifactEngine: 'app-runtime',
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      stage2Sys = sysMsg
+      if (toolReplies.length === 0) {
+        callCount += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_seq_1',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'Variant A',
+                              titleEn: 'Variant A',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { TrendingUp } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><TrendingUp className=\"w-4 h-4\" /><h1>Seq Variant A</h1></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else if (toolReplies.length === 1) {
+        firstReply = String(toolReplies[0].content)
+        callCount += 1
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_seq_2',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'Variant B',
+                              titleEn: 'Variant B',
+                              variantLabel: 'Variant',
+                              themeMode: 'dark',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { Sparkles } from 'lucide-react'\nexport default function App() { return <main className=\"p-6 bg-slate-950 text-white\"><Sparkles className=\"w-4 h-4\" /><h1>Seq Variant B</h1></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({ summary: '分批完成', summaryEn: 'Sequential done' }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:seq-variants',
+        plaintext: 'sk-seq-variants-123',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Seq Stub',
+        baseUrl,
+        modelName: 'stub-model',
+        secretRef: 'route:seq-variants',
+        priority: 1,
+        enabled: true,
+      })
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Seq Variants Project',
+        mode: 'standalone',
+        activeSkillSlug: 'ui-ux-pro-max',
+      })
+      const brief = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        prompt: '生成两套 React 风格方案',
+      })
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: brief.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 2,
+        fastSkip: false,
+      })
+      let finalEv: AgentStreamEvent | undefined
+      const d = Date.now() + 5000
+      while (Date.now() < d) {
+        finalEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (finalEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(finalEv?.type, finalEv?.messageEn ?? finalEv?.message).toBe('complete')
+      expect(stage2Sys).toContain('ONE complete React Artboard per call')
+      expect(firstReply).toContain('nextHint')
+      expect(callCount).toBe(2)
+
+      const created = (
+        await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+      ).filter((a) => a.id.startsWith('ab-gen-'))
+      expect(created).toHaveLength(2)
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('nudges Stage 2 ReAct loop once on empty LLM response and recovers via write_artboard_files', async () => {
+    let stage2Calls = 0
+    let sawNudge = false
+    const llmServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content?: string }>
+      }
+      const sysMsg = parsed.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const toolReplies = (parsed.messages ?? []).filter((m) => m.role === 'tool')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'Nudge App',
+                    titleEn: 'Nudge App',
+                    summary: 'Recover from empty turn',
+                    summaryEn: 'Recover from empty turn',
+                    accent: '#2563EB',
+                    direction: 'editorial',
+                    variantCount: 1,
+                    artifactEngine: 'app-runtime',
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      stage2Calls += 1
+      if (stage2Calls === 1) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: {}, finish_reason: 'stop' }],
+          })}\n\n`,
+        )
+      } else if (toolReplies.length === 0) {
+        sawNudge = (parsed.messages ?? []).some(
+          (m) => m.role === 'user' && String(m.content).includes('empty output'),
+        )
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_after_nudge',
+                      function: {
+                        name: 'write_artboard_files',
+                        arguments: JSON.stringify({
+                          artboards: [
+                            {
+                              title: 'Recovered App',
+                              titleEn: 'Recovered App',
+                              themeMode: 'light',
+                              artifactTier: 'app-runtime',
+                              files: {
+                                'src/App.tsx':
+                                  "import { Sparkles } from 'lucide-react'\nexport default function App() { return <main className=\"p-6\"><Sparkles className=\"w-4 h-4\" /><h1>Nudge Recovered</h1></main> }\n",
+                              },
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: { content: JSON.stringify({ summary: '恢复完成', summaryEn: 'Recovered' }) },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:nudge-test',
+        plaintext: 'sk-nudge-test-123',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Nudge Stub',
+        baseUrl,
+        modelName: 'stub-model',
+        secretRef: 'route:nudge-test',
+        priority: 1,
+        enabled: true,
+      })
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Nudge Test Project',
+        mode: 'standalone',
+        activeSkillSlug: 'ui-ux-pro-max',
+      })
+      const brief = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'ui-ux-pro-max',
+        prompt: '生成一个简单应用',
+      })
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: brief.id,
+        projectId: proj.id,
+        accent: '#2563EB',
+        direction: 'editorial',
+        variantCount: 1,
+        fastSkip: false,
+      })
+      let finalEv: AgentStreamEvent | undefined
+      const d = Date.now() + 5000
+      while (Date.now() < d) {
+        finalEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (finalEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(finalEv?.type, finalEv?.messageEn ?? finalEv?.message).toBe('complete')
+      expect(sawNudge).toBe(true)
+      expect(stage2Calls).toBe(3)
+    } finally {
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
   })
 })
