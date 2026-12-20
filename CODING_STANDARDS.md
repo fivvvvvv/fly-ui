@@ -1,6 +1,6 @@
 # Fly-UI 编码审查标准（Judgement Standards for `/code-review`）
 
-> 本文档面向 `/code-review` 的 Standards 审查子代理，仅承载需要**跨文件推理与架构/设计判断**的准则。所有语法、未用符号、异步 `safeStorage`、通配符 `postMessage`、跨源 `iframe` DOM/Location 直访、特征目录手写 `role="tablist"`、i18n 键对齐与英文包零中文、禁用词、硬编码色值、裸 `realpathSync`、测试复制 `process.execPath` 及无诊断信息的 `complete` 事件断言均由 `npm run check:ci`（TypeScript + Biome + `scripts/check-guardrails.mjs`）自动拦截，不在此重复。
+> 本文档面向 `/code-review` 的 Standards 审查子代理，仅承载需要**跨文件推理与架构/设计判断**的准则。所有语法、未用符号、异步 `safeStorage`、通配符 `postMessage`、跨源 `iframe` DOM/Location 直访、特征目录手写 `role="tablist"`、i18n 键对齐与英文包零中文、禁用词、硬编码色值、裸 `realpathSync`、测试复制 `process.execPath`、无诊断信息的 `complete` 事件断言、E2E/Live 静态 `data-testid` 存在性及 `preview-runtime` 模板清单三处一致性均由 `npm run check:ci`（TypeScript + Biome + `scripts/check-guardrails.mjs`）自动拦截，不在此重复。
 
 ---
 
@@ -30,6 +30,7 @@
 - **事件生命周期与未保存草稿保护**：
   - 全局 `Escape`、空格抓手等快捷键需显式处理与 Radix `Dialog`/浮层、`input`/`textarea`、以及嵌套 `iframe` 焦点之间的优先级和状态竞争（如捕获阶段拦截与 `window.blur` 复位，防止关闭弹窗时误清空背景画布选中，或切窗后舞台永久锁死抓手）；
   - 受控编辑器在增删附属状态（如附件、校验消息）时，`useEffect` 不应重置用户尚未提交的本地正文草稿；连续文本输入型颜色/数值控件内部维护中间编辑草稿，仅在完整合法或失焦时提交同步。
+- **受控构建脚手架与测试稳定性**：`app-runtime` 的可执行构建配置（`package.json`、`vite.config.ts`、`tsconfig.json`）一律由受控模板覆盖，禁止保留 LLM 覆写内容；单测 Loopback HTTP 回调只采集观测状态并在测试主体执行断言，事件流轮询须同时终止于 `error` 终态并打印 `messageEn ?? message`；E2E 对 CSS 淡出/过渡动画使用数值容差（如 `< 0.01`）配合等待条件而非严格字符串 `'0'`。
 
 ---
 

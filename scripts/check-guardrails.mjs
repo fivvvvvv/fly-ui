@@ -316,6 +316,112 @@ scanLines(testFiles, (file, lineNo, text) => {
   }
 })
 
+// 12) Prevent static data-testid selector drift in E2E and live verification scripts
+{
+  const rendererFiles = walkFiles(join(REPO_ROOT, 'src/renderer'), ['.ts', '.tsx'])
+  const rendererIds = new Set()
+  const rendererPrefixes = new Set()
+
+  for (const file of rendererFiles) {
+    const content = readFileSync(file, 'utf8')
+    for (const m of content.matchAll(
+      /(?:data-testid|[a-zA-Z]*[Tt]estId)\s*=\s*['"]([a-zA-Z0-9_-]+)['"]/g,
+    )) {
+      rendererIds.add(m[1])
+    }
+    for (const m of content.matchAll(
+      /(?:data-testid|[a-zA-Z]*[Tt]estId)\s*=\s*\{\s*`([a-zA-Z0-9_-]+-)\$\{/g,
+    )) {
+      rendererPrefixes.add(m[1])
+    }
+    for (const m of content.matchAll(/(?:data-testid|[a-zA-Z]*[Tt]estId)\s*=\s*\{([^}]+)\}/g)) {
+      for (const lit of m[1].matchAll(/['"]([a-zA-Z0-9_-]+)['"]/g)) {
+        rendererIds.add(lit[1])
+      }
+    }
+  }
+
+  const verificationScripts = [
+    join(REPO_ROOT, 'tests/e2e/verify-electron.mjs'),
+    join(REPO_ROOT, 'scripts/verify-live-smoke.mjs'),
+  ]
+  for (const scriptPath of verificationScripts) {
+    const content = readFileSync(scriptPath, 'utf8')
+    const fixtureIds = new Set()
+    for (const m of content.matchAll(/\bdata-testid\\?=['"]([a-zA-Z0-9_-]+)\\?['"]/g)) {
+      fixtureIds.add(m[1])
+    }
+    const lines = content.split(/\r?\n/)
+    lines.forEach((lineText, idx) => {
+      for (const m of lineText.matchAll(/\[data-testid=\\?["']([a-zA-Z0-9_-]+)\\?["']\]/g)) {
+        const testId = m[1]
+        if (rendererIds.has(testId) || fixtureIds.has(testId)) continue
+        let matchedPrefix = false
+        for (const prefix of rendererPrefixes) {
+          if (testId.startsWith(prefix)) {
+            matchedPrefix = true
+            break
+          }
+        }
+        if (!matchedPrefix) {
+          addViolation(
+            scriptPath,
+            idx + 1,
+            'e2e-testid-parity',
+            `Unknown static selector [data-testid="${testId}"]; verify it exists in src/renderer/ or current script fixture.`,
+          )
+        }
+      }
+    })
+  }
+}
+
+// 13) Keep preview-runtime template file lists identical across runtime, prepare script, and standalone verifier
+{
+  const extractArrayItems = (filePath, varName) => {
+    const content = readFileSync(filePath, 'utf8')
+    const re = new RegExp(`(?:export\\s+)?const\\s+${varName}\\s*=\\s*\\[([\\s\\S]*?)\\]`)
+    const m = re.exec(content)
+    if (!m) return null
+    return [...m[1].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1]).sort()
+  }
+
+  const baseFile = join(REPO_ROOT, 'src/main/preview/previewRuntimeBase.ts')
+  const prepareFile = join(REPO_ROOT, 'scripts/prepare-preview-runtime.mjs')
+  const standaloneFile = join(REPO_ROOT, 'scripts/verify-standalone-react.mjs')
+
+  const baseList = extractArrayItems(baseFile, 'PREVIEW_RUNTIME_TEMPLATE_FILES')
+  const prepareList = extractArrayItems(prepareFile, 'REQUIRED_TEMPLATE_FILES')
+  const standaloneList = extractArrayItems(standaloneFile, 'REQUIRED_SCAFFOLD_FILES')
+
+  if (!baseList || !prepareList || !standaloneList) {
+    addViolation(
+      baseFile,
+      1,
+      'preview-runtime-template-parity',
+      'Could not extract PREVIEW_RUNTIME_TEMPLATE_FILES / REQUIRED_TEMPLATE_FILES / REQUIRED_SCAFFOLD_FILES arrays.',
+    )
+  } else {
+    const canonical = baseList.join(',')
+    if (prepareList.join(',') !== canonical) {
+      addViolation(
+        prepareFile,
+        1,
+        'preview-runtime-template-parity',
+        `REQUIRED_TEMPLATE_FILES (${prepareList.join(', ')}) differs from PREVIEW_RUNTIME_TEMPLATE_FILES (${baseList.join(', ')}).`,
+      )
+    }
+    if (standaloneList.join(',') !== canonical) {
+      addViolation(
+        standaloneFile,
+        1,
+        'preview-runtime-template-parity',
+        `REQUIRED_SCAFFOLD_FILES (${standaloneList.join(', ')}) differs from PREVIEW_RUNTIME_TEMPLATE_FILES (${baseList.join(', ')}).`,
+      )
+    }
+  }
+}
+
 if (violations.length > 0) {
   console.error(`Guardrails failed (${violations.length} violation(s)):`)
   for (const v of violations) {
