@@ -4,6 +4,7 @@ import {
   ConfirmBriefInputSchema,
   GetSessionInputSchema,
   ResolvePermissionInputSchema,
+  RetryRunInputSchema,
   SendPromptInputSchema,
   StartBriefInputSchema,
 } from '@shared/ipc/schemas'
@@ -11,6 +12,7 @@ import type { AgentStreamEvent } from '@shared/types/domain'
 import { BuiltInAgentProvider } from '../agent/builtInAgentProvider'
 import { ModelRouter } from '../model/modelRouter'
 import { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
+import { sanitizeDiagnosticText } from '../utils/diagnosticSanitizer'
 import { type AgentRunController, type ResolvedIpcDependencies, parseOrThrow } from './shared'
 
 export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunController {
@@ -46,7 +48,13 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
       }
     }
 
-    if (ev.type === 'phase' || ev.type === 'brief' || ev.type === 'permission_request') {
+    if (
+      ev.type === 'phase' ||
+      ev.type === 'thinking_delta' ||
+      ev.type === 'trace_update' ||
+      ev.type === 'brief' ||
+      ev.type === 'permission_request'
+    ) {
       currentActiveRunId = ev.runId
     } else if (
       ev.type === 'complete' ||
@@ -86,30 +94,71 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     userDataPath: deps.userDataPath,
     bundledSkillsDir: deps.bundledSkillsDir,
     env: deps.env,
+    streamIdleTimeoutMs: deps.streamIdleTimeoutMs,
+    streamTotalTimeoutMs: deps.streamTotalTimeoutMs,
     onRunProjectBound: (runId, projectId) => {
       runProjectMap.set(runId, projectId)
     },
     emitEvent: emitWithSessionPersistence,
   })
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_START_BRIEF, (_e, raw) => {
-    const input = parseOrThrow(StartBriefInputSchema, raw)
-    return provider.startBrief(input)
+  const logIpcFailure = (channel: string, err: unknown) => {
+    const safeMsg = sanitizeDiagnosticText(
+      err instanceof Error ? err.message : String(err),
+      undefined,
+      300,
+    )
+    database.logAudit('ipc-agent', `${channel} failed: ${safeMsg}`)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_START_BRIEF, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(StartBriefInputSchema, raw)
+      return await provider.startBrief(input)
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_START_BRIEF, err)
+      throw err
+    }
   })
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, (_e, raw) => {
-    const input = parseOrThrow(ConfirmBriefInputSchema, raw)
-    return provider.confirmBrief(input)
+  ipcMain.handle(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(ConfirmBriefInputSchema, raw)
+      return await provider.confirmBrief(input)
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, err)
+      throw err
+    }
   })
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_SEND_PROMPT, (_e, raw) => {
-    const input = parseOrThrow(SendPromptInputSchema, raw)
-    return provider.sendPrompt(input)
+  ipcMain.handle(IPC_CHANNELS.AGENT_SEND_PROMPT, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(SendPromptInputSchema, raw)
+      return await provider.sendPrompt(input)
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_SEND_PROMPT, err)
+      throw err
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_RETRY_RUN, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(RetryRunInputSchema, raw)
+      return await provider.retryRun(input)
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_RETRY_RUN, err)
+      throw err
+    }
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_CANCEL_RUN, (_e, raw) => {
-    const input = parseOrThrow(CancelRunInputSchema, raw)
-    return { cancelled: provider.cancelRun(input.runId) }
+    try {
+      const input = parseOrThrow(CancelRunInputSchema, raw)
+      return { cancelled: provider.cancelRun(input.runId) }
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_CANCEL_RUN, err)
+      throw err
+    }
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, (_e, raw) => {
@@ -140,6 +189,8 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   return {
     provider,
     cancelRun: (runId) => provider.cancelRun(runId),
+    resetRouteCooldown: (routeId) => modelRouter.resetCooldown(routeId),
+    resetRouteCooldownBySecretRef: (secretRef) => modelRouter.resetCooldownBySecretRef(secretRef),
     approvalManager,
   }
 }

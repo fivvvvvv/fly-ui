@@ -13,9 +13,12 @@ import {
 } from '@shared/ipc/schemas'
 import type { AppSettingsSnapshot, ModelConnectionTestResult } from '@shared/types/domain'
 import { probeModelConnection } from '../model/connectionProbe'
-import { type MainIpcDependencies, parseOrThrow } from './shared'
+import { type AgentRunController, type MainIpcDependencies, parseOrThrow } from './shared'
 
-export function registerSettingsHandlers(deps: MainIpcDependencies): void {
+export function registerSettingsHandlers(
+  deps: MainIpcDependencies,
+  agentCtrl?: Pick<AgentRunController, 'resetRouteCooldown' | 'resetRouteCooldownBySecretRef'>,
+): void {
   const { ipcMain, database, secretStore, previewServer } = deps
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET_CONFIG, (): AppSettingsSnapshot => {
@@ -59,18 +62,21 @@ export function registerSettingsHandlers(deps: MainIpcDependencies): void {
       enabled: input.enabled,
       secretRef,
     })
+    agentCtrl?.resetRouteCooldown(route.id)
     database.logAudit('settings', `Saved model route ${route.id} (${route.provider})`)
     return route
   })
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_DELETE_MODEL_ROUTE, (_e, raw) => {
     const input = parseOrThrow(DeleteModelRouteInputSchema, raw)
+    agentCtrl?.resetRouteCooldown(input.id)
     return { deleted: database.deleteModelRoute(input.id) }
   })
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_SET_SECRET, async (_e, raw) => {
     const input = parseOrThrow(SetSecretInputSchema, raw)
     const result = await secretStore.setSecret(input.keyId, input.plaintext)
+    agentCtrl?.resetRouteCooldownBySecretRef(input.keyId)
     database.logAudit(
       'security',
       `Encrypted secret stored for ref=${input.keyId} via ${result.encryptionBackend}`,

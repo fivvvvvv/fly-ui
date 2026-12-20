@@ -29,6 +29,7 @@ import type {
   ReadSourceContextInputSchema,
   ResolvePermissionInputSchema,
   RestoreSourceInputSchema,
+  RetryRunInputSchema,
   RollbackSnapshotInputSchema,
   SaveModelRouteInputSchema,
   SearchSkillHubInputSchema,
@@ -126,6 +127,9 @@ export interface FlyApi {
     startBrief(input: z.infer<typeof StartBriefInputSchema>): Promise<DesignBriefDraft>
     confirmBrief(input: z.infer<typeof ConfirmBriefInputSchema>): Promise<{ runId: string; code?: string }>
     sendPrompt(input: z.infer<typeof SendPromptInputSchema>): Promise<{ runId: string; code?: string }>
+    retryRun(
+      input: z.infer<typeof RetryRunInputSchema>,
+    ): Promise<{ runId: string; code?: string; cooldownCleared?: boolean }>
     cancelRun(input: z.infer<typeof CancelRunInputSchema>): Promise<{ cancelled: boolean }>
     resolvePermission(
       input: z.infer<typeof ResolvePermissionInputSchema>,

@@ -1373,3 +1373,263 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     }
   })
 })
+
+describe('Issue #22: Cooldown Reset on Save/Secret/Retry IPC & Probe HTTP 200 Error Detection', () => {
+  let tempDir: string
+  let dbPath: string
+  let ipc: MockIpcRegistrar
+  let db: AppDatabase
+  let server: StaticPreviewServer
+  let events: AgentStreamEvent[]
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-ipc-obs-'))
+    dbPath = join(tempDir, 'app.db')
+    ipc = new MockIpcRegistrar()
+    db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockAsyncCipher)
+    server = new StaticPreviewServer()
+    await server.start()
+    events = []
+
+    registerIpcHandlers({
+      ipcMain: ipc,
+      database: db,
+      secretStore,
+      previewServer: server,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+      emitAgentEvent: (ev) => events.push(ev),
+    })
+  })
+
+  afterEach(async () => {
+    await server.stop()
+    try {
+      db.close()
+    } catch {
+      // ignore
+    }
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('rejects HTTP 200 JSON error payloads in settings:testConnection instead of false green', async () => {
+    const stubServer: Server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: {
+            message: 'Invalid API key provided via relay',
+            code: 'invalid_api_key',
+          },
+        }),
+      )
+    })
+    await new Promise<void>((r) => stubServer.listen(0, '127.0.0.1', () => r()))
+    const addr = stubServer.address() as { port: number }
+    const stubBaseUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      const res = await ipc.invoke<ModelConnectionTestResult>(IPC_CHANNELS.SETTINGS_TEST_CONNECTION, {
+        provider: 'openai',
+        baseUrl: stubBaseUrl,
+        modelName: 'gpt-4.1',
+        candidateApiKey: 'sk-fake-relay-key-1234',
+      })
+      expect(res.ok).toBe(false)
+      expect(res.messageEn).toMatch(/auth|invalid|failed/i)
+    } finally {
+      stubServer.closeAllConnections?.()
+      await new Promise<void>((r) => stubServer.close(() => r()))
+    }
+  })
+
+  it('clears 60s route cooldown immediately on settings:saveModelRoute, settings:setSecret, and agent:retryRun (replaying exact stage parameters)', async () => {
+    let mode: 'fail_401' | 'ok' = 'fail_401'
+    let serverHits = 0
+    const llmServer: Server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      serverHits += 1
+      if (mode === 'fail_401') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Temporary key rejection' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: JSON.stringify({
+                  title: '恢复成功简报',
+                  titleEn: 'Recovered Brief',
+                  summary: '清冷却后立即恢复',
+                  summaryEn: 'Recovered right after cooldown reset',
+                  accent: '#2563EB',
+                  direction: 'editorial',
+                  variantCount: 1,
+                  artifactEngine: 'app-runtime',
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:cd-test',
+        plaintext: 'sk-cooldown-initial-key-12345',
+      })
+      const savedRoute = await ipc.invoke<{ id: string }>(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        id: 'route-cd-1',
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Cooldown Test Route',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:cd-test',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Cooldown Reset Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      // 1) First run fails with 401 -> puts route-cd-1 into 60s cooldown
+      const firstRun = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Design an observability dashboard',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+
+      let firstErr: AgentStreamEvent | undefined
+      const d1 = Date.now() + 4000
+      while (Date.now() < d1) {
+        firstErr = events.find((e) => e.runId === firstRun.runId && e.type === 'error')
+        if (firstErr) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(firstErr).toBeDefined()
+      expect(serverHits).toBe(1)
+
+      // Flip server healthy — WITHOUT cooldown reset, startBrief would fail with ALL_IN_COOLDOWN (0 server hits)
+      mode = 'ok'
+      await expect(
+        ipc.invoke(IPC_CHANNELS.AGENT_START_BRIEF, {
+          projectId: proj.id,
+          skillSlug: 'superdesign',
+          prompt: 'Still cooling down',
+        }),
+      ).rejects.toThrow(/cooldown/i)
+      expect(serverHits).toBe(1)
+
+      // 2) Saving the Model Route immediately clears 60s cooldown -> request succeeds right away!
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        id: savedRoute.id,
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Cooldown Test Route Updated',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:cd-test',
+      })
+      const briefAfterSave = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'superdesign',
+        prompt: 'Immediately after save route',
+      })
+      expect(briefAfterSave.titleEn).toBe('Recovered Brief')
+      expect(serverHits).toBe(2)
+
+      // 3) Trip cooldown again, then test agent:retryRun clears cooldown & replays failed run!
+      mode = 'fail_401'
+      const failedRun2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Design a clean analytics page',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+      let err2: AgentStreamEvent | undefined
+      const d2 = Date.now() + 4000
+      while (Date.now() < d2) {
+        err2 = events.find((e) => e.runId === failedRun2.runId && e.type === 'error')
+        if (err2) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(err2).toBeDefined()
+      expect(serverHits).toBe(3)
+
+      mode = 'ok'
+      const retryRes = await ipc.invoke<{
+        runId: string
+        cooldownCleared?: boolean
+      }>(IPC_CHANNELS.AGENT_RETRY_RUN, {
+        projectId: proj.id,
+        runId: failedRun2.runId,
+      })
+      expect(retryRes.cooldownCleared).toBe(true)
+      expect(retryRes.runId).toBeTruthy()
+
+      let briefAfterRetry: AgentStreamEvent | undefined
+      const d3 = Date.now() + 4000
+      while (Date.now() < d3) {
+        briefAfterRetry = events.find(
+          (e) => e.runId === retryRes.runId && (e.type === 'brief' || e.type === 'error'),
+        )
+        if (briefAfterRetry) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefAfterRetry?.type, briefAfterRetry?.messageEn ?? briefAfterRetry?.message).toBe(
+        'brief',
+      )
+      expect(briefAfterRetry?.brief?.prompt).toBe('Design a clean analytics page')
+      expect(serverHits).toBe(4)
+
+      // 4) Trip cooldown again, then updating secret via settings:setSecret also clears cooldown immediately!
+      mode = 'fail_401'
+      await expect(
+        ipc.invoke(IPC_CHANNELS.AGENT_START_BRIEF, {
+          projectId: proj.id,
+          skillSlug: 'superdesign',
+          prompt: 'Trigger cooldown before secret update',
+        }),
+      ).rejects.toThrow(/401|auth/i)
+      expect(serverHits).toBe(5)
+
+      mode = 'ok'
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:cd-test',
+        plaintext: 'sk-fresh-working-key-99999',
+      })
+      const briefAfterSecret = await ipc.invoke<DesignBriefDraft>(IPC_CHANNELS.AGENT_START_BRIEF, {
+        projectId: proj.id,
+        skillSlug: 'superdesign',
+        prompt: 'Immediately after secret update',
+      })
+      expect(briefAfterSecret.titleEn).toBe('Recovered Brief')
+      expect(serverHits).toBe(6)
+    } finally {
+      llmServer.closeAllConnections?.()
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+})

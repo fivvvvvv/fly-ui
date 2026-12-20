@@ -9,8 +9,13 @@ import {
   statSync,
 } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
+import {
+  DEFAULT_PROJECT_TOKENS,
+  ERROR_CODES,
+  MAX_PERSISTED_THINKING_BYTES,
+} from '@shared/constants/workbench'
 import type {
+  AgentRunTrace,
   AgentSessionMessage,
   AgentSessionSnapshot,
   Artboard,
@@ -128,6 +133,76 @@ export function resolveDefaultProjectsBaseDir(opts: {
     return join(opts.documentsPath, 'Fly-UI Projects')
   }
   return join(opts.userDataPath, 'projects')
+}
+
+export function truncateUtf8ToMaxBytes(
+  text: string,
+  maxBytes = MAX_PERSISTED_THINKING_BYTES,
+): { text: string; truncated: boolean; byteLength: number } {
+  const totalBytes = Buffer.byteLength(text, 'utf8')
+  if (totalBytes <= maxBytes) {
+    return { text, truncated: false, byteLength: totalBytes }
+  }
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    let end = mid
+    if (end > 0 && end < text.length) {
+      const code = text.charCodeAt(end - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1
+      }
+    }
+    if (Buffer.byteLength(text.slice(0, end), 'utf8') <= maxBytes) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  let finalEnd = lo
+  if (finalEnd > 0 && finalEnd < text.length) {
+    const code = text.charCodeAt(finalEnd - 1)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      finalEnd -= 1
+    }
+  }
+  while (finalEnd > 0 && Buffer.byteLength(text.slice(0, finalEnd), 'utf8') > maxBytes) {
+    finalEnd -= 1
+    if (finalEnd > 0) {
+      const code = text.charCodeAt(finalEnd - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        finalEnd -= 1
+      }
+    }
+  }
+  const sliced = text.slice(0, finalEnd)
+  return {
+    text: sliced,
+    truncated: true,
+    byteLength: Buffer.byteLength(sliced, 'utf8'),
+  }
+}
+
+function sanitizeRunTraceForPersistence(trace: AgentRunTrace): AgentRunTrace {
+  const rawThinking = typeof trace.thinking === 'string' ? trace.thinking : ''
+  const rawBytes = Math.max(trace.thinkingBytes ?? 0, Buffer.byteLength(rawThinking, 'utf8'))
+  const trimmed = truncateUtf8ToMaxBytes(rawThinking, MAX_PERSISTED_THINKING_BYTES)
+  return {
+    ...trace,
+    thinking: trimmed.text,
+    thinkingBytes: rawBytes,
+    ...(trimmed.truncated || trace.thinkingTruncated ? { thinkingTruncated: true } : {}),
+  }
+}
+
+function sanitizeSessionForPersistence(session: DiskSessionJson): DiskSessionJson {
+  return {
+    ...session,
+    messages: session.messages.map((msg) =>
+      msg.runTrace ? { ...msg, runTrace: sanitizeRunTraceForPersistence(msg.runTrace) } : msg,
+    ),
+  }
 }
 
 export class ProjectWorkspaceStore {
@@ -1308,8 +1383,37 @@ export class ProjectWorkspaceStore {
     }))
   }
 
+  upsertRunTraceMessage(
+    projectId: string,
+    message: Omit<DiskSessionMessage, 'id' | 'createdAt'> & { id?: string; runId: string },
+  ): void {
+    const now = new Date().toISOString()
+    this.updateSession(projectId, (current) => {
+      const existingIdx = current.messages.findIndex(
+        (m) => m.runId === message.runId && m.role === 'phase',
+      )
+      const nextMsg: DiskSessionMessage = {
+        ...message,
+        id:
+          message.id ??
+          (existingIdx >= 0 ? current.messages[existingIdx].id : `trace-${message.runId}`),
+        createdAt: existingIdx >= 0 ? current.messages[existingIdx].createdAt : now,
+      }
+      if (existingIdx >= 0) {
+        const nextMessages = [...current.messages]
+        nextMessages[existingIdx] = nextMsg
+        return { ...current, messages: nextMessages }
+      }
+      return {
+        ...current,
+        messages: [...current.messages, nextMsg],
+      }
+    })
+  }
+
   private saveSession(projectRoot: string, session: DiskSessionJson): void {
-    writeFileAtomic(this.sessionJsonPath(projectRoot), JSON.stringify(session, null, 2))
+    const sanitized = sanitizeSessionForPersistence(session)
+    writeFileAtomic(this.sessionJsonPath(projectRoot), JSON.stringify(sanitized, null, 2))
   }
 
   private validateExplicitRootPath(rawPath: string): string {

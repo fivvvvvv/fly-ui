@@ -30,6 +30,7 @@ export const IPC_CHANNELS = {
   AGENT_START_BRIEF: 'agent:startBrief',
   AGENT_CONFIRM_BRIEF: 'agent:confirmBrief',
   AGENT_SEND_PROMPT: 'agent:sendPrompt',
+  AGENT_RETRY_RUN: 'agent:retryRun',
   AGENT_CANCEL_RUN: 'agent:cancelRun',
   AGENT_RESOLVE_PERMISSION: 'agent:resolvePermission',
   AGENT_GET_SESSION: 'agent:getSession',

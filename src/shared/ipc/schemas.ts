@@ -193,6 +193,7 @@ export const StartBriefInputSchema = z.object({
   targetMode: z.enum(['new', 'iterate']).default('new'),
   targetArtboardId: z.string().trim().min(1).optional(),
   targetLoc: z.string().trim().min(1).optional(),
+  resetCooldown: z.boolean().optional(),
 })
 
 export const ConfirmBriefInputSchema = z.object({
@@ -207,6 +208,7 @@ export const ConfirmBriefInputSchema = z.object({
   targetMode: z.enum(['new', 'iterate']).optional(),
   targetArtboardId: z.string().trim().min(1).optional(),
   targetLoc: z.string().trim().min(1).optional(),
+  resetCooldown: z.boolean().optional(),
 })
 
 export const SendPromptInputSchema = z.object({
@@ -220,6 +222,13 @@ export const SendPromptInputSchema = z.object({
   targetMode: z.enum(['new', 'iterate']).default('new'),
   targetArtboardId: z.string().trim().min(1).optional(),
   targetLoc: z.string().trim().min(1).optional(),
+  resetCooldown: z.boolean().optional(),
+})
+
+export const RetryRunInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  runId: z.string().trim().min(1).optional(),
+  routeId: z.string().trim().min(1).optional(),
 })
 
 export const GetSessionInputSchema = z.object({
@@ -327,6 +336,7 @@ export const SelectAreaForAiInputSchema = z.object({
   locs: z.array(z.string().trim().min(1)).max(100).optional(),
   regionSummary: RegionSummarySchema.optional(),
   instruction: z.string().trim().min(1).max(2000),
+  resetCooldown: z.boolean().optional(),
 })
 
 export const UpdateArtboardPositionInputSchema = z.object({
