@@ -280,6 +280,8 @@ async function main() {
 
   const cdpPort = await allocateFreePort()
   const useFastSkip = process.env.FLY_UI_LIVE_FAST_SKIP === '1'
+  const realInstall =
+    process.argv.includes('--real-install') || process.env.FLY_UI_LIVE_REAL_INSTALL === '1'
   const rawVariants = Number(process.env.FLY_UI_LIVE_VARIANTS || '1')
   const desiredVariants = rawVariants === 2 || rawVariants === 3 ? rawVariants : 1
   const prompt = process.env.FLY_UI_LIVE_PROMPT?.trim() || DEFAULT_NATURAL_PROMPT
@@ -350,15 +352,27 @@ async function main() {
     )
 
     const initialFlowCount = await mainCdp.eval(
-      `document.querySelectorAll('.msg-bubble, .phase-card, .brief-card').length`,
+      `document.querySelectorAll('.msg-user, [data-testid="run-trace-card"], .phase-capsule, [data-testid="brief-card"]').length`,
     )
     assert.equal(initialFlowCount, 0, 'New standalone project must start with zero residual messages')
+
+    // Ensure default Canvas Dock layout before simulating a normal user sending text
+    const initialLayout = await mainCdp.eval(
+      `document.querySelector('[data-testid="workbench-root"]')?.getAttribute('data-layout') || ''`,
+    )
+    if (initialLayout !== 'dock') {
+      await mainCdp.eval(`(() => {
+        const segs = Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn'));
+        segs[0]?.click();
+      })()`)
+      await sleep(150)
+    }
 
     // 2) Send a pure natural-language prompt (no internal/technical terms)
     if (useFastSkip) {
       await mainCdp.eval(`(() => {
-        const cb = document.querySelector('[data-testid="brief-fast-skip"]');
-        if (cb && !cb.checked) cb.click();
+        const btn = document.querySelector('[data-testid="composer-fast-skip-btn"]');
+        if (btn) btn.click();
       })()`)
       await sleep(100)
     }
@@ -367,15 +381,83 @@ async function main() {
     await sleep(100)
     await mainCdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
 
-    // 3) Wait for Stage 1 Design Brief & verify default artifactEngine is app-runtime (React)
+    const obsTelemetry = {
+      sawRunPill: false,
+      sawComposerProgress: false,
+      sawRunTrace: false,
+      sawThinkingStream: false,
+      sawSkeleton: false,
+    }
+
+    const inspectLiveObservability = async () =>
+      mainCdp.eval(`(() => {
+        const pill = document.querySelector('[data-testid="topbar-run-pill"]');
+        const strip = document.querySelector('[data-testid="composer-progress-strip"]');
+        const traceCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]'));
+        const thinking = document.querySelector('[data-testid="run-trace-thinking"]');
+        const skeletons = document.querySelectorAll('[data-testid="canvas-generating-skeleton"]');
+        const errPanel = document.querySelector('[data-testid="run-trace-error-panel"]');
+        const errCard = traceCards.find(el => el.getAttribute('data-status') === 'error');
+        const missingKey = document.querySelector('[data-testid="missing-key-guidance-card"]');
+        const briefConfirm = document.querySelector('[data-testid="brief-confirm-btn"]');
+        const nodes = Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]'));
+        const errDetail = errPanel
+          ? (errPanel.textContent || '').replace(/\\s+/g, ' ').trim()
+          : errCard
+            ? (errCard.textContent || '').replace(/\\s+/g, ' ').trim()
+            : missingKey
+              ? (missingKey.textContent || '').replace(/\\s+/g, ' ').trim()
+              : pill?.getAttribute('data-status') === 'error'
+                ? (pill.textContent || '').replace(/\\s+/g, ' ').trim()
+                : '';
+        return {
+          pillStatus: pill?.getAttribute('data-status') || '',
+          pillText: (pill?.textContent || '').replace(/\\s+/g, ' ').trim(),
+          stripText: (strip?.textContent || '').replace(/\\s+/g, ' ').trim(),
+          traceCount: traceCards.length,
+          hasThinking: Boolean(thinking),
+          skeletonCount: skeletons.length,
+          hasBriefConfirm: Boolean(briefConfirm),
+          artboardIds: nodes.map(n => n.getAttribute('data-testid').replace('artboard-node-', '')),
+          firstBadge: nodes[0]
+            ? (document.querySelector('[data-testid="artboard-tier-badge-' + nodes[0].getAttribute('data-testid').replace('artboard-node-', '') + '"]')?.textContent?.trim() || '')
+            : '',
+          errDetail,
+        };
+      })()`)
+
+    const recordObs = (snap) => {
+      if (snap.pillStatus) obsTelemetry.sawRunPill = true
+      if (snap.stripText) obsTelemetry.sawComposerProgress = true
+      if (snap.traceCount > 0) obsTelemetry.sawRunTrace = true
+      if (snap.hasThinking) obsTelemetry.sawThinkingStream = true
+      if (snap.skeletonCount > 0) obsTelemetry.sawSkeleton = true
+    }
+
+    // 3) Wait for Stage 1 Design Brief while asserting live observability & instant error detection
     if (!useFastSkip) {
-      console.log('Waiting for Stage 1 Design Brief...')
-      await waitFor(
-        mainCdp,
-        `Boolean(document.querySelector('[data-testid="brief-confirm-btn"]'))`,
-        90000,
-        'Stage 1 Design Brief confirmation card',
-      )
+      console.log('Waiting for Stage 1 Design Brief (observing Run Pill / Composer progress / Run Trace)...')
+      const stage1Deadline = Date.now() + 90000
+      let stage1LastLog = ''
+      let briefReady = false
+      while (Date.now() < stage1Deadline) {
+        const snap = await inspectLiveObservability()
+        recordObs(snap)
+        if (snap.errDetail) {
+          throw new Error(`Stage 1 failed immediately in UI (zero blind wait): ${snap.errDetail}`)
+        }
+        const progressLine = snap.stripText || snap.pillText
+        if (progressLine && progressLine !== stage1LastLog) {
+          stage1LastLog = progressLine
+          console.log('[STAGE1 LIVE]', progressLine)
+        }
+        if (snap.hasBriefConfirm) {
+          briefReady = true
+          break
+        }
+        await sleep(300)
+      }
+      assert.equal(briefReady, true, 'Timed out waiting for Stage 1 Design Brief confirmation card')
 
       const briefEngineState = await mainCdp.eval(`(() => {
         const btns = Array.from(document.querySelectorAll('[data-testid="brief-engine-control"] .seg-btn'));
@@ -415,7 +497,7 @@ async function main() {
       })()`)
     }
 
-    // 4) Wait for Stage 2 real LLM React Artboard generation (and abort loudly on Stage 2 error)
+    // 4) Wait for Stage 2 real LLM React Artboard generation (and abort immediately on UI error)
     const stage2TimeoutMs = Math.max(210000, desiredVariants * 150000)
     console.log(
       `Waiting for Stage 2 real LLM React Artboard generation (variants=${desiredVariants}, timeout=${stage2TimeoutMs}ms)...`,
@@ -424,36 +506,22 @@ async function main() {
     let genOutcome = null
     let lastProgressText = ''
     while (Date.now() < stage2Deadline) {
-      const poll = await mainCdp.eval(`(() => {
-        const nodes = Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]'));
-        if (nodes.length > 0) {
-          const id = nodes[0].getAttribute('data-testid').replace('artboard-node-', '');
-          const badge = document.querySelector('[data-testid="artboard-tier-badge-' + id + '"]')?.textContent?.trim() || '';
-          return { done: true, ok: true, id, badge };
-        }
-        const capsules = Array.from(document.querySelectorAll('.phase-capsule'));
-        const errCapsules = capsules.filter((el) => {
-          const hasErrBadge = Array.from(el.querySelectorAll('.phase-badge, .tag, span')).some(
-            (b) => (b.textContent || '').trim() === 'ERROR',
-          );
-          const txt = el.textContent || '';
-          return hasErrBadge || txt.includes('生成失败') || txt.includes('Stage 2 failed');
-        });
-        if (errCapsules.length > 0) {
-          return { done: true, ok: false, error: errCapsules.map((e) => (e.textContent || '').trim()).join(' | ') };
-        }
-        const lastCap = capsules.length > 0 ? (capsules[capsules.length - 1].textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 140) : '';
-        return { done: false, progress: lastCap };
-      })()`)
-      if (poll?.done) {
-        genOutcome = poll
+      const snap = await inspectLiveObservability()
+      recordObs(snap)
+      if (snap.artboardIds.length > 0) {
+        genOutcome = { done: true, ok: true, id: snap.artboardIds[0], badge: snap.firstBadge }
         break
       }
-      if (poll?.progress && poll.progress !== lastProgressText) {
-        lastProgressText = poll.progress
-        console.log('[STAGE2 PROGRESS]', lastProgressText)
+      if (snap.errDetail) {
+        genOutcome = { done: true, ok: false, error: snap.errDetail }
+        break
       }
-      await sleep(1000)
+      const prog = [snap.pillText, snap.stripText].filter(Boolean).join(' | ')
+      if (prog && prog !== lastProgressText) {
+        lastProgressText = prog
+        console.log('[STAGE2 LIVE]', lastProgressText)
+      }
+      await sleep(400)
     }
     if (!genOutcome) {
       throw new Error(`Timed out waiting for generated Artboard node or Stage 2 error (lastProgress="${lastProgressText}")`)
@@ -461,6 +529,21 @@ async function main() {
     if (!genOutcome.ok) {
       throw new Error(`Stage 2 generation failed in UI: ${genOutcome.error}`)
     }
+    console.log('[OBSERVABILITY TELEMETRY]', JSON.stringify(obsTelemetry))
+    assert.equal(
+      obsTelemetry.sawRunPill,
+      true,
+      'User must observe TopBar Run Pill during real generation flow',
+    )
+    assert.equal(
+      obsTelemetry.sawRunTrace,
+      true,
+      'User must observe Run Trace card in Design Flow feed during/after generation',
+    )
+    assert.ok(
+      obsTelemetry.sawComposerProgress || obsTelemetry.sawSkeleton,
+      'User must observe live Composer progress strip or Canvas Stage skeleton during generation',
+    )
     const genArtboardId = genOutcome.id
     console.log('[GENERATED ARTBOARD]', JSON.stringify(genOutcome))
     assert.ok(
@@ -586,8 +669,10 @@ async function main() {
 
     // 7) Select a static text node in Design Mode -> verify Direct Patch & byte-identical Undo
     const pickedTarget = await iframeCdp.eval(`(() => {
-      const candidates = Array.from(document.querySelectorAll('h1[data-fly-loc], h2[data-fly-loc], p[data-fly-loc], button[data-fly-loc]'));
-      const staticNode = candidates.find(el => el.getAttribute('data-fly-text-dynamic') !== 'true' && (el.textContent || '').trim().length > 0);
+      const candidates = Array.from(document.querySelectorAll('h1[data-fly-loc], h2[data-fly-loc], p[data-fly-loc], span[data-fly-loc], button[data-fly-loc]'));
+      const staticNode = candidates.find(
+        el => el.children.length === 0 && el.getAttribute('data-fly-text-dynamic') !== 'true' && (el.textContent || '').trim().length > 0,
+      );
       if (!staticNode) return null;
       staticNode.click();
       return { loc: staticNode.getAttribute('data-fly-loc'), tag: staticNode.tagName, text: (staticNode.textContent || '').trim() };
@@ -676,18 +761,26 @@ async function main() {
       `Iframe page errors: ${iframeCdp.pageErrors.join('; ')}`,
     )
 
-    // 9) Standalone React project build + preview + real browser render verification outside Fly-UI
-    console.log('Verifying generated React project builds and runs standalone outside Fly-UI...')
+    // 9) Standalone React project typecheck + build + vite dev + preview + real browser render verification outside Fly-UI
+    console.log(
+      `Verifying generated React project typecheck/build/dev/preview standalone outside Fly-UI (realInstall=${realInstall})...`,
+    )
     const standaloneRes = await verifyStandaloneReactArtboard({
       artboardDir,
       repoRoot: REPO_ROOT,
       cdpPort,
       mainCdp,
       verifyInteractiveButton: true,
+      verifyTypecheck: true,
+      verifyDev: true,
+      realInstall,
       minRootTextLength: 20,
     })
     console.log('[STANDALONE REACT]', JSON.stringify(standaloneRes))
     assert.ok(standaloneRes.ok)
+    assert.equal(standaloneRes.typecheckOk, true, 'Standalone generated React project must pass tsc --noEmit')
+    assert.ok(standaloneRes.devUrl, 'Standalone generated React project must start vite dev server')
+    assert.equal(standaloneRes.devDomStats?.brokenImgs, 0, 'Standalone vite dev must render zero broken images')
 
     console.log('LIVE USER FLOW VERIFICATION PASSED!')
   } catch (err) {
