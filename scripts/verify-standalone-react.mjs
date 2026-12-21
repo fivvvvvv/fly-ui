@@ -3,12 +3,16 @@ import { spawn } from 'node:child_process'
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -530,7 +534,8 @@ export async function verifyStandaloneReactArtboard(options) {
   const referencedLocalAssets = extractReferencedLocalAssets(textFiles)
 
   // 2) Copy to isolated temp directory & install/link dependencies
-  const tempRoot = mkdtempSync(join(tmpdir(), 'fly-ui-standalone-react-'))
+  const rawTempRoot = mkdtempSync(join(tmpdir(), 'fly-ui-standalone-react-'))
+  const tempRoot = typeof realpathSync.native === 'function' ? realpathSync.native(rawTempRoot) : rawTempRoot
   const workDir = join(tempRoot, 'app')
   cpSync(artboardDir, workDir, {
     recursive: true,
@@ -758,10 +763,31 @@ export async function verifyStandaloneReactArtboard(options) {
   } finally {
     await stopChildProcess(previewProc)
     await stopChildProcess(devProc)
+    // CRITICAL (Windows NTFS): Detach any symlink/junction node_modules BEFORE recursive rmSync
+    // so Node/Electron on win32 can never traverse the junction and wipe the host repo node_modules.
+    const workNodeModules = join(workDir, 'node_modules')
+    let safeToRecursiveDelete = true
     try {
-      rmSync(tempRoot, { recursive: true, force: true })
+      const linkStat = lstatSync(workNodeModules)
+      if (linkStat.isSymbolicLink()) {
+        try {
+          unlinkSync(workNodeModules)
+        } catch {
+          rmdirSync(workNodeModules)
+        }
+        if (existsSync(workNodeModules)) {
+          safeToRecursiveDelete = false
+        }
+      }
     } catch {
-      // ignore temp cleanup errors
+      // workNodeModules does not exist or was never created
+    }
+    if (safeToRecursiveDelete) {
+      try {
+        rmSync(tempRoot, { recursive: true, force: true })
+      } catch {
+        // ignore temp cleanup errors
+      }
     }
   }
 }
