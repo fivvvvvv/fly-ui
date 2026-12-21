@@ -8,6 +8,10 @@ const SECRET_REGEX_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
       /((?:x-api-key|x-goog-api-key|api[_-]?key|authorization|access[_-]?token|secret)\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{6,}/gi,
     replacement: '$1[REDACTED]',
   },
+  {
+    pattern: /([?&](?:key|api_key|apikey|token|access_token)=)[^&\s"'<>]+/gi,
+    replacement: '$1[REDACTED]',
+  },
 ]
 
 export function sanitizeDiagnosticText(

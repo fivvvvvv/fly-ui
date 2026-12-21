@@ -3058,6 +3058,32 @@ async function run() {
       false,
       'Error diagnostic panel must never leak raw API keys or Bearer secrets',
     )
+    // Verify Copy Diagnostics button works and triggers feedback toast
+    await cdp.eval(`document.querySelector('[data-testid="run-trace-copy-btn"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('.toast.show')?.textContent?.trim())`,
+      3000,
+      'Copy diagnostics button produced toast confirmation',
+    )
+    // Verify TopBar Run Pill remains visible even when Snapshot Filmstrip is open (hiding Composer in Dock)
+    await cdp.eval(`(() => {
+      const histBtn = document.querySelector('[data-testid^="history-btn-"]');
+      if (histBtn) histBtn.click();
+    })()`)
+    await sleep(150)
+    const pillVisibleWithFilmstrip = await cdp.eval(`(() => {
+      const pill = document.querySelector('[data-testid="topbar-run-pill"]');
+      if (!pill) return false;
+      const r = pill.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    })()`)
+    assert.equal(pillVisibleWithFilmstrip, true, 'TopBar Run Pill must remain visible when Filmstrip is open')
+    await cdp.eval(`(() => {
+      const histBtn = document.querySelector('[data-testid^="history-btn-"]');
+      if (histBtn) histBtn.click();
+    })()`)
+    await sleep(120)
     // Click Retry button -> immediately clears 60s cooldown and succeeds on 2nd attempt
     await cdp.eval(`document.querySelector('[data-testid="run-trace-retry-btn"]').click()`)
     await waitForCondition(

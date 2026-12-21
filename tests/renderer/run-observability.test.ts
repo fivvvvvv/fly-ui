@@ -575,4 +575,37 @@ describe('Obs T3 (#24) — Agent & Workbench Store Race Safety, Run Trace & Cros
     expect(useAgentStore.getState().isGenerating).toBe(true)
     expect(useAgentStore.getState().activeRunId).toBe('run-retried')
   })
+
+  it('ignores stale sendPrompt IPC resolve after loadSession switches to another project', async () => {
+    let resolveStale!: (v: { runId: string }) => void
+    ;(globalThis as unknown as { window: unknown }).window = {
+      flyApi: {
+        agent: {
+          sendPrompt: vi.fn(
+            () =>
+              new Promise<{ runId: string }>((resolve) => {
+                resolveStale = resolve
+              }),
+          ),
+          getSession: vi.fn(async () => ({
+            schemaVersion: 1 as const,
+            projectId: 'proj-other',
+            activeSkillSlug: 'superdesign',
+            briefDraft: null,
+            updatedAt: '2026-12-20T10:00:00.000Z',
+            messages: [],
+          })),
+        },
+      },
+    }
+
+    const staleCall = useAgentStore.getState().sendPrompt('proj-obs', 'Old project prompt', true)
+    await useAgentStore.getState().loadSession('proj-other')
+    resolveStale({ runId: 'run-from-old-project' })
+    await staleCall
+
+    expect(useAgentStore.getState().messages).toHaveLength(0)
+    expect(useAgentStore.getState().isGenerating).toBe(false)
+    expect(useAgentStore.getState().activeRunId).toBeNull()
+  })
 })

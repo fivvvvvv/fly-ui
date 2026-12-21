@@ -220,7 +220,7 @@ export class RunTraceRecorder {
       ...(isFinished ? { finishedAt: nowIso, durationMs } : { durationMs }),
       ...(opts?.diagnostics ? { diagnostics: opts.diagnostics } : {}),
       ...(opts?.brief ? { brief: opts.brief } : {}),
-      ...(this.retryPayload ? { retryPayload: this.retryPayload } : {}),
+      ...(isFinished && this.retryPayload ? { retryPayload: this.retryPayload } : {}),
     }
   }
 }

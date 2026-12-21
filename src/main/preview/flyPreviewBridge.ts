@@ -69,8 +69,10 @@ export function buildPreviewBridgeScript(artboardId: string): string {
   var lastReportedErrorAt = 0;
 
   function isZhUi() {
-    var docLang = (document.documentElement && document.documentElement.getAttribute('lang')) || '';
-    if (/^zh/i.test(docLang)) return true;
+    var docLang = ((document.documentElement && document.documentElement.getAttribute('lang')) || '').trim();
+    if (docLang) {
+      return /^zh/i.test(docLang);
+    }
     var navLang = (window.navigator && window.navigator.language) || '';
     return /^zh/i.test(navLang);
   }

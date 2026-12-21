@@ -336,6 +336,10 @@ function buildCompileErrorHtml(artboardId: string, message: string, sourceFile?:
     message,
     ...(sourceFile ? { sourceFile } : {}),
   })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
   const rawHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>

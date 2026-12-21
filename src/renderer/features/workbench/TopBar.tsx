@@ -92,12 +92,24 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const isMac = isMacPlatform(platform)
 
   useEffect(() => {
-    if (!isGenerating && !lastCompletedAt) return
-    setNowMs(Date.now())
-    const timer = setInterval(() => {
+    if (isGenerating) {
       setNowMs(Date.now())
-    }, 1000)
-    return () => clearInterval(timer)
+      const timer = setInterval(() => {
+        setNowMs(Date.now())
+      }, 1000)
+      return () => clearInterval(timer)
+    }
+    if (lastCompletedAt) {
+      const now = Date.now()
+      const remainingMs = lastCompletedAt + 12_500 - now
+      if (remainingMs <= 0) return
+      setNowMs(now)
+      const timer = setTimeout(() => {
+        setNowMs(Date.now())
+      }, remainingMs)
+      return () => clearTimeout(timer)
+    }
+    return undefined
   }, [isGenerating, lastCompletedAt])
 
   const runPill = deriveRunPillSummary({

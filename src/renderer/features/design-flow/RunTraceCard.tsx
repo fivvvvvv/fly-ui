@@ -98,7 +98,24 @@ export const RunTraceCard: React.FC<RunTraceCardProps> = ({ message, isFocused =
     typeof trace?.durationMs === 'number' && trace.durationMs >= 0
       ? formatElapsedCompact(trace.durationMs)
       : undefined
-  const canRetry = Boolean(currentProject && (isError || isCancelled))
+  const thinkingDurationLabel = (() => {
+    if (!trace?.thinkingStartedAt) return undefined
+    const startMs = Date.parse(trace.thinkingStartedAt)
+    const endIso = trace.thinkingFinishedAt ?? trace.finishedAt
+    const endMs = endIso ? Date.parse(endIso) : Number.NaN
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return undefined
+    return formatElapsedCompact(endMs - startMs)
+  })()
+  const hasRetryContext = Boolean(
+    trace?.retryPayload ||
+      (message.runId && !message.runId.startsWith('err-')),
+  )
+  const canRetry = Boolean(
+    currentProject &&
+      (isError || isCancelled) &&
+      diagnostics?.retryable !== false &&
+      hasRetryContext,
+  )
   const isRetryingThis = Boolean(
     retryingRunId && (retryingRunId === message.runId || retryingRunId === 'latest'),
   )
@@ -221,6 +238,7 @@ export const RunTraceCard: React.FC<RunTraceCardProps> = ({ message, isFocused =
                 </span>
                 <span className="run-trace-thinking-meta tabular">
                   <span>{t('run_trace_thinking_chars', { count: thinkingText.length })}</span>
+                  {thinkingDurationLabel && <span>· {thinkingDurationLabel}</span>}
                   {thinkingOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                 </span>
               </button>

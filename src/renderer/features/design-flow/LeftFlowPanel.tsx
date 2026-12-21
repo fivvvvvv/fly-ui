@@ -34,6 +34,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const { t, i18n } = useTranslation()
   const feedRef = useRef<HTMLDivElement>(null)
   const nearBottomRef = useRef(true)
+  const lastHandledScrollSeqRef = useRef(0)
 
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
@@ -67,29 +68,41 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   useEffect(() => {
     const feed = feedRef.current
     if (!feed || !scrollSignal) return
-    const forceScroll = flowScrollRequestSeq > 0
-    if (!nearBottomRef.current && !forceScroll) return
+    const isExplicitReveal = flowScrollRequestSeq !== lastHandledScrollSeqRef.current
+    if (isExplicitReveal) {
+      lastHandledScrollSeqRef.current = flowScrollRequestSeq
+    }
+    if (!nearBottomRef.current && !isExplicitReveal) return
 
     const rafId = requestAnimationFrame(() => {
       const container = feedRef.current
       if (!container) return
-      if (flowFocusTarget === 'brief') {
-        const briefEl = container.querySelector('[data-testid="brief-card"]')
-        if (briefEl instanceof HTMLElement) {
-          briefEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-          return
+      if (isExplicitReveal) {
+        if (flowFocusTarget === 'permission') {
+          const permEl = container.querySelector('[data-testid^="permission-prompt-card-"]')
+          if (permEl instanceof HTMLElement) {
+            permEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            return
+          }
         }
-      }
-      if (focusedRunId) {
-        const target = container.querySelector(`[data-run-id="${CSS.escape(focusedRunId)}"]`)
-        if (target instanceof HTMLElement) {
-          target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-          return
+        if (flowFocusTarget === 'brief') {
+          const briefEl = container.querySelector('[data-testid="brief-card"]')
+          if (briefEl instanceof HTMLElement) {
+            briefEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            return
+          }
+        }
+        if (focusedRunId) {
+          const target = container.querySelector(`[data-run-id="${CSS.escape(focusedRunId)}"]`)
+          if (target instanceof HTMLElement) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            return
+          }
         }
       }
       container.scrollTo({
         top: container.scrollHeight,
-        behavior: forceScroll ? 'smooth' : 'auto',
+        behavior: isExplicitReveal ? 'smooth' : 'auto',
       })
     })
     return () => cancelAnimationFrame(rafId)

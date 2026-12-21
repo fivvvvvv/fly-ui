@@ -48,6 +48,18 @@ export interface BuiltInAgentProviderDeps {
   emitEvent?: (event: AgentStreamEvent) => void
 }
 
+function stripHeavyAttachmentData(payload: AgentRunRetryPayload): AgentRunRetryPayload {
+  if (!payload.attachments || payload.attachments.length === 0) {
+    return payload
+  }
+  return {
+    ...payload,
+    attachments: payload.attachments.map(({ dataBase64: _drop, ...rest }) => rest),
+  }
+}
+
+const MAX_IN_MEMORY_RETRY_PAYLOADS = 30
+
 export class BuiltInAgentProvider implements IAgentExecutionProvider {
   readonly capabilities: AgentProviderCapabilities = {
     id: 'builtin',
@@ -196,13 +208,18 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     const controller = new AbortController()
     this.activeControllers.set(runId, controller)
     this.runRetryPayloads.set(runId, retryPayload)
+    if (this.runRetryPayloads.size > MAX_IN_MEMORY_RETRY_PAYLOADS) {
+      const oldestKey = this.runRetryPayloads.keys().next().value
+      if (oldestKey) this.runRetryPayloads.delete(oldestKey)
+    }
     this.deps.onRunProjectBound?.(runId, projectId)
+    const lightweightRetryPayload = stripHeavyAttachmentData(retryPayload)
 
     const recorder = new RunTraceRecorder({
       runId,
       stage: initialStage,
       emit: (ev) => this.emit(ev),
-      retryPayload,
+      retryPayload: lightweightRetryPayload,
     })
 
     void (async () => {
@@ -230,10 +247,18 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
                 ...err.trace,
                 status: 'error' as const,
                 diagnostics,
-                retryPayload,
+                retryPayload: lightweightRetryPayload,
                 thinking: sanitizeDiagnosticText(err.trace.thinking, secrets, 32_768),
               }
             : recorder.snapshot('error', { diagnostics, finished: true })
+
+        baseTrace.steps = baseTrace.steps.map((st) => ({
+          ...st,
+          title: sanitizeDiagnosticText(st.title, secrets, 300),
+          ...(st.titleEn ? { titleEn: sanitizeDiagnosticText(st.titleEn, secrets, 300) } : {}),
+          ...(st.detail ? { detail: sanitizeDiagnosticText(st.detail, secrets, 300) } : {}),
+          ...(st.detailEn ? { detailEn: sanitizeDiagnosticText(st.detailEn, secrets, 300) } : {}),
+        }))
 
         if (!baseTrace.steps.some((st) => st.status === 'error')) {
           baseTrace.steps = [
@@ -497,8 +522,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       if (params.runId) {
         payload = messages.find((m) => m.runId === params.runId && m.runTrace?.retryPayload)?.runTrace
           ?.retryPayload
-      }
-      if (!payload) {
+      } else {
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           if (messages[i].runTrace?.retryPayload) {
             payload = messages[i].runTrace!.retryPayload

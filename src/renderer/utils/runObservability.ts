@@ -46,10 +46,15 @@ export function formatElapsedCompact(ms: number): string {
 
 export function sanitizeClientDiagnosticText(raw: string): string {
   return raw
-    .replace(/\bBearer\s+[A-Za-z0-9._\-/+]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{8,}\b/gi, '[REDACTED_KEY]')
-    .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, '[REDACTED_KEY]')
-    .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-ant-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{12,}\b/g, '[REDACTED]')
+    .replace(
+      /((?:x-api-key|x-goog-api-key|api[_-]?key|authorization|access[_-]?token|secret)\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{6,}/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&\s"'<>]+/gi, '$1[REDACTED]')
 }
 
 export function formatDiagnosticsClipboardText(

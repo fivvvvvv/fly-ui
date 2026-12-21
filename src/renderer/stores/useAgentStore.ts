@@ -458,6 +458,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   },
 
   sendPrompt: async (projectId, prompt, cdpAudit) => {
+    const startSeq = sessionLoadSeq
     const { attachments, fastSkip, targetMode } = get()
     const activeArtboardId = useProjectStore.getState().activeArtboardId ?? undefined
     const effectiveTargetMode =
@@ -490,6 +491,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           : {}),
       })
     } catch (err) {
+      if (startSeq !== sessionLoadSeq) return ''
       const { item, displayText } = buildClientErrorMessage({
         id: `err-send-${Date.now()}`,
         stage: 'stage1_brief',
@@ -511,6 +513,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return ''
     }
 
+    if (startSeq !== sessionLoadSeq) return res.runId
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
       // Preserve draftText and attachment chips when no AI model/key is configured
       set({ isGenerating: false, activeRunId: null, activeRunTrace: null, activeTargetMode: null })
@@ -574,6 +577,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   },
 
   confirmBrief: async (projectId) => {
+    const startSeq = sessionLoadSeq
     const b = get().briefDraft
     if (!b) return ''
     const targetMode = b.targetMode ?? get().targetMode
@@ -607,6 +611,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           : {}),
       })
     } catch (err) {
+      if (startSeq !== sessionLoadSeq) return ''
       const { item, displayText } = buildClientErrorMessage({
         id: `err-confirm-${Date.now()}`,
         stage: 'stage2_generate',
@@ -629,6 +634,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return ''
     }
 
+    if (startSeq !== sessionLoadSeq) return res.runId
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
       set({
         isGenerating: false,
@@ -670,6 +676,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   },
 
   retryRun: async (projectId, runId, routeId) => {
+    const startSeq = sessionLoadSeq
     set({ retryingRunId: runId ?? 'latest' })
     let res: { runId: string; code?: string; cooldownCleared?: boolean }
     try {
@@ -679,6 +686,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         ...(routeId ? { routeId } : {}),
       })
     } catch (err) {
+      if (startSeq !== sessionLoadSeq) return { runId: '' }
       const { item, displayText } = buildClientErrorMessage({
         id: `err-retry-${Date.now()}`,
         stage: 'stage2_generate',
@@ -700,6 +708,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return { runId: '' }
     }
 
+    if (startSeq !== sessionLoadSeq) return res
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
       set({ retryingRunId: null, isGenerating: false, activeRunId: null, activeRunTrace: null })
       useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))
@@ -740,6 +749,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   },
 
   runScopedEdit: async (projectId, artboardId, loc, instruction, options) => {
+    const startSeq = sessionLoadSeq
     const locs = options?.locs && options.locs.length > 0 ? options.locs : undefined
     const regionSummary = options?.regionSummary
     let res: { runId: string; code?: string }
@@ -753,6 +763,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         instruction,
       })
     } catch (err) {
+      if (startSeq !== sessionLoadSeq) return { runId: '' }
       const { item, displayText } = buildClientErrorMessage({
         id: `err-scoped-${Date.now()}`,
         stage: 'scoped_iteration',
@@ -774,6 +785,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return { runId: '', code: item.errorCode }
     }
 
+    if (startSeq !== sessionLoadSeq) return res
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
       set({ isGenerating: false, activeRunId: null, activeRunTrace: null, activeTargetMode: null })
       useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))

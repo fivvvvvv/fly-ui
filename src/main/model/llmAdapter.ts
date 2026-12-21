@@ -1311,12 +1311,16 @@ async function parseGeminiStream(
     }
 
     if (chunk.error) {
+      const isAuth = chunk.error.code === 401 || chunk.error.code === 403
+      const isRate = chunk.error.code === 429
+      const isServer = chunk.error.code !== undefined && chunk.error.code >= 500
       throw new ModelAdapterError(
         chunk.error.message ?? `Gemini stream error (${chunk.error.status ?? chunk.error.code ?? 'unknown'})`,
         {
-          kind: chunk.error.code === 401 || chunk.error.code === 403 ? 'auth' : chunk.error.code === 429 ? 'rate_limit' : 'server_error',
+          kind: isAuth ? 'auth' : isRate ? 'rate_limit' : 'server_error',
           statusCode: chunk.error.code,
-          retryable: chunk.error.code === 429 || (chunk.error.code !== undefined && chunk.error.code >= 500),
+          retryable: isRate || isServer,
+          tripsCircuitBreaker: isAuth || isRate || isServer,
         },
       )
     }
