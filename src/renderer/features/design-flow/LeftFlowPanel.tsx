@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { KeyRound, ShieldAlert, X } from 'lucide-react'
 import type {
@@ -11,6 +11,7 @@ import { useAgentStore } from '../../stores/useAgentStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
 import { buildVariantTreeOrder } from '../canvas/variantTreeGeometry'
+import { RunTraceCard } from './RunTraceCard'
 import {
   type BriefControlUpdateResult,
   computeBriefControlUpdate,
@@ -31,10 +32,16 @@ const BRIEF_PALETTES = [
 
 export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard }) => {
   const { t, i18n } = useTranslation()
+  const feedRef = useRef<HTMLDivElement>(null)
+  const nearBottomRef = useRef(true)
+
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
   const setLeftDrawerOpen = useWorkbenchStore((s) => s.setLeftDrawerOpen)
   const setSetupModalOpen = useWorkbenchStore((s) => s.setSetupModalOpen)
+  const flowScrollRequestSeq = useWorkbenchStore((s) => s.flowScrollRequestSeq)
+  const focusedRunId = useWorkbenchStore((s) => s.focusedRunId)
+  const flowFocusTarget = useWorkbenchStore((s) => s.flowFocusTarget)
 
   const currentProject = useProjectStore((s) => s.currentProject)
   const artboards = useProjectStore((s) => s.artboards)
@@ -42,6 +49,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const updateProjectTokens = useProjectStore((s) => s.updateProjectTokens)
 
   const messages = useAgentStore((s) => s.messages)
+  const activeRunTrace = useAgentStore((s) => s.activeRunTrace)
   const briefDraft = useAgentStore((s) => s.briefDraft)
   const fastSkip = useAgentStore((s) => s.fastSkip)
   const isGenerating = useAgentStore((s) => s.isGenerating)
@@ -51,6 +59,41 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
   const setFastSkip = useAgentStore((s) => s.setFastSkip)
   const confirmBrief = useAgentStore((s) => s.confirmBrief)
   const resolvePermission = useAgentStore((s) => s.resolvePermission)
+
+  const activeThinkingLen = activeRunTrace?.thinking.length ?? 0
+  const activeStepsCount = activeRunTrace?.steps.length ?? 0
+  const scrollSignal = `${messages.length}:${activeThinkingLen}:${activeStepsCount}:${briefDraft?.id ?? ''}:${pendingPermissions.length}:${flowScrollRequestSeq}`
+
+  useEffect(() => {
+    const feed = feedRef.current
+    if (!feed || !scrollSignal) return
+    const forceScroll = flowScrollRequestSeq > 0
+    if (!nearBottomRef.current && !forceScroll) return
+
+    const rafId = requestAnimationFrame(() => {
+      const container = feedRef.current
+      if (!container) return
+      if (flowFocusTarget === 'brief') {
+        const briefEl = container.querySelector('[data-testid="brief-card"]')
+        if (briefEl instanceof HTMLElement) {
+          briefEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+          return
+        }
+      }
+      if (focusedRunId) {
+        const target = container.querySelector(`[data-run-id="${CSS.escape(focusedRunId)}"]`)
+        if (target instanceof HTMLElement) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+          return
+        }
+      }
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: forceScroll ? 'smooth' : 'auto',
+      })
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [scrollSignal, flowScrollRequestSeq, focusedRunId, flowFocusTarget])
 
   const getOperationLabel = (kind: PermissionOperationKind): string => {
     switch (kind) {
@@ -191,7 +234,15 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
       </div>
 
       {/* Design Flow Feed */}
-      <div className="flow-feed">
+      <div
+        ref={feedRef}
+        className="flow-feed"
+        data-testid="flow-feed"
+        onScroll={(e) => {
+          const el = e.currentTarget
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 56
+        }}
+      >
         {messages.length === 0 && !briefDraft && pendingPermissions.length === 0 ? (
           <div
             style={{
@@ -250,31 +301,11 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
           }
 
           return (
-            <div key={m.id} className="phase-capsule">
-              <div className="phase-head">
-                <div className="phase-head-left">
-                  <span className="status-dot" />
-                  <span className="phase-title">
-                    {isZh ? m.text : (m.textEn ?? m.text)}
-                  </span>
-                </div>
-                <span className="phase-badge">
-                  {m.role === 'failover' ? t('failover_tag') : (m.badge ?? 'DONE')}
-                </span>
-              </div>
-              {m.steps && (
-                <div className="phase-body">
-                  {m.steps.map((st) => (
-                    <div key={st.id} className="phase-step">
-                      <span>{isZh ? st.title : (st.titleEn ?? st.title)}</span>
-                      <span className="tabular" style={{ color: 'var(--text-muted)' }}>
-                        {st.durationLabel}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <RunTraceCard
+              key={m.id}
+              message={m}
+              isFocused={Boolean(focusedRunId && m.runId === focusedRunId)}
+            />
           )
         })}
 
@@ -455,7 +486,7 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
                 className="primary-btn"
                 disabled={isGenerating}
                 onClick={() => {
-                  if (currentProject) confirmBrief(currentProject.id).catch(() => {})
+                  if (currentProject) void confirmBrief(currentProject.id)
                 }}
                 data-testid="brief-confirm-btn"
               >

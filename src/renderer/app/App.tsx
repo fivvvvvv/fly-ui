@@ -58,6 +58,9 @@ export const App: React.FC = () => {
   const setIsPanning = useCanvasStore((s) => s.setIsPanning)
 
   const handleStreamEvent = useAgentStore((s) => s.handleStreamEvent)
+  const syncFastSkipPreference = useAgentStore((s) => s.syncFastSkipPreference)
+  const lastIteratedArtboardId = useAgentStore((s) => s.lastIteratedArtboardId)
+  const lastIteratedSeq = useAgentStore((s) => s.lastIteratedSeq)
 
   const runFitStage = useCallback(() => {
     const vp = stageViewportRef.current
@@ -184,6 +187,7 @@ export const App: React.FC = () => {
       if (!mounted) return
       setLayout(config.preferences.layout)
       setSplitLeftWidth(config.preferences.splitLeftWidth)
+      syncFastSkipPreference(Boolean(config.preferences.fastSkip))
       await loadInitialProject()
       requestAnimationFrame(() => runFitStage())
     })().catch((err) => {
@@ -205,7 +209,17 @@ export const App: React.FC = () => {
     runFitStage,
     setLayout,
     setSplitLeftWidth,
+    syncFastSkipPreference,
   ])
+
+  // Focus iterated Artboard upon completion so updates are immediately observable
+  useEffect(() => {
+    if (lastIteratedSeq > 0 && lastIteratedArtboardId && layout !== 'focus') {
+      const timer = setTimeout(() => focusArtboard(lastIteratedArtboardId), 120)
+      return () => clearTimeout(timer)
+    }
+    return undefined
+  }, [focusArtboard, lastIteratedArtboardId, lastIteratedSeq, layout])
 
   // Re-fit when switching back to Canvas Stage unless explicitly jumping to a specific Artboard
   useEffect(() => {

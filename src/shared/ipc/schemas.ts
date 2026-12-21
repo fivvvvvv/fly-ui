@@ -422,6 +422,7 @@ export const SetPreferencesInputSchema = z.object({
   companionSpecies: z.enum(COMPANION_SPECIES).optional(),
   cdpAuditEnabled: z.boolean().optional(),
   trustMode: z.boolean().optional(),
+  fastSkip: z.boolean().optional(),
   pythonMirrorUrl: z
     .string()
     .trim()
