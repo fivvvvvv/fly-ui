@@ -2,6 +2,9 @@ import { create } from 'zustand'
 import { ERROR_CODES } from '@shared/constants/workbench'
 import type {
   AgentPhaseStep,
+  AgentRunDiagnostics,
+  AgentRunStage,
+  AgentRunTrace,
   AgentStreamEvent,
   AgentStreamFailoverMeta,
   DesignBriefDraft,
@@ -18,6 +21,7 @@ import {
 } from '@shared/utils/agentPermissions'
 import i18n from '../i18n'
 import { useProjectStore } from './useProjectStore'
+import { useSettingsStore } from './useSettingsStore'
 import { useWorkbenchStore } from './useWorkbenchStore'
 
 export interface PromptAttachmentChip {
@@ -30,6 +34,7 @@ export interface PromptAttachmentChip {
 
 export interface ChatFeedItem {
   id: string
+  runId?: string
   role: 'user' | 'phase' | 'system' | 'failover' | 'permission' | 'missing_key'
   text: string
   textEn?: string
@@ -45,6 +50,10 @@ export interface ChatFeedItem {
     decision?: PermissionDecision
   }
   errorCode?: string
+  diagnostics?: AgentRunDiagnostics
+  runTrace?: AgentRunTrace
+  brief?: DesignBriefDraft
+  isLiveTrace?: boolean
 }
 
 function toAttachmentInput(chip: PromptAttachmentChip): PromptAttachmentInput {
@@ -67,6 +76,180 @@ function toAttachmentInput(chip: PromptAttachmentChip): PromptAttachmentInput {
   }
 }
 
+const MAX_SETTLED_RUN_IDS = 120
+const settledRunIds = new Set<string>()
+const seenStreamRunIds = new Set<string>()
+
+function markRunSettled(runId: string | undefined): void {
+  if (!runId) return
+  settledRunIds.add(runId)
+  if (settledRunIds.size > MAX_SETTLED_RUN_IDS) {
+    const oldest = settledRunIds.values().next().value
+    if (oldest) settledRunIds.delete(oldest)
+  }
+}
+
+function markRunStreamSeen(runId: string | undefined): void {
+  if (!runId) return
+  seenStreamRunIds.add(runId)
+  if (seenStreamRunIds.size > MAX_SETTLED_RUN_IDS) {
+    const oldest = seenStreamRunIds.values().next().value
+    if (oldest) seenStreamRunIds.delete(oldest)
+  }
+}
+
+function mergeRunTraceFromEvent(
+  prev: AgentRunTrace | undefined,
+  ev: AgentStreamEvent,
+  nextStatus?: AgentRunTrace['status'],
+): AgentRunTrace {
+  const nowIso = new Date().toISOString()
+  const base: AgentRunTrace = prev
+    ? { ...prev }
+    : {
+        runId: ev.runId,
+        status: nextStatus ?? 'running',
+        stage: ev.stage ?? ev.trace?.stage ?? 'idle',
+        thinking: '',
+        thinkingBytes: 0,
+        steps: [],
+        startedAt: ev.trace?.startedAt ?? nowIso,
+      }
+
+  const incoming = ev.trace
+  let thinking = base.thinking
+  if (ev.type === 'thinking_delta' && ev.thinkingDelta) {
+    thinking += ev.thinkingDelta
+  } else if (incoming?.thinking && incoming.thinking.length >= thinking.length) {
+    thinking = incoming.thinking
+  }
+
+  const thinkingBytes = Math.max(
+    base.thinkingBytes,
+    ev.thinkingBytes ?? 0,
+    incoming?.thinkingBytes ?? 0,
+    thinking.length,
+  )
+
+  const hasNativeThinking =
+    Boolean(base.hasNativeThinking) ||
+    Boolean(incoming?.hasNativeThinking) ||
+    ev.type === 'thinking_delta' ||
+    thinking.trim().length > 0
+
+  const steps =
+    incoming?.steps && incoming.steps.length > 0
+      ? incoming.steps
+      : ev.steps && ev.steps.length > 0
+        ? ev.steps
+        : base.steps
+
+  const status = nextStatus ?? incoming?.status ?? base.status
+  const finishedAt =
+    incoming?.finishedAt ??
+    (status !== 'running' && status !== 'awaiting_permission'
+      ? (base.finishedAt ?? nowIso)
+      : base.finishedAt)
+  const durationMs =
+    incoming?.durationMs ??
+    (finishedAt
+      ? Math.max(0, Date.parse(finishedAt) - Date.parse(incoming?.startedAt ?? base.startedAt))
+      : undefined)
+
+  return {
+    ...base,
+    ...(incoming ?? {}),
+    runId: ev.runId,
+    status,
+    stage: ev.stage ?? incoming?.stage ?? base.stage,
+    routeMeta: ev.routeMeta ?? incoming?.routeMeta ?? base.routeMeta,
+    thinking,
+    thinkingTruncated: incoming?.thinkingTruncated ?? base.thinkingTruncated,
+    thinkingBytes,
+    hasNativeThinking,
+    steps,
+    progress: ev.progress ?? incoming?.progress ?? base.progress,
+    diagnostics: ev.diagnostics ?? incoming?.diagnostics ?? base.diagnostics,
+    brief: ev.brief ?? incoming?.brief ?? base.brief,
+    startedAt: incoming?.startedAt ?? base.startedAt,
+    ...(finishedAt ? { finishedAt } : {}),
+    ...(typeof durationMs === 'number' && Number.isFinite(durationMs) ? { durationMs } : {}),
+  }
+}
+
+function upsertRunTraceMessage(
+  messages: ChatFeedItem[],
+  runId: string,
+  buildItem: (existing?: ChatFeedItem) => ChatFeedItem,
+): ChatFeedItem[] {
+  const idx = messages.findIndex(
+    (m) =>
+      m.role !== 'user' &&
+      m.role !== 'failover' &&
+      m.role !== 'permission' &&
+      (m.runId === runId || m.id === `trace-${runId}` || m.id === `phase-${runId}`),
+  )
+  if (idx >= 0) {
+    const next = [...messages]
+    next[idx] = buildItem(messages[idx])
+    return next
+  }
+  return [...messages, buildItem(undefined)]
+}
+
+function buildClientErrorMessage(params: {
+  id: string
+  runId?: string
+  stage: AgentRunStage
+  rawError: unknown
+  summaryPrefixZh: string
+  summaryPrefixEn: string
+}): { item: ChatFeedItem; displayText: string } {
+  const raw = params.rawError instanceof Error ? params.rawError.message : String(params.rawError)
+  const codeMatch = /\b(FLY_[A-Z0-9_]+|MODEL_[A-Z0-9_]+|STREAM_[A-Z0-9_]+)\b/.exec(raw)
+  const errorCode = codeMatch ? codeMatch[1] : undefined
+  const nowIso = new Date().toISOString()
+  const summaryZh = raw || params.summaryPrefixZh
+  const summaryEn = raw || params.summaryPrefixEn
+  const diagnostics: AgentRunDiagnostics = {
+    stage: params.stage,
+    ...(errorCode ? { errorCode } : {}),
+    summary: summaryZh,
+    summaryEn,
+    rawExcerpt: raw.slice(0, 600),
+    retryable: false,
+    occurredAt: nowIso,
+  }
+  const runTrace: AgentRunTrace = {
+    runId: params.runId ?? params.id,
+    status: 'error',
+    stage: params.stage,
+    thinking: '',
+    thinkingBytes: 0,
+    hasNativeThinking: false,
+    steps: [],
+    startedAt: nowIso,
+    finishedAt: nowIso,
+    durationMs: 0,
+    diagnostics,
+  }
+  return {
+    item: {
+      id: params.id,
+      runId: runTrace.runId,
+      role: 'system',
+      text: summaryZh,
+      textEn: summaryEn,
+      badge: 'ERROR',
+      errorCode,
+      diagnostics,
+      runTrace,
+      isLiveTrace: false,
+    },
+    displayText: i18n.language === 'en' ? summaryEn : summaryZh,
+  }
+}
+
 interface AgentState {
   draftText: string
   attachments: PromptAttachmentChip[]
@@ -76,6 +259,15 @@ interface AgentState {
   fastSkip: boolean
   targetMode: 'new' | 'iterate'
   activeRunId: string | null
+  activeRunTrace: AgentRunTrace | null
+  liveStatusMessage: string
+  liveStatusMessageEn: string
+  activeTargetMode: 'new' | 'iterate' | 'scoped' | null
+  expectedVariantCount: number
+  lastCompletedAt: number | null
+  lastIteratedArtboardId: string | null
+  lastIteratedSeq: number
+  retryingRunId: string | null
   isGenerating: boolean
   cdpCapsuleOpen: boolean
   pendingPermissions: PermissionPromptRequest[]
@@ -89,11 +281,17 @@ interface AgentState {
   clearComposer: () => void
   setBriefDraft: (patch: Partial<DesignBriefDraft>) => void
   setFastSkip: (fastSkip: boolean) => void
+  syncFastSkipPreference: (fastSkip: boolean) => void
   setTargetMode: (mode: 'new' | 'iterate') => void
   toggleCdpCapsule: () => void
   loadSession: (projectId: string) => Promise<void>
   sendPrompt: (projectId: string, prompt: string, cdpAudit: boolean) => Promise<string>
   confirmBrief: (projectId: string) => Promise<string>
+  retryRun: (
+    projectId: string,
+    runId?: string,
+    routeId?: string,
+  ) => Promise<{ runId: string; code?: string; cooldownCleared?: boolean }>
   runScopedEdit: (
     projectId: string,
     artboardId: string,
@@ -125,6 +323,15 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   fastSkip: false,
   targetMode: 'new',
   activeRunId: null,
+  activeRunTrace: null,
+  liveStatusMessage: '',
+  liveStatusMessageEn: '',
+  activeTargetMode: null,
+  expectedVariantCount: 1,
+  lastCompletedAt: null,
+  lastIteratedArtboardId: null,
+  lastIteratedSeq: 0,
+  retryingRunId: null,
   isGenerating: false,
   cdpCapsuleOpen: false,
   pendingPermissions: [],
@@ -155,16 +362,28 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
   clearComposer: () => set({ draftText: '', attachments: [], editingAttachmentId: null }),
 
-  setBriefDraft: (patch) =>
+  setBriefDraft: (patch) => {
+    if (typeof patch.fastSkip === 'boolean') {
+      void useSettingsStore.getState().setFastSkipPreference(patch.fastSkip).catch(() => {})
+    }
     set((s) => ({
       briefDraft: s.briefDraft ? { ...s.briefDraft, ...patch } : null,
       ...(typeof patch.fastSkip === 'boolean' ? { fastSkip: patch.fastSkip } : {}),
-    })),
+    }))
+  },
 
-  setFastSkip: (fastSkip) =>
+  setFastSkip: (fastSkip) => {
     set((s) => ({
       fastSkip,
       briefDraft: s.briefDraft ? { ...s.briefDraft, fastSkip } : null,
+    }))
+    void useSettingsStore.getState().setFastSkipPreference(fastSkip).catch(() => {})
+  },
+
+  syncFastSkipPreference: (fastSkip) =>
+    set((s) => ({
+      fastSkip,
+      briefDraft: s.briefDraft && !s.briefDraft.confirmed ? { ...s.briefDraft, fastSkip } : s.briefDraft,
     })),
 
   setTargetMode: (targetMode) => set({ targetMode }),
@@ -175,14 +394,22 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     const seq = ++sessionLoadSeq
     const switchedProject = lastLoadedProjectId !== null && lastLoadedProjectId !== projectId
     lastLoadedProjectId = projectId
+    const savedFastSkip = Boolean(useSettingsStore.getState().preferences.fastSkip)
     // Synchronously clear previous project state so newly created or switched projects
     // never flash or retain stale messages, briefs, or iterate mode from another project.
     set({
       messages: [],
       briefDraft: null,
-      fastSkip: false,
+      fastSkip: savedFastSkip,
       targetMode: 'new',
       activeRunId: null,
+      activeRunTrace: null,
+      liveStatusMessage: '',
+      liveStatusMessageEn: '',
+      activeTargetMode: null,
+      expectedVariantCount: 1,
+      lastCompletedAt: null,
+      retryingRunId: null,
       isGenerating: false,
       pendingPermissions: [],
       runtimeProgress: null,
@@ -190,9 +417,11 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     })
     const session = await window.flyApi.agent.getSession({ projectId })
     if (seq !== sessionLoadSeq) return
+    const prefFastSkip = Boolean(useSettingsStore.getState().preferences.fastSkip)
     set({
       messages: (session?.messages ?? []).map((m) => ({
         id: m.id,
+        runId: m.runId,
         role: m.role,
         text: m.text,
         textEn: m.textEn,
@@ -203,11 +432,25 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         failover: m.failover,
         permission: m.permission,
         errorCode: m.errorCode,
+        diagnostics: m.diagnostics,
+        runTrace: m.runTrace,
+        brief: m.brief,
+        isLiveTrace: false,
       })),
       briefDraft: session?.briefDraft ?? null,
-      fastSkip: session?.briefDraft?.fastSkip ?? false,
+      fastSkip:
+        typeof session?.briefDraft?.fastSkip === 'boolean' && !session.briefDraft.confirmed
+          ? session.briefDraft.fastSkip
+          : prefFastSkip,
       targetMode: 'new',
       activeRunId: null,
+      activeRunTrace: null,
+      liveStatusMessage: '',
+      liveStatusMessageEn: '',
+      activeTargetMode: null,
+      expectedVariantCount: 1,
+      lastCompletedAt: null,
+      retryingRunId: null,
       isGenerating: false,
       pendingPermissions: [],
       runtimeProgress: null,
@@ -232,50 +475,100 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       mergedFullPrompt ||
       attachments.map((a) => `${a.kind === 'image' ? '🖼' : '📄'} ${a.label}`).join(' · ')
 
-    const res = await window.flyApi.agent.sendPrompt({
-      projectId,
-      prompt: finalPrompt,
-      attachmentLabels: attachments.map((a) => a.label),
-      attachments: attachments.map(toAttachmentInput),
-      cdpAudit,
-      fastSkip,
-      targetMode: effectiveTargetMode,
-      ...(effectiveTargetMode === 'iterate' && activeArtboardId
-        ? { targetArtboardId: activeArtboardId }
-        : {}),
-    })
+    let res: { runId: string; code?: string }
+    try {
+      res = await window.flyApi.agent.sendPrompt({
+        projectId,
+        prompt: finalPrompt,
+        attachmentLabels: attachments.map((a) => a.label),
+        attachments: attachments.map(toAttachmentInput),
+        cdpAudit,
+        fastSkip,
+        targetMode: effectiveTargetMode,
+        ...(effectiveTargetMode === 'iterate' && activeArtboardId
+          ? { targetArtboardId: activeArtboardId }
+          : {}),
+      })
+    } catch (err) {
+      const { item, displayText } = buildClientErrorMessage({
+        id: `err-send-${Date.now()}`,
+        stage: 'stage1_brief',
+        rawError: err,
+        summaryPrefixZh: '发送请求失败',
+        summaryPrefixEn: 'Failed to send prompt',
+      })
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        activeRunTrace: null,
+        activeTargetMode: null,
+        messages: [...s.messages, item],
+      }))
+      const wb = useWorkbenchStore.getState()
+      wb.revealFlowPanel({ focusRunId: item.runId, focusTarget: 'latest' })
+      wb.setCompanionMood('error', displayText)
+      wb.showToast(displayText)
+      return ''
+    }
 
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
       // Preserve draftText and attachment chips when no AI model/key is configured
-      set({ isGenerating: false, activeRunId: null })
-      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      set({ isGenerating: false, activeRunId: null, activeRunTrace: null, activeTargetMode: null })
+      useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))
       return res.runId
     }
 
     const feedDisplay =
       trimmed ||
       attachments.map((a) => `${a.kind === 'image' ? '🖼' : '📄'} ${a.label}`).join(' · ')
+    const alreadySettled = settledRunIds.has(res.runId)
+    const alreadySeenStream = seenStreamRunIds.has(res.runId)
+    const userItem: ChatFeedItem = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      text: feedDisplay.length > 180 ? `${feedDisplay.slice(0, 180)} ...` : feedDisplay,
+      attachmentLabels: attachments.map((a) => a.label),
+    }
 
-    set((s) => ({
-      messages: [
-        ...s.messages,
-        {
-          id: `user-${Date.now()}`,
-          role: 'user',
-          text: feedDisplay.length > 180 ? `${feedDisplay.slice(0, 180)} ...` : feedDisplay,
-          attachmentLabels: attachments.map((a) => a.label),
-        },
-      ],
-      draftText: '',
-      attachments: [],
-      editingAttachmentId: null,
-      isGenerating: true,
-      activeRunId: res.runId,
-    }))
+    set((s) => {
+      const traceIdx = s.messages.findIndex((m) => m.runId === res.runId)
+      const nextMessages =
+        traceIdx >= 0
+          ? [...s.messages.slice(0, traceIdx), userItem, ...s.messages.slice(traceIdx)]
+          : [...s.messages, userItem]
+      return {
+        messages: nextMessages,
+        draftText: '',
+        attachments: [],
+        editingAttachmentId: null,
+        ...(alreadySettled
+          ? {}
+          : {
+              isGenerating: true,
+              activeRunId: res.runId,
+              activeTargetMode: effectiveTargetMode,
+              expectedVariantCount: 1,
+              activeRunTrace: s.activeRunTrace?.runId === res.runId
+                ? s.activeRunTrace
+                : {
+                    runId: res.runId,
+                    status: 'running',
+                    stage: 'stage1_brief',
+                    thinking: '',
+                    thinkingBytes: 0,
+                    hasNativeThinking: false,
+                    steps: [],
+                    startedAt: new Date().toISOString(),
+                  },
+            }),
+      }
+    })
 
-    useWorkbenchStore
-      .getState()
-      .setCompanionMood('working', i18n.t('companion_working'))
+    if (!alreadySettled && !alreadySeenStream) {
+      useWorkbenchStore
+        .getState()
+        .setCompanionMood('working', i18n.t('companion_working'))
+    }
 
     return res.runId
   },
@@ -287,7 +580,12 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     const activeArtboardId =
       b.targetArtboardId ?? useProjectStore.getState().activeArtboardId ?? undefined
 
-    set({ isGenerating: true, briefDraft: { ...b, confirmed: true } })
+    set({
+      isGenerating: true,
+      briefDraft: { ...b, confirmed: true },
+      activeTargetMode: targetMode,
+      expectedVariantCount: b.variantCount,
+    })
     useWorkbenchStore
       .getState()
       .setCompanionMood('working', i18n.t('companion_working'))
@@ -309,52 +607,176 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           : {}),
       })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const { item, displayText } = buildClientErrorMessage({
+        id: `err-confirm-${Date.now()}`,
+        stage: 'stage2_generate',
+        rawError: err,
+        summaryPrefixZh: '确认 Design Brief 失败',
+        summaryPrefixEn: 'Failed to confirm Design Brief',
+      })
       set((s) => ({
         isGenerating: false,
         activeRunId: null,
+        activeRunTrace: null,
+        activeTargetMode: null,
         briefDraft: { ...b, confirmed: false },
-        messages: [
-          ...s.messages,
-          {
-            id: `err-confirm-${Date.now()}`,
-            role: 'system',
-            text: msg,
-            textEn: msg,
-            badge: 'ERROR',
-          },
-        ],
+        messages: [...s.messages, item],
       }))
-      useWorkbenchStore.getState().setCompanionMood('idle', '')
-      useWorkbenchStore.getState().showToast(msg)
+      const wb = useWorkbenchStore.getState()
+      wb.revealFlowPanel({ focusRunId: item.runId, focusTarget: 'latest' })
+      wb.setCompanionMood('error', displayText)
+      wb.showToast(displayText)
       return ''
     }
 
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
-      set({ isGenerating: false, activeRunId: null, briefDraft: { ...b, confirmed: false } })
-      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      set({
+        isGenerating: false,
+        activeRunId: null,
+        activeRunTrace: null,
+        activeTargetMode: null,
+        briefDraft: { ...b, confirmed: false },
+      })
+      useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))
       return res.runId
     }
 
-    set({ activeRunId: res.runId })
+    if (!settledRunIds.has(res.runId)) {
+      set((s) => ({
+        activeRunId: res.runId,
+        isGenerating: true,
+        activeRunTrace:
+          s.activeRunTrace?.runId === res.runId
+            ? s.activeRunTrace
+            : {
+                runId: res.runId,
+                status: 'running',
+                stage: 'stage2_generate',
+                thinking: '',
+                thinkingBytes: 0,
+                hasNativeThinking: false,
+                steps: [],
+                progress: {
+                  textBytes: 0,
+                  toolBytes: 0,
+                  thinkingBytes: 0,
+                  requestedCount: b.variantCount,
+                },
+                startedAt: new Date().toISOString(),
+              },
+      }))
+    }
     return res.runId
+  },
+
+  retryRun: async (projectId, runId, routeId) => {
+    set({ retryingRunId: runId ?? 'latest' })
+    let res: { runId: string; code?: string; cooldownCleared?: boolean }
+    try {
+      res = await window.flyApi.agent.retryRun({
+        projectId,
+        ...(runId ? { runId } : {}),
+        ...(routeId ? { routeId } : {}),
+      })
+    } catch (err) {
+      const { item, displayText } = buildClientErrorMessage({
+        id: `err-retry-${Date.now()}`,
+        stage: 'stage2_generate',
+        rawError: err,
+        summaryPrefixZh: '重试执行失败',
+        summaryPrefixEn: 'Failed to retry run',
+      })
+      set((s) => ({
+        retryingRunId: null,
+        isGenerating: false,
+        activeRunId: null,
+        activeRunTrace: null,
+        messages: [...s.messages, item],
+      }))
+      const wb = useWorkbenchStore.getState()
+      wb.revealFlowPanel({ focusRunId: item.runId, focusTarget: 'latest' })
+      wb.setCompanionMood('error', displayText)
+      wb.showToast(displayText)
+      return { runId: '' }
+    }
+
+    if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
+      set({ retryingRunId: null, isGenerating: false, activeRunId: null, activeRunTrace: null })
+      useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))
+      return res
+    }
+
+    const alreadySettled = settledRunIds.has(res.runId)
+    const alreadySeenStream = seenStreamRunIds.has(res.runId)
+    set((s) => ({
+      retryingRunId: null,
+      ...(alreadySettled
+        ? {}
+        : {
+            isGenerating: true,
+            activeRunId: res.runId,
+            activeRunTrace:
+              s.activeRunTrace?.runId === res.runId
+                ? s.activeRunTrace
+                : {
+                    runId: res.runId,
+                    status: 'running',
+                    stage: 'stage2_generate',
+                    thinking: '',
+                    thinkingBytes: 0,
+                    hasNativeThinking: false,
+                    steps: [],
+                    startedAt: new Date().toISOString(),
+                  },
+          }),
+    }))
+
+    if (!alreadySettled && !alreadySeenStream) {
+      useWorkbenchStore
+        .getState()
+        .setCompanionMood('working', i18n.t('companion_working'))
+    }
+    return res
   },
 
   runScopedEdit: async (projectId, artboardId, loc, instruction, options) => {
     const locs = options?.locs && options.locs.length > 0 ? options.locs : undefined
     const regionSummary = options?.regionSummary
-    const res = await window.flyApi.canvas.selectAreaForAI({
-      projectId,
-      artboardId,
-      loc,
-      ...(locs ? { locs } : {}),
-      ...(regionSummary ? { regionSummary } : {}),
-      instruction,
-    })
+    let res: { runId: string; code?: string }
+    try {
+      res = await window.flyApi.canvas.selectAreaForAI({
+        projectId,
+        artboardId,
+        loc,
+        ...(locs ? { locs } : {}),
+        ...(regionSummary ? { regionSummary } : {}),
+        instruction,
+      })
+    } catch (err) {
+      const { item, displayText } = buildClientErrorMessage({
+        id: `err-scoped-${Date.now()}`,
+        stage: 'scoped_iteration',
+        rawError: err,
+        summaryPrefixZh: '局部 AI 迭代启动失败',
+        summaryPrefixEn: 'Failed to start Scoped Iteration',
+      })
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        activeRunTrace: null,
+        activeTargetMode: null,
+        messages: [...s.messages, item],
+      }))
+      const wb = useWorkbenchStore.getState()
+      wb.revealFlowPanel({ focusRunId: item.runId, focusTarget: 'latest' })
+      wb.setCompanionMood('error', displayText)
+      wb.showToast(displayText)
+      return { runId: '', code: item.errorCode }
+    }
 
     if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
-      set({ isGenerating: false, activeRunId: null })
-      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      set({ isGenerating: false, activeRunId: null, activeRunTrace: null, activeTargetMode: null })
+      useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))
       return res
     }
 
@@ -370,32 +792,91 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       ? `${regionSummary!.count} elements${rangeSuffix}`
       : loc
 
-    set((s) => ({
-      isGenerating: true,
-      activeRunId: res.runId,
-      messages: [
-        ...s.messages,
-        {
-          id: `user-${Date.now()}`,
-          role: 'user',
-          text: `局部 AI 迭代 (${summaryTagZh})：${instruction}`,
-          textEn: `Scoped AI iteration (${summaryTagEn}): ${instruction}`,
-        },
-      ],
-    }))
-    useWorkbenchStore.getState().setCompanionMood(
-      'working',
-      i18n.t('companion_inline_ai', {
-        loc: i18n.language === 'en' ? summaryTagEn : summaryTagZh,
-      }),
-    )
+    const alreadySettled = settledRunIds.has(res.runId)
+    const alreadySeenStream = seenStreamRunIds.has(res.runId)
+    const userItem: ChatFeedItem = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      text: `局部 AI 迭代 (${summaryTagZh})：${instruction}`,
+      textEn: `Scoped AI iteration (${summaryTagEn}): ${instruction}`,
+    }
+
+    set((s) => {
+      const traceIdx = s.messages.findIndex((m) => m.runId === res.runId)
+      const nextMessages =
+        traceIdx >= 0
+          ? [...s.messages.slice(0, traceIdx), userItem, ...s.messages.slice(traceIdx)]
+          : [...s.messages, userItem]
+      return {
+        messages: nextMessages,
+        ...(alreadySettled
+          ? {}
+          : {
+              isGenerating: true,
+              activeRunId: res.runId,
+              activeTargetMode: 'scoped',
+              expectedVariantCount: 0,
+              activeRunTrace:
+                s.activeRunTrace?.runId === res.runId
+                  ? s.activeRunTrace
+                  : {
+                      runId: res.runId,
+                      status: 'running',
+                      stage: 'scoped_iteration',
+                      thinking: '',
+                      thinkingBytes: 0,
+                      hasNativeThinking: false,
+                      steps: [],
+                      startedAt: new Date().toISOString(),
+                    },
+            }),
+      }
+    })
+    if (!alreadySettled && !alreadySeenStream) {
+      useWorkbenchStore.getState().setCompanionMood(
+        'working',
+        i18n.t('companion_inline_ai', {
+          loc: i18n.language === 'en' ? summaryTagEn : summaryTagZh,
+        }),
+      )
+    }
     return res
   },
 
   cancelRun: async () => {
     const runId = get().activeRunId
-    if (!runId) return
-    await window.flyApi.agent.cancelRun({ runId })
+    if (!runId) {
+      set({ isGenerating: false, activeRunTrace: null, activeTargetMode: null })
+      useWorkbenchStore.getState().setCompanionMood('idle', '')
+      return
+    }
+    let cancelled = false
+    try {
+      const res = await window.flyApi.agent.cancelRun({ runId })
+      cancelled = Boolean(res?.cancelled)
+    } catch {
+      cancelled = false
+    }
+    if (!cancelled) {
+      markRunSettled(runId)
+      set((s) => ({
+        isGenerating: false,
+        activeRunId: null,
+        activeRunTrace: null,
+        activeTargetMode: null,
+        messages: s.messages.map((m) =>
+          m.runId === runId && m.isLiveTrace
+            ? {
+                ...m,
+                badge: 'CANCELLED',
+                isLiveTrace: false,
+                runTrace: m.runTrace ? { ...m.runTrace, status: 'cancelled' } : m.runTrace,
+              }
+            : m,
+        ),
+      }))
+      useWorkbenchStore.getState().setCompanionMood('idle', '')
+    }
   },
 
   resolvePermission: async (runId, requestId, decision) => {
@@ -409,18 +890,25 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     const wb = useWorkbenchStore.getState()
     const isEn = i18n.language === 'en'
     const displayMsg = isEn ? (ev.messageEn ?? ev.message) : ev.message
+    markRunStreamSeen(ev.runId)
 
     if (ev.type === 'missing_key') {
+      markRunSettled(ev.runId)
       const cardId = `missing-key-${ev.runId}`
       set((s) => ({
         isGenerating: false,
         activeRunId: null,
+        activeRunTrace: null,
+        activeTargetMode: null,
+        liveStatusMessage: '',
+        liveStatusMessageEn: '',
         messages: s.messages.some((m) => m.id === cardId)
           ? s.messages
           : [
               ...s.messages,
               {
                 id: cardId,
+                runId: ev.runId,
                 role: 'missing_key',
                 text: ev.message,
                 textEn: ev.messageEn,
@@ -429,10 +917,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               },
             ],
       }))
-      if (wb.layout === 'dock') {
-        wb.setLeftDrawerOpen(true)
-      }
-      wb.setCompanionMood('idle', '')
+      wb.revealFlowPanel({ focusRunId: ev.runId, focusTarget: 'latest' })
+      wb.setCompanionMood('warn', displayMsg || i18n.t('missing_key_title'))
       if (displayMsg) {
         wb.showToast(displayMsg)
       }
@@ -446,9 +932,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           ev,
         ),
       )
-      if (wb.layout === 'dock') {
-        wb.setLeftDrawerOpen(true)
-      }
+      wb.revealFlowPanel({ focusRunId: ev.runId, focusTarget: 'permission' })
       wb.setCompanionMood('listening', displayMsg)
       return
     }
@@ -473,6 +957,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           ...s.messages,
           {
             id: `failover-${ev.runId}-${s.messages.length}`,
+            runId: ev.runId,
             role: 'failover',
             text: ev.message,
             textEn: ev.messageEn,
@@ -487,42 +972,104 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       return
     }
 
-    if (ev.type === 'phase') {
+    if (ev.type === 'phase' || ev.type === 'thinking_delta' || ev.type === 'trace_update') {
+      set((s) => {
+        const existingTrace =
+          s.activeRunTrace?.runId === ev.runId
+            ? s.activeRunTrace
+            : s.messages.find((m) => m.runId === ev.runId)?.runTrace
+        const nextTrace = mergeRunTraceFromEvent(existingTrace, ev, 'running')
+        const nextMessages = upsertRunTraceMessage(s.messages, ev.runId, (existing) => ({
+          ...(existing ?? {
+            id: `trace-${ev.runId}`,
+            runId: ev.runId,
+            role: 'phase' as const,
+            text: ev.message || i18n.t('companion_working'),
+            textEn: ev.messageEn,
+          }),
+          id: existing?.id ?? `trace-${ev.runId}`,
+          runId: ev.runId,
+          role: 'phase',
+          text: ev.type === 'thinking_delta' ? (existing?.text || ev.message) : (ev.message || existing?.text || ''),
+          textEn:
+            ev.type === 'thinking_delta'
+              ? (existing?.textEn || ev.messageEn)
+              : (ev.messageEn || existing?.textEn),
+          steps: nextTrace.steps,
+          badge: ev.badge ?? 'RUNNING',
+          runTrace: nextTrace,
+          isLiveTrace: true,
+        }))
+        return {
+          messages: nextMessages,
+          activeRunTrace: nextTrace,
+          activeRunId: s.activeRunId ?? ev.runId,
+          isGenerating: true,
+          liveStatusMessage: ev.message || s.liveStatusMessage,
+          liveStatusMessageEn: ev.messageEn || ev.message || s.liveStatusMessageEn,
+        }
+      })
       if (ev.notice && displayMsg) {
         wb.showToast(displayMsg)
       }
-      wb.setCompanionMood('working', displayMsg)
+      if (displayMsg && ev.type !== 'thinking_delta') {
+        wb.setCompanionMood('working', displayMsg)
+      }
       return
     }
 
     if (ev.type === 'brief' && ev.brief) {
-      set((s) => ({
-        isGenerating: false,
-        activeRunId: null,
-        briefDraft: ev.brief!,
-        messages:
-          ev.steps && ev.steps.length > 0
-            ? [
-                ...s.messages,
-                {
-                  id: `brief-phase-${ev.runId}`,
-                  role: 'phase',
-                  text: ev.message,
-                  textEn: ev.messageEn,
-                  steps: ev.steps,
-                  badge: 'BRIEF',
-                },
-              ]
-            : s.messages,
-      }))
-      if (wb.layout === 'dock') {
-        wb.setLeftDrawerOpen(true)
-      }
+      markRunSettled(ev.runId)
+      set((s) => {
+        const existingTrace =
+          s.activeRunTrace?.runId === ev.runId
+            ? s.activeRunTrace
+            : s.messages.find((m) => m.runId === ev.runId)?.runTrace
+        const nextTrace = mergeRunTraceFromEvent(existingTrace, ev, 'awaiting_brief')
+        const shouldRecord = Boolean(
+          (nextTrace.steps && nextTrace.steps.length > 0) ||
+            nextTrace.thinking.length > 0 ||
+            s.messages.some((m) => m.runId === ev.runId),
+        )
+        const nextMessages = shouldRecord
+          ? upsertRunTraceMessage(s.messages, ev.runId, (existing) => ({
+              ...(existing ?? {
+                id: `brief-phase-${ev.runId}`,
+                runId: ev.runId,
+                role: 'phase' as const,
+                text: ev.message,
+              }),
+              id: existing?.id ?? `brief-phase-${ev.runId}`,
+              runId: ev.runId,
+              role: 'phase',
+              text: ev.message || existing?.text || '',
+              textEn: ev.messageEn || existing?.textEn,
+              steps: nextTrace.steps,
+              badge: 'BRIEF',
+              brief: ev.brief,
+              runTrace: nextTrace,
+              isLiveTrace: false,
+            }))
+          : s.messages
+
+        return {
+          isGenerating: false,
+          activeRunId: null,
+          activeRunTrace: null,
+          activeTargetMode: null,
+          liveStatusMessage: '',
+          liveStatusMessageEn: '',
+          briefDraft: ev.brief!,
+          messages: nextMessages,
+        }
+      })
+      wb.revealFlowPanel({ focusRunId: ev.runId, focusTarget: 'brief' })
       wb.setCompanionMood('happy', displayMsg, 2200)
       return
     }
 
     if (ev.type === 'complete') {
+      markRunSettled(ev.runId)
       if (ev.artboards) {
         useProjectStore.getState().syncFromAgentResult({
           artboards: ev.artboards,
@@ -533,62 +1080,135 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         })
       }
 
+      const isWarn = ev.badge === 'WARN' || ev.trace?.status === 'warn'
       set((s) => {
         const nextOverlay = reduceSandboxStreamOverlay(
           { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
           ev,
         )
+        const existingTrace =
+          s.activeRunTrace?.runId === ev.runId
+            ? s.activeRunTrace
+            : s.messages.find((m) => m.runId === ev.runId)?.runTrace
+        const nextTrace = mergeRunTraceFromEvent(existingTrace, ev, isWarn ? 'warn' : 'complete')
+        const nextMessages = upsertRunTraceMessage(s.messages, ev.runId, (existing) => ({
+          ...(existing ?? {
+            id: `phase-${ev.runId}`,
+            runId: ev.runId,
+            role: 'phase' as const,
+            text: ev.message,
+          }),
+          id: existing?.id ?? `phase-${ev.runId}`,
+          runId: ev.runId,
+          role: 'phase',
+          text: ev.message,
+          textEn: ev.messageEn,
+          steps: nextTrace.steps,
+          badge: ev.badge ?? (isWarn ? 'WARN' : 'DONE'),
+          diagnostics: ev.diagnostics ?? nextTrace.diagnostics,
+          runTrace: nextTrace,
+          isLiveTrace: false,
+        }))
         return {
           isGenerating: false,
           activeRunId: null,
+          activeRunTrace: null,
+          activeTargetMode: null,
+          liveStatusMessage: '',
+          liveStatusMessageEn: '',
+          lastCompletedAt: Date.now(),
+          ...(ev.iteratedArtboardId
+            ? {
+                lastIteratedArtboardId: ev.iteratedArtboardId,
+                lastIteratedSeq: s.lastIteratedSeq + 1,
+              }
+            : {}),
           briefDraft: ev.brief ?? (s.briefDraft ? { ...s.briefDraft, confirmed: true } : null),
           ...nextOverlay,
-          messages: [
-            ...s.messages,
-            {
-              id: `phase-${ev.runId}`,
-              role: 'phase',
-              text: ev.message,
-              textEn: ev.messageEn,
-              steps: ev.steps,
-              badge: ev.badge ?? 'DONE',
-            },
-          ],
+          messages: nextMessages,
         }
       })
-      wb.setCompanionMood('happy', displayMsg, 2600)
+      if (isWarn) {
+        wb.revealFlowPanel({ focusRunId: ev.runId, focusTarget: 'latest' })
+        wb.setCompanionMood('warn', displayMsg, 4000)
+        if (displayMsg) wb.showToast(displayMsg)
+      } else {
+        wb.markFlowAlert('info')
+        wb.setCompanionMood('happy', displayMsg, 2600)
+      }
       return
     }
 
     if (ev.type === 'cancelled' || ev.type === 'error') {
-      set((s) => ({
-        ...(s.activeRunId === null || s.activeRunId === ev.runId
-          ? { isGenerating: false, activeRunId: null }
-          : {}),
-        ...reduceSandboxStreamOverlay(
-          { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
-          ev,
-        ),
-        ...(ev.type === 'error' && (ev.message || ev.messageEn)
-          ? {
-              messages: [
-                ...s.messages,
-                {
-                  id: `err-${ev.runId}-${s.messages.length}`,
-                  role: 'system' as const,
-                  text: ev.message,
-                  textEn: ev.messageEn,
-                  badge: 'ERROR',
-                },
-              ],
-            }
-          : {}),
-      }))
-      if (ev.type === 'error' && wb.layout === 'dock') {
-        wb.setLeftDrawerOpen(true)
+      markRunSettled(ev.runId)
+      const isErr = ev.type === 'error'
+      set((s) => {
+        const shouldClearActive = s.activeRunId === null || s.activeRunId === ev.runId
+        const existingTrace =
+          s.activeRunTrace?.runId === ev.runId
+            ? s.activeRunTrace
+            : s.messages.find((m) => m.runId === ev.runId)?.runTrace
+        const nextTrace = mergeRunTraceFromEvent(existingTrace, ev, isErr ? 'error' : 'cancelled')
+        let nextMessages = s.messages
+        if (isErr && (ev.message || ev.messageEn || ev.diagnostics)) {
+          nextMessages = upsertRunTraceMessage(s.messages, ev.runId, (existing) => ({
+            ...(existing ?? {
+              id: `err-${ev.runId}`,
+              runId: ev.runId,
+              role: 'system' as const,
+              text: ev.message,
+            }),
+            id: existing?.id ?? `err-${ev.runId}`,
+            runId: ev.runId,
+            role: 'system',
+            text: ev.message || ev.diagnostics?.summary || existing?.text || '',
+            textEn: ev.messageEn || ev.diagnostics?.summaryEn || existing?.textEn,
+            badge: 'ERROR',
+            errorCode: ev.errorCode ?? ev.diagnostics?.errorCode,
+            steps: nextTrace.steps,
+            diagnostics: ev.diagnostics ?? nextTrace.diagnostics,
+            runTrace: nextTrace,
+            isLiveTrace: false,
+          }))
+        } else if (!isErr && s.messages.some((m) => m.runId === ev.runId && m.isLiveTrace)) {
+          nextMessages = upsertRunTraceMessage(s.messages, ev.runId, (existing) => ({
+            ...(existing ?? {
+              id: `trace-${ev.runId}`,
+              runId: ev.runId,
+              role: 'phase' as const,
+              text: ev.message,
+            }),
+            badge: 'CANCELLED',
+            text: ev.message || existing?.text || '',
+            textEn: ev.messageEn || existing?.textEn,
+            runTrace: nextTrace,
+            isLiveTrace: false,
+          }))
+        }
+        return {
+          ...(shouldClearActive
+            ? {
+                isGenerating: false,
+                activeRunId: null,
+                activeRunTrace: null,
+                activeTargetMode: null,
+                liveStatusMessage: '',
+                liveStatusMessageEn: '',
+              }
+            : {}),
+          ...reduceSandboxStreamOverlay(
+            { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
+            ev,
+          ),
+          messages: nextMessages,
+        }
+      })
+      if (isErr) {
+        wb.revealFlowPanel({ focusRunId: ev.runId, focusTarget: 'latest' })
+        wb.setCompanionMood('error', displayMsg)
+      } else {
+        wb.setCompanionMood('idle', '')
       }
-      // Never enter 'happy' completion state on cancel/error
-      wb.setCompanionMood('idle', '')
       if (displayMsg) {
         wb.showToast(displayMsg)
       }

@@ -1,6 +1,16 @@
 import React, { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUp, FastForward, FileUp, Maximize2, Plus, Sparkles, Square, Zap } from 'lucide-react'
+import {
+  ArrowUp,
+  FastForward,
+  FileUp,
+  Loader2,
+  Maximize2,
+  Plus,
+  Sparkles,
+  Square,
+  Zap,
+} from 'lucide-react'
 import { computeMcpQuotaStats } from '@shared/utils/workbenchMath'
 import {
   StudioContextMenu,
@@ -13,6 +23,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
 import { attachSelectedFiles } from '../../utils/attachments'
 import { createThrottledPrismUpdater } from '../../utils/prismPointer'
+import { deriveComposerProgressText } from '../../utils/runObservability'
 import { formatShortcut } from '../../utils/shortcuts'
 import { AttachmentChipsList } from './AttachmentChipsList'
 import { StudioCompanion } from './StudioCompanion'
@@ -83,6 +94,12 @@ export const PrismaticComposer: React.FC = () => {
   const draftText = useAgentStore((s) => s.draftText)
   const attachments = useAgentStore((s) => s.attachments)
   const isGenerating = useAgentStore((s) => s.isGenerating)
+  const activeRunTrace = useAgentStore((s) => s.activeRunTrace)
+  const liveStatusMessage = useAgentStore((s) => s.liveStatusMessage)
+  const liveStatusMessageEn = useAgentStore((s) => s.liveStatusMessageEn)
+  const briefDraft = useAgentStore((s) => s.briefDraft)
+  const pendingPermissions = useAgentStore((s) => s.pendingPermissions)
+  const messages = useAgentStore((s) => s.messages)
   const targetMode = useAgentStore((s) => s.targetMode)
   const fastSkip = useAgentStore((s) => s.fastSkip)
   const activeArtboardId = useProjectStore((s) => s.activeArtboardId)
@@ -96,8 +113,12 @@ export const PrismaticComposer: React.FC = () => {
   const cancelRun = useAgentStore((s) => s.cancelRun)
 
   const layout = useWorkbenchStore((s) => s.layout)
+  const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
   const splitLeftOpen = useWorkbenchStore((s) => s.splitLeftOpen)
+  const hasUnreadFlowAlert = useWorkbenchStore((s) => s.hasUnreadFlowAlert)
+  const unreadAlertTone = useWorkbenchStore((s) => s.unreadAlertTone)
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel)
+  const revealFlowPanel = useWorkbenchStore((s) => s.revealFlowPanel)
   const setExpandedPrdOpen = useWorkbenchStore((s) => s.setExpandedPrdOpen)
   const setSkillModalOpen = useWorkbenchStore((s) => s.setSkillModalOpen)
   const opticalPopoverOpen = useWorkbenchStore((s) => s.opticalPopoverOpen)
@@ -179,6 +200,30 @@ export const PrismaticComposer: React.FC = () => {
     await sendPrompt(currentProject.id, draftText, cdpAuditEnabled)
   }
 
+  const progressText = deriveComposerProgressText(
+    activeRunTrace,
+    i18n.language === 'en' ? liveStatusMessageEn || liveStatusMessage : liveStatusMessage,
+    i18n.language,
+  )
+
+  const latestStatusMsg = [...messages]
+    .reverse()
+    .find((m) => m.badge === 'ERROR' || m.badge === 'DONE' || m.role === 'missing_key')
+  const panelCollapsed =
+    (layout === 'dock' && !leftDrawerOpen) || (layout === 'split' && !splitLeftOpen)
+  const drawerAlertTone: 'none' | 'error' | 'warn' | 'info' =
+    pendingPermissions.length > 0
+      ? 'warn'
+      : briefDraft && !briefDraft.confirmed
+        ? 'warn'
+        : latestStatusMsg &&
+            (latestStatusMsg.badge === 'ERROR' || latestStatusMsg.role === 'missing_key') &&
+            panelCollapsed
+          ? 'error'
+          : hasUnreadFlowAlert
+            ? unreadAlertTone
+            : 'none'
+
   return (
     <div
       className="composer-host"
@@ -212,6 +257,37 @@ export const PrismaticComposer: React.FC = () => {
             data-testid="prism-shell"
           >
             <div className="prism-inner">
+              {isGenerating && (
+                <div className="composer-progress-strip" data-testid="composer-progress-strip">
+                  <button
+                    type="button"
+                    className="composer-progress-main"
+                    onClick={() =>
+                      revealFlowPanel({
+                        focusRunId: activeRunTrace?.runId ?? null,
+                        focusTarget: 'latest',
+                      })
+                    }
+                    data-testid="composer-progress-expand-btn"
+                  >
+                    <Loader2 size={12} className="run-spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    <span className="composer-progress-text">{progressText}</span>
+                    <span className="composer-progress-link">{t('composer_progress_expand')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="composer-progress-stop"
+                    onClick={() => {
+                      void cancelRun()
+                    }}
+                    data-testid="composer-progress-stop-btn"
+                  >
+                    <Square size={9} />
+                    <span>{t('composer_progress_stop')}</span>
+                  </button>
+                </div>
+              )}
+
               <AttachmentChipsList
                 attachments={attachments}
                 className="attachment-chips"
@@ -242,7 +318,9 @@ export const PrismaticComposer: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault()
-                      handleSend().catch(() => {})
+                      if (!isGenerating) {
+                        void handleSend()
+                      }
                     }
                   }}
                 />
@@ -420,6 +498,13 @@ export const PrismaticComposer: React.FC = () => {
                   >
                     <span>☰</span>
                     <span>{t('pill_drawer')}</span>
+                    {drawerAlertTone !== 'none' && (
+                      <span
+                        className={`drawer-alert-dot tone-${drawerAlertTone}`}
+                        data-testid="composer-drawer-alert-dot"
+                        data-tone={drawerAlertTone}
+                      />
+                    )}
                   </button>
                 </div>
 
@@ -493,7 +578,9 @@ export const PrismaticComposer: React.FC = () => {
                     className="send-circle-btn"
                     aria-label={isGenerating ? t('aria_cancel_run') : t('aria_send')}
                     title={isGenerating ? t('aria_cancel_run') : t('aria_send')}
-                    onClick={() => handleSend().catch(() => {})}
+                    onClick={() => {
+                      void handleSend()
+                    }}
                     data-testid="composer-send-btn"
                   >
                     {isGenerating ? <Square size={12} /> : <ArrowUp size={14} />}

@@ -213,7 +213,9 @@ export const ExpandedPrdModal: React.FC = () => {
         <button
           type="button"
           className="primary-btn"
-          onClick={() => handleSend().catch(() => {})}
+          onClick={() => {
+            void handleSend()
+          }}
           data-testid="expanded-send-btn"
         >
           {t('exp_ed_send', { skill: activeSkillName })}

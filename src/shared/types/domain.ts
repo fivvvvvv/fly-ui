@@ -718,6 +718,7 @@ export interface AppPreferences {
   companionSpecies: CompanionSpecies
   cdpAuditEnabled: boolean
   trustMode: boolean
+  fastSkip?: boolean
   pythonMirrorUrl?: string
 }
 

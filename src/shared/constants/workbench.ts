@@ -67,7 +67,7 @@ export type CanvasMode = (typeof CANVAS_MODES)[number]
 export const COMPANION_SPECIES = ['swift', 'cat'] as const
 export type CompanionSpecies = (typeof COMPANION_SPECIES)[number]
 
-export const COMPANION_MOODS = ['idle', 'listening', 'working', 'happy'] as const
+export const COMPANION_MOODS = ['idle', 'listening', 'working', 'happy', 'warn', 'error'] as const
 export type CompanionMood = (typeof COMPANION_MOODS)[number]
 
 export const MODEL_PROVIDERS = ['anthropic', 'gemini', 'openai', 'ollama'] as const

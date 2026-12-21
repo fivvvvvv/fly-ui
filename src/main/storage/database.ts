@@ -224,6 +224,7 @@ export class AppDatabase {
         companionSpecies: 'swift',
         cdpAuditEnabled: true,
         trustMode: false,
+        fastSkip: false,
       }
       this.db
         .prepare('INSERT INTO app_preferences (key, value_json) VALUES (?, ?)')
@@ -267,6 +268,7 @@ export class AppDatabase {
       companionSpecies: parsed.companionSpecies ?? 'swift',
       cdpAuditEnabled: parsed.cdpAuditEnabled ?? true,
       trustMode: parsed.trustMode ?? false,
+      fastSkip: parsed.fastSkip ?? false,
       ...(trimmedMirror ? { pythonMirrorUrl: trimmedMirror } : {}),
     }
   }
