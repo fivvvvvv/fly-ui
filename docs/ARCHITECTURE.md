@@ -237,10 +237,11 @@ sequenceDiagram
 - **`vision`（CDP 视觉自检与参考图理解）**：支持独立指定高性价比多模态模型；
 - **`fast`（简报摘要、动态节点小幅改写、Token 提取）**：可选快速低延迟模型。
 
-**高可用容灾策略**：
+**高可用容灾与过程透明策略**（详见 [ADR 0007](./adr/0007-observable-run-trace-thinking-isolation-and-idle-timeout.md)）：
 1. 每个槽位支持配置 **主通道 + 1~N 条备用通道（不同 API Key 或不同 Provider / 中转 / 本地 Ollama）**；
-2. 内置断路器与指数退避重试：遇到 `429 Rate Limit`、`502/503/504`、SSE 流中途异常断开时，自动重试 1 次并在失败后透明切换至下一条健康备用通道，UI 顶部给出非阻塞状态提示；
-3. 支持随时中断生成（`AbortController`）并自动回滚到本次运行前的干净快照，防止半截代码污染画布。
+2. 内置断路器、空闲流超时（持续收到 thinking/text/tool 分片即重置计时，防止误杀慢速推理模型）与指数退避重试：遇到 `429 Rate Limit`、`502/503/504`、SSE 流中途异常断开时自动容灾切备，保存路由配置或点击 **Run Trace** 一键重试即立即清零 60 秒冷却；
+3. 全协议提取并严格隔离 **Thinking Stream**（OpenAI-compatible `reasoning_content`/`reasoning`、Anthropic `thinking_delta`、Gemini `part.thought`、Ollama `message.thinking` 及内联 `<think>`），实时演进对话流中的 **Run Trace**（16 KB 上限持久化）与顶栏全局常驻 **Run Pill** / **Prismatic Composer** 进度条 / **Canvas Stage** 脉冲骨架卡，失败采用语义红脱敏诊断（支持一键重试与复制诊断）；
+4. 支持随时中断生成（`AbortController`）并自动回滚到本次运行前的干净快照，防止半截代码污染作品；默认生成 1 个高质量 **Artboard**（**Design Brief** 可调 1–3），多方案部分达标保留有效产出并显式披露缺失原因。
 
 ### 4.3 V2 外部 CLI Agent 抽象预留
 核心执行入口抽象为统一接口 `IAgentExecutionProvider`：
@@ -262,7 +263,7 @@ Fly-UI 不限制 **Design Skill** 输出单一格式，由 `ArtifactDetector` �
 
 ### 5.2 零配置前端秒开预览池 vs Mounted Repo 挂载已有代码仓
 - **独立新建设计项目（`standalone` 秒开体验）**：
-  - 安装包内 `resources/preview-runtime/` 预置标准轻量 React 19 + Tailwind CSS v4 + Lucide 模板底座（含 `package.json`、`vite.config.ts`、`tsconfig.json`）与预解析配置，配合共享预优化依赖缓存及显式 `resolve.alias` / `server.fs.allow`，确保任意磁盘路径下的 `app-runtime` **Artboard** 与并行 **Variant** **零联网 `npm install`、`3 秒` 内完成首帧热渲染**；落盘的每个 `app-runtime` **Artboard** 目录自动补齐干净、零污染的 `package.json`（含 `dev`/`build`/`preview`/`typecheck`）、`vite.config.ts` 与 `tsconfig.json`，脱离工作台即可直接 `npm run dev` / `npm run build` / `npm run preview`；每个 **Artboard** CSS 通过 `@import "tailwindcss" source("../");` 隔离扫描范围，**Snapshot** 仓自动忽略 `node_modules`、`dist`、`.vite` 等运行时产物目录。
+  - 安装包内 `resources/preview-runtime/` 预置标准轻量 React 19 + Tailwind CSS v4 + Lucide 模板底座（含 `package.json`、`vite.config.ts`、`tsconfig.json` 及内置 `AppErrorBoundary`）与预解析配置，配合共享预优化依赖缓存及显式 `resolve.alias` / `server.fs.allow`，确保任意磁盘路径下的 `app-runtime` **Artboard** 与并行 **Variant** **零联网 `npm install`、`3 秒` 内完成首帧热渲染**；落盘的每个 `app-runtime` **Artboard** 目录自动补齐干净、零污染的 `package.json`（含 `dev`/`build`/`preview`/`typecheck`）、`vite.config.ts` 与 `tsconfig.json`，并在生成与 **Direct Patch** 引用 `./assets/` 本地图片时自动同步至 `artboards/<id>/public/assets/`，脱离工作台即可直接无破图执行 `npm run typecheck` / `npm run dev` / `npm run build` / `npm run preview`；**Preview Engine** 同时捕获 JS/TSX/CSS 编译错误及 React 运行时崩溃/`window.onerror`/`unhandledrejection`，呈现统一错误覆盖层并支持一键携带错误栈转入 **Scoped Iteration** 修复。
 - **挂载已有本地代码仓库（`Mounted Repo`，`mode: 'repo'`）**：
   - 挂载时零污染扫描仓内 `package.json`（框架/包管理器/脚本）与 Tailwind/CSS 变量提取为初始 `.fly-ui/tokens.json`，**禁止向业务仓库注入 Demo 模板**；
   - 所有 Fly-UI 元数据与探索期 **Artboard** 严格隔离在 `<repo>/.fly-ui/`（含 `.fly-ui/artboards/`）并引导追加到 `.gitignore`；

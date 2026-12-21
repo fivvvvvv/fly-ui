@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode, StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 import App from './App'
 import './index.css'
 
@@ -53,9 +53,11 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
-const container = document.getElementById('root')
+const container = document.getElementById('root') as (HTMLElement & { __appRoot?: Root }) | null
 if (container) {
-  createRoot(container).render(
+  const root = container.__appRoot ?? createRoot(container)
+  container.__appRoot = root
+  root.render(
     <StrictMode>
       <AppErrorBoundary>
         <App />
