@@ -5061,13 +5061,198 @@ describe('Design Skill Full Prompt Injection, Auto BM25 Pre-Retrieval & 1280x800
       expect(s2Sys).toContain('Synthesized Knowledge Notes:')
       expect(s2Sys).toContain('pal-warm-ledger-sage')
       expect(s2Sys).toContain('sty-sidebar-finance-cockpit')
-      // 1280x800 Desktop Viewport & Visual Craft Contract injected in Stage 2
-      expect(s2Sys).toContain('TARGET VIEWPORT & SPATIAL ARCHITECTURE (1280×800 Desktop-First)')
-      expect(s2Sys).toContain('Three-Tier Surface Materiality')
-      expect(s2Sys).toContain('Hand-Crafted Responsive Inline SVG Charts')
-      expect(s2Sys).toContain('color-mix(in srgb, var(--proj-accent) 10%, transparent)')
+      // 1280x800 Desktop Viewport & Art-Directed Craft Contract injected in Stage 2 (no hardcoded SaaS boilerplate)
+      expect(s2Sys).toContain('TARGET VIEWPORT & ART-DIRECTED EXECUTION (1280×800 Desktop-First)')
+      expect(s2Sys).toContain('Obey the Active Design Skill & Full Project Tokens Worldview')
+      expect(s2Sys).toContain('Unmistakable Visual Craft & Tactile Detail')
+      expect(s2Sys).toContain('color-mix(in srgb, var(--proj-accent) 12%, transparent)')
+      expect(s2Sys).toContain('var(--proj-font-heading)')
       // Technical guardrails preserved
       expect(s2Sys).toContain('tsc --noEmit')
+    } finally {
+      llmServer.closeAllConnections?.()
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+
+  it('liberates untouched blank projects to plan & persist bespoke 6-color darkroom tokens & typography through Stage 1 and Stage 2', async () => {
+    const capturedStage1: string[] = []
+    let stage = 0
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      stage += 1
+      if (stage === 1) {
+        capturedStage1.push(body.messages?.find((m) => m.role === 'system')?.content ?? '')
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: 'OP-1 暗房合成器',
+                    titleEn: 'OP-1 Darkroom Synth',
+                    summary: '精密工业暗房合成器工作台，深炭机身与信号橙刻度。',
+                    summaryEn: 'Precision darkroom hardware synthesizer chassis with signal-orange ticks.',
+                    accent: '#FF4D00',
+                    colors: {
+                      background: '#0B0B0E',
+                      surface: '#14161A',
+                      text: '#F2EFE9',
+                      muted: '#8D93A0',
+                      border: '#262A33',
+                      accent: '#FF4D00',
+                    },
+                    paletteName: 'Obsidian Hardware',
+                    headingFamily: '"SF Mono", Menlo, monospace',
+                    fontFamily: '"Avenir Next", "PingFang SC", sans-serif',
+                    radius: 4,
+                    direction: 'hardware-darkroom',
+                    variantCount: 1,
+                    artifactEngine: 'app-runtime',
+                    knowledgeNotes: ['Use matte charcoal recessed panels and signal-orange active LEDs.'],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      const synthApp = [
+        "import { useState } from 'react'",
+        "import { Play, Square } from 'lucide-react'",
+        'export default function App() {',
+        '  const [playing, setPlaying] = useState(false)',
+        '  return (',
+        '    <div style={{ background: "var(--proj-bg)", color: "var(--proj-text)" }} className="min-h-screen p-8">',
+        '      <h1 style={{ fontFamily: "var(--proj-font-heading)" }}>OP-1 STUDIO</h1>',
+        '      <button type="button" onClick={() => setPlaying((p) => !p)}>{playing ? <Square size={14} /> : <Play size={14} />}</button>',
+        '    </div>',
+        '  )',
+        '}',
+      ].join('\n')
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_synth_1',
+                    type: 'function',
+                    function: {
+                      name: 'write_artboard_files',
+                      arguments: JSON.stringify({
+                        summary: '已生成暗房工业合成器',
+                        summaryEn: 'Generated darkroom hardware synth',
+                        artboards: [
+                          {
+                            title: 'OP-1 暗房合成器',
+                            titleEn: 'OP-1 Darkroom Synth',
+                            themeMode: 'dark',
+                            artifactTier: 'app-runtime',
+                            files: { 'src/App.tsx': synthApp },
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:bespoke-token',
+        plaintext: 'sk-bespoke-test-1234',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Bespoke Token Route',
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:bespoke-token',
+      })
+
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Darkroom Synth Studio',
+        mode: 'standalone',
+        activeSkillSlug: 'frontend-design',
+      })
+
+      const s1 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: '设计一台精密暗房工业风模拟合成器与鼓机工作站',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 5000
+      while (Date.now() < d1) {
+        briefEv = events.find(
+          (e) => e.runId === s1.runId && (e.type === 'brief' || e.type === 'error'),
+        )
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.type, briefEv?.messageEn ?? briefEv?.message).toBe('brief')
+      expect(capturedStage1[0]).toContain('Token Mode: FRESH BLANK PROJECT')
+      expect(briefEv?.brief?.tokenPlan?.colors?.background).toBe('#0B0B0E')
+      expect(briefEv?.brief?.tokenPlan?.headingFamily).toContain('SF Mono')
+
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#FF4D00',
+        direction: 'hardware-darkroom',
+        variantCount: 1,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+
+      let completeEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        completeEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (completeEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(completeEv?.type, completeEv?.messageEn ?? completeEv?.message).toBe('complete')
+      expect(completeEv?.tokens?.colors.background).toBe('#0B0B0E')
+      expect(completeEv?.tokens?.colors.surface).toBe('#14161A')
+      expect(completeEv?.tokens?.colors.accent).toBe('#FF4D00')
+      expect(completeEv?.tokens?.paletteName).toBe('Obsidian Hardware')
+      expect(completeEv?.tokens?.typography.headingFamily).toContain('SF Mono')
+      expect(completeEv?.tokens?.radius).toBe(4)
     } finally {
       llmServer.closeAllConnections?.()
       await new Promise<void>((r) => llmServer.close(() => r()))

@@ -97,14 +97,30 @@ const ResilientOptionalKnowledgeNotesSchema = z
   })
   .optional()
 
+const ResilientOptionalColorsSchema = z
+  .unknown()
+  .transform((val) => {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return undefined
+    const rec = val as Record<string, unknown>
+    const out: Record<string, string> = {}
+    for (const key of ['accent', 'background', 'surface', 'text', 'muted', 'border'] as const) {
+      const normalized = normalizeOptionalHex(rec[key])
+      if (normalized) out[key] = normalized
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+  })
+  .optional()
+
 export const Stage1BriefPayloadSchema = z.object({
   title: optionalClampedString(120),
   titleEn: optionalClampedString(120),
   summary: optionalClampedString(1200),
   summaryEn: optionalClampedString(1200),
   accent: ResilientOptionalHexSchema,
+  colors: ResilientOptionalColorsSchema,
   paletteName: optionalClampedString(80),
   fontFamily: optionalClampedString(200),
+  headingFamily: optionalClampedString(200),
   radius: ResilientOptionalRadiusSchema,
   direction: optionalClampedString(240),
   variantCount: ResilientOptionalVariantCountSchema,
@@ -153,7 +169,19 @@ export const DesignBriefDraftSchema: z.ZodType<DesignBriefDraft> = z.object({
       accent: HexColorSchema,
       paletteName: z.string().min(1),
       fontFamily: z.string().optional(),
+      headingFamily: z.string().optional(),
       radius: z.number().optional(),
+      colors: z
+        .object({
+          accent: HexColorSchema,
+          background: HexColorSchema,
+          surface: HexColorSchema,
+          text: HexColorSchema,
+          muted: HexColorSchema,
+          border: HexColorSchema,
+        })
+        .partial()
+        .optional(),
     })
     .optional(),
   visionSummary: z.string().optional(),
