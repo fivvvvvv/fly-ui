@@ -16,6 +16,7 @@ import {
   parseCsvRecords,
   tokenizeBilingual,
 } from '@main/skill/bm25Search'
+import { runBuiltinBm25Search } from '@main/sandbox/skillScriptRunner'
 import {
   loadInstalledSkills,
   parsePresetManifest,
@@ -245,6 +246,95 @@ describe('Isomorphic TS BM25 Design Knowledge Search', () => {
     expect(typoHits.length).toBeGreaterThan(0)
     expect(existsSync(join(resolveBundledSkillsDir(), 'ui-ux-pro-max', 'data', 'ux-guidelines.csv'))).toBe(true)
     expect(typoHits.some((h) => h.id === 'ux-tabular-nums')).toBe(true)
+  })
+
+  it('matches domain palettes, desktop layouts, typography, and UX craft guidelines via runBuiltinBm25Search across expanded bilingual CSV datasets', () => {
+    const uiUxDir = join(resolveBundledSkillsDir(), 'ui-ux-pro-max')
+    const dataDir = join(uiUxDir, 'data')
+
+    // Verify all 4 CSV knowledge tables are rich (>= 18 entries each) while preserving legacy IDs
+    const palettes = parseCsvRecords(readFileSync(join(dataDir, 'palettes.csv'), 'utf8'))
+    const styles = parseCsvRecords(readFileSync(join(dataDir, 'styles.csv'), 'utf8'))
+    const typography = parseCsvRecords(readFileSync(join(dataDir, 'typography.csv'), 'utf8'))
+    const uxRules = parseCsvRecords(readFileSync(join(dataDir, 'ux-guidelines.csv'), 'utf8'))
+    expect(palettes.length).toBeGreaterThanOrEqual(18)
+    expect(styles.length).toBeGreaterThanOrEqual(18)
+    expect(typography.length).toBeGreaterThanOrEqual(18)
+    expect(uxRules.length).toBeGreaterThanOrEqual(18)
+    expect(palettes.some((r) => r.id === 'pal-cobalt-paper')).toBe(true)
+    expect(palettes.some((r) => r.id === 'pal-obsidian-audio')).toBe(true)
+
+    // 1) Personal finance & monthly budget (Chinese + English)
+    const budgetPalZh = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: '个人记账与月度预算应用',
+      category: 'palettes',
+      limit: 3,
+    })
+    expect(budgetPalZh.ok).toBe(true)
+    expect(budgetPalZh.mode).toBe('ts-bm25')
+    expect(budgetPalZh.hits?.[0]?.id).toBe('pal-warm-ledger-sage')
+
+    const budgetStyleZh = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: '个人记账与月度预算应用',
+      category: 'styles',
+      limit: 3,
+    })
+    expect(budgetStyleZh.hits?.[0]?.id).toBe('sty-sidebar-finance-cockpit')
+
+    const budgetPalEn = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: 'personal finance monthly budget expense tracker',
+      category: 'palettes',
+      limit: 3,
+    })
+    expect(budgetPalEn.hits?.[0]?.id).toBe('pal-warm-ledger-sage')
+
+    // 2) AI Studio / Agent Workbench (Chinese + English)
+    const aiPalZh = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: 'AI 智能体工作台控制台',
+      category: 'palettes',
+      limit: 3,
+    })
+    expect(aiPalZh.hits?.[0]?.id).toBe('pal-obsidian-ai-studio')
+
+    const aiStyleEn = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: 'AI studio agent workspace prompt console',
+      category: 'styles',
+      limit: 3,
+    })
+    expect(aiStyleEn.hits?.[0]?.id).toBe('sty-three-pane-ai-workbench')
+
+    // 3) Specialty Coffee Brand (Chinese + English)
+    const coffeePalZh = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: '精品手冲咖啡品牌官网',
+      category: 'palettes',
+      limit: 3,
+    })
+    expect(coffeePalZh.hits?.[0]?.id).toBe('pal-espresso-roastery')
+
+    const coffeeStyleEn = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: 'specialty coffee roastery brand editorial showroom',
+      category: 'styles',
+      limit: 3,
+    })
+    expect(['sty-editorial-magazine-split', 'sty-warm-commerce-showroom']).toContain(
+      coffeeStyleEn.hits?.[0]?.id,
+    )
+
+    // 4) Data visualization & desktop 1280x800 craft guidelines
+    const vizRule = runBuiltinBm25Search({
+      skillDir: uiUxDir,
+      query: '预算 折线图 环形图 数据可视化',
+      category: 'ux-guidelines',
+      limit: 3,
+    })
+    expect(vizRule.hits?.some((h) => h.id === 'ux-inline-svg-charts')).toBe(true)
   })
 })
 
