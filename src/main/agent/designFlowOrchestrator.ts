@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   CDP_AUDIT_MAX_ROUNDS_LIMIT,
@@ -46,6 +46,7 @@ import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import { SandboxExecutor } from '../sandbox/sandboxExecutor'
 import { isPathWithin, SandboxPolicyEngine } from '../sandbox/sandboxPolicy'
 import { runBuiltinBm25Search, runSkillScriptWithFallback } from '../sandbox/skillScriptRunner'
+import type { Bm25SearchHit } from '../skill/bm25Search'
 import { loadInstalledSkillPackages, type LoadedSkillPackage } from '../skill/skillLoader'
 import { normalizeSafeRelativePath } from '../storage/casSnapshotStore'
 import type { AppDatabase } from '../storage/database'
@@ -129,6 +130,104 @@ export interface Stage2RunParams {
   signal: AbortSignal
 }
 
+const SKILL_BODY_PROMPT_MAX_CHARS = 8000
+const SKILL_REFERENCES_PROMPT_MAX_CHARS = 3000
+
+const STANDARD_BM25_CATEGORIES: ReadonlyArray<{
+  category: string
+  heading: string
+  limit: number
+}> = [
+  { category: 'palettes', heading: 'Palettes', limit: 2 },
+  { category: 'styles', heading: 'Layout Styles', limit: 2 },
+  { category: 'typography', heading: 'Typography', limit: 2 },
+  { category: 'ux-guidelines', heading: 'UX & Visualization Guidelines', limit: 3 },
+]
+
+function loadSkillReferencesDigest(skill: LoadedSkillPackage | null): string {
+  if (!skill) return ''
+  const refsDir = join(skill.skillDir, 'references')
+  if (!existsSync(refsDir) || !isPathWithin(refsDir, skill.skillDir)) return ''
+  try {
+    const dirStat = lstatSync(refsDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return ''
+  } catch {
+    return ''
+  }
+
+  let entries: string[]
+  try {
+    entries = readdirSync(refsDir)
+      .filter((name) => name.toLowerCase().endsWith('.md'))
+      .sort((a, b) => a.localeCompare(b))
+  } catch {
+    return ''
+  }
+
+  const sections: string[] = []
+  let remaining = SKILL_REFERENCES_PROMPT_MAX_CHARS
+  for (const name of entries) {
+    if (remaining <= 0) break
+    const filePath = resolve(refsDir, name)
+    if (!isPathWithin(filePath, skill.skillDir)) continue
+    try {
+      const st = lstatSync(filePath)
+      if (st.isSymbolicLink() || !st.isFile()) continue
+      const content = readFileSync(filePath, 'utf8').trim()
+      if (!content) continue
+      const section = `### Reference: references/${name}\n${content}`
+      if (section.length <= remaining) {
+        sections.push(section)
+        remaining -= section.length + 2
+      } else {
+        sections.push(section.slice(0, remaining))
+        remaining = 0
+      }
+    } catch {
+      // skip unreadable reference docs gracefully
+    }
+  }
+
+  return sections.join('\n\n')
+}
+
+function listCsvCategoriesInSkill(skill: LoadedSkillPackage | null): string[] {
+  if (!skill) return []
+  const dataDir = join(skill.skillDir, 'data')
+  if (!existsSync(dataDir) || !isPathWithin(dataDir, skill.skillDir)) return []
+  try {
+    const st = lstatSync(dataDir)
+    if (st.isSymbolicLink() || !st.isDirectory()) return []
+    return readdirSync(dataDir)
+      .filter((name) => name.toLowerCase().endsWith('.csv'))
+      .map((name) => name.replace(/\.csv$/i, ''))
+      .sort((a, b) => a.localeCompare(b))
+  } catch {
+    return []
+  }
+}
+
+function formatBm25HitForPrompt(hit: Bm25SearchHit): string {
+  const rec = hit.record
+  if (hit.category === 'palettes') {
+    return `- [${hit.id}] ${rec.name || hit.id} (${rec.industry || 'General'} | ${rec.mood || 'balanced'}): accent=${rec.accent}, bg=${rec.background}, surface=${rec.surface}, text=${rec.text}, muted=${rec.muted}, border=${rec.border}`
+  }
+  if (hit.category === 'styles') {
+    return `- [${hit.id}] ${rec.style_name || hit.id}: layout="${rec.layout_pattern || ''}" | surface="${rec.surface_rules || ''}" | avoid="${rec.anti_patterns || ''}"`
+  }
+  if (hit.category === 'typography') {
+    return `- [${hit.id}] ${rec.pairing || hit.id} (scale ${rec.scale_ratio || '1.25'}, best for ${rec.best_for || 'web'}): heading=${rec.heading_font || ''}, body=${rec.body_font || ''}, mono=${rec.mono_font || ''}`
+  }
+  if (hit.category === 'ux-guidelines') {
+    return `- [${hit.id}] (${rec.severity || 'high'}) ${rec.rule_title || hit.id}: ${rec.guidance || ''}`
+  }
+  const summary = Object.entries(rec)
+    .filter(([k, v]) => k !== 'id' && k !== 'keywords' && v.trim().length > 0)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ')
+  return `- [${hit.id}] ${summary}`
+}
+
 export class DesignFlowOrchestrator {
   private readonly visualAuditService: VisualAuditService | null
 
@@ -151,6 +250,116 @@ export class DesignFlowOrchestrator {
       userSkillsDir: join(this.deps.userDataPath, 'skills'),
     })
     return packages.find((p) => p.summary.slug === skillSlug) ?? packages[0] ?? null
+  }
+
+  private loadSkillGuidanceBlocks(
+    skill: LoadedSkillPackage | null,
+    headerLabel: string,
+  ): string[] {
+    if (!skill) return []
+    const blocks: string[] = []
+    if (skill.document.body) {
+      blocks.push(
+        `${headerLabel}:\n${skill.document.body.slice(0, SKILL_BODY_PROMPT_MAX_CHARS)}`,
+      )
+    }
+    const referencesDigest = loadSkillReferencesDigest(skill)
+    if (referencesDigest) {
+      blocks.push(
+        `Active Skill Reference Guides (auto-loaded from references/*.md):\n${referencesDigest}`,
+      )
+    }
+    return blocks
+  }
+
+  private buildAutoBm25KnowledgeContext(params: {
+    skill: LoadedSkillPackage | null
+    prompt: string
+  }): { promptBlock: string; hitCount: number; sourceSkillSlug: string | null } {
+    const query = params.prompt.trim()
+    if (!query) {
+      return { promptBlock: '', hitCount: 0, sourceSkillSlug: null }
+    }
+
+    let sourceSkill: LoadedSkillPackage | null = null
+    let categories = listCsvCategoriesInSkill(params.skill)
+    if (categories.length > 0 && params.skill) {
+      sourceSkill = params.skill
+    } else {
+      const fallbackSkill = this.resolveActiveSkillPackage('ui-ux-pro-max')
+      const fallbackCategories = listCsvCategoriesInSkill(fallbackSkill)
+      if (fallbackSkill && fallbackCategories.length > 0) {
+        sourceSkill = fallbackSkill
+        categories = fallbackCategories
+      }
+    }
+
+    if (!sourceSkill || categories.length === 0) {
+      return { promptBlock: '', hitCount: 0, sourceSkillSlug: null }
+    }
+
+    const sectionBlocks: string[] = []
+    const seenIds = new Set<string>()
+    let totalHits = 0
+    const handledCategories = new Set<string>()
+
+    for (const spec of STANDARD_BM25_CATEGORIES) {
+      if (!categories.includes(spec.category)) continue
+      handledCategories.add(spec.category)
+      const searchRes = runBuiltinBm25Search({
+        skillDir: sourceSkill.skillDir,
+        query,
+        category: spec.category,
+        limit: spec.limit,
+      })
+      const uniqueHits = (searchRes.hits ?? []).filter((hit) => {
+        if (seenIds.has(hit.id)) return false
+        seenIds.add(hit.id)
+        return true
+      })
+      if (uniqueHits.length > 0) {
+        totalHits += uniqueHits.length
+        sectionBlocks.push(
+          `[${spec.heading}]\n${uniqueHits.map((hit) => formatBm25HitForPrompt(hit)).join('\n')}`,
+        )
+      }
+    }
+
+    for (const extraCategory of categories) {
+      if (handledCategories.has(extraCategory)) continue
+      const searchRes = runBuiltinBm25Search({
+        skillDir: sourceSkill.skillDir,
+        query,
+        category: extraCategory,
+        limit: 2,
+      })
+      const uniqueHits = (searchRes.hits ?? []).filter((hit) => {
+        if (seenIds.has(hit.id)) return false
+        seenIds.add(hit.id)
+        return true
+      })
+      if (uniqueHits.length > 0) {
+        totalHits += uniqueHits.length
+        sectionBlocks.push(
+          `[${extraCategory}]\n${uniqueHits.map((hit) => formatBm25HitForPrompt(hit)).join('\n')}`,
+        )
+      }
+    }
+
+    if (totalHits === 0) {
+      return { promptBlock: '', hitCount: 0, sourceSkillSlug: sourceSkill.summary.slug }
+    }
+
+    const promptBlock = [
+      `Retrieved Design Knowledge (Auto BM25 Pre-Retrieval from "${sourceSkill.summary.slug}"):`,
+      ...sectionBlocks,
+    ].join('\n')
+
+    return {
+      promptBlock,
+      hitCount: totalHits,
+      sourceSkillSlug: sourceSkill.summary.slug,
+    }
   }
 
   private getTrustMode(): boolean {
@@ -511,19 +720,26 @@ export class DesignFlowOrchestrator {
           ? skill.preset.quickControls
           : GENERIC_FALLBACK_QUICK_CONTROLS
 
-      const inlineSkillExcerpt = skill?.document.body
-        ? `Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md):\n${skill.document.body.slice(0, 3500)}`
-        : ''
+      const skillGuidanceBlocks = this.loadSkillGuidanceBlocks(
+        skill,
+        'Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md)',
+      )
+      const autoBm25 = this.buildAutoBm25KnowledgeContext({
+        skill,
+        prompt: params.prompt,
+      })
 
       const systemPrompt = [
         `You are Fly-UI Stage 1 Design Brief Planner for Design Skill "${skillSlug}".`,
         skill ? `Skill Description: ${skill.document.frontmatter.description}` : '',
-        inlineSkillExcerpt,
+        ...skillGuidanceBlocks,
+        autoBm25.promptBlock,
         tokenContextBlock,
         visionSummary ? `Reference Image Visual Analysis: ${visionSummary}` : '',
         `Available Quick Controls Schema: ${JSON.stringify(quickControls)}`,
         `Target Mode: ${params.targetMode ?? 'new'}${params.targetArtboardId ? ` (artboard=${params.targetArtboardId})` : ''}${params.targetLoc ? ` (loc=${params.targetLoc})` : ''}.`,
-        'Return ONLY valid JSON immediately (only call tools if you need extra reference files or CSV knowledge lookup). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3 (default 1 unless user explicitly requests multiple variants), "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
+        'Brief Craft Requirements: Plan a cohesive, high-craft product architecture tailored to the primary 1280×800 desktop Artboard viewport (plus responsive 768px/390px adaptation). Pick a distinctive, domain-matched brand `accent` Hex and `direction` (honoring Token Mode above), write a concrete `summary` / `summaryEn` specifying desktop multi-column topology (e.g. sidebar/top bar + KPI strip with Hero anchor + 8:4 chart/list/rail split), bespoke inline SVG charts, and interactive state loops, and synthesize 3-6 actionable visual & UX directives (citing retrieved palette/style/typography/UX IDs when available) into `knowledgeNotes` for Stage 2 execution.',
+        'Return ONLY valid JSON immediately (only call tools if you need extra files or additional BM25 queries beyond the pre-retrieved knowledge above). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3 (default 1 unless user explicitly requests multiple variants), "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
         'Default Engine Rule: For normal web apps, dashboards, landing pages, admin consoles, tools, and interactive UI requests, set "artifactEngine": "app-runtime" (standalone React 19 + Tailwind CSS v4 + lucide-react project). ONLY set "static" when the user explicitly asks for a single-file static HTML/SVG page, or "auto" for non-web native code (SwiftUI, Flutter, Kotlin) or pure Markdown specs.',
       ]
         .filter(Boolean)
@@ -1437,9 +1653,17 @@ export class DesignFlowOrchestrator {
               '- Never emit external http(s) scripts/images or traversal/absolute file paths.',
             ].join('\n')
 
-    const inlineStage2Skill = skill?.document.body
-      ? `Active SKILL.md Guidance (already loaded — call write_artboard_files directly):\n${skill.document.body.slice(0, 3000)}`
-      : ''
+    const stage2SkillGuidanceBlocks = this.loadSkillGuidanceBlocks(
+      skill,
+      'Active SKILL.md Guidance (already loaded — call write_artboard_files directly)',
+    )
+    const userPrompt = params.prompt ?? brief?.prompt ?? 'Generate high-craft UI Artboards'
+    const stage2AutoBm25 = isScopedIteration
+      ? { promptBlock: '', hitCount: 0, sourceSkillSlug: null }
+      : this.buildAutoBm25KnowledgeContext({
+          skill,
+          prompt: [userPrompt, brief?.title, brief?.summary].filter(Boolean).join(' '),
+        })
 
     const briefSpecLines = [
       brief?.title ? `Design Brief Title: ${brief.title}${brief.titleEn ? ` (${brief.titleEn})` : ''}` : '',
@@ -1450,14 +1674,33 @@ export class DesignFlowOrchestrator {
         : '',
     ].filter(Boolean)
 
+    const desktopCraftContractBlock = isScopedIteration
+      ? 'VISUAL CRAFT & TOKEN FIDELITY (SCOPED): Preserve existing Project Tokens (`var(--proj-accent)`, `var(--proj-bg)`, `var(--proj-surface)`, `var(--proj-text)`, `var(--proj-muted)`, `var(--proj-border)`), `tabular-nums`, WCAG AA contrast, and surrounding visual polish while surgically updating only the targeted region.'
+      : [
+          'TARGET VIEWPORT & SPATIAL ARCHITECTURE (1280×800 Desktop-First):',
+          '- The primary Artboard presents at a **1280×800 desktop viewport** (while adapting cleanly to 768px tablet and 390px mobile with zero horizontal overflow).',
+          '- Exploit the full 1280px width with deliberate multi-column desktop information architecture (e.g. 220-248px left navigation rail or crisp 64px top command bar + 4-card KPI strip + 8:4 or 7:5 asymmetric main/secondary zones or 12-col Bento grid). NEVER collapse a desktop app into a narrow centered single-column strip or generic 3-equal-icon-card boilerplate.',
+          'VISUAL CRAFT, PROJECT TOKEN FIDELITY & INTERACTIVE CLOSURE:',
+          '- Three-Tier Surface Materiality & 60/30/10 Brand Color Discipline: Establish clear contrast between Tier 1 soft canvas backdrop (`var(--proj-bg)`), Tier 2 1px-bordered elevated cards (`var(--proj-surface)` + `var(--proj-border)` + `var(--proj-shadow-card)`), and Tier 3 focal anchor (such as one high-contrast dark charcoal `#14171C` or rich brand-accent Hero KPI card). Actively consume `var(--proj-accent)` across primary CTAs, active navigation indicators, active chart lines/bars, progress fills, and soft 8%-12% tinted icon badges via `color-mix(in srgb, var(--proj-accent) 10%, transparent)`. Reject washed-out flat white monochrome wireframes.',
+          '- Hand-Crafted Responsive Inline SVG Charts: Whenever the domain includes finance, budgeting, statistics, trends, allocations, or analytics, author bespoke responsive `<svg viewBox="...">` visualizations (smooth `<defs><linearGradient>` area trend chart, rounded comparison bars, or center-KPI donut chart) with dashed horizontal gridlines, axis ticks, `tabular-nums`, and interactive hover/click readouts—never plain text placeholders or crude flat bars.',
+          '- Authentic Domain Data & Real Interactive Loop: Populate 6-8 realistic records in the user prompt language with real `lucide-react` icons inside 36px tinted rounded containers, timestamps, category pills, and `tabular-nums` alignment. Wire real React state across timeframe/view switchers (updating KPIs & SVG charts), category filter pills + search (with empty-state reset), and a working add/create modal or drawer that genuinely appends new entries and recalculates totals & charts live.',
+          ...(targetMode === 'new' && effectiveVariantCount > 1
+            ? [
+                `- Multi-Variant Differentiation: Make all ${effectiveVariantCount} Variants structurally distinct explorations (varying navigation topology, light vs darkroom surface polarity, or analytical density) rather than cosmetic color swaps.`,
+              ]
+            : []),
+        ].join('\n')
+
     const stage2SystemPrompt = [
       `You are Fly-UI Stage 2 Artifact Generator for Design Skill "${skillSlug}".`,
-      inlineStage2Skill,
+      ...stage2SkillGuidanceBlocks,
       `Direction: ${effectiveDirection}. Accent: ${effectiveAccent}. Variant Count: ${effectiveVariantCount}. Artifact Engine: ${effectiveArtifactEngine}.`,
       `Control Values: ${JSON.stringify(effectiveControlValues)}.`,
       `Project Tokens: ${JSON.stringify(effectiveProjectTokens)}.`,
       ...briefSpecLines,
+      stage2AutoBm25.promptBlock,
       brief?.visionSummary ? `Visual Reference Notes: ${brief.visionSummary}` : '',
+      desktopCraftContractBlock,
       isScopedIteration
         ? `ITERATE MODE (SCOPED ITERATION, tier=${targetTierHint || effectiveArtifactEngine}): Surgically edit ONLY the targeted region (${effectiveLocs.join(', ')})${params.regionSummary ? ` [${params.regionSummary.count} element(s)]` : ''}. Scoped Source Context:\n${targetContextSnippet}`
         : targetMode === 'iterate'
@@ -1474,8 +1717,6 @@ export class DesignFlowOrchestrator {
     ]
       .filter(Boolean)
       .join('\n')
-
-    const userPrompt = params.prompt ?? brief?.prompt ?? 'Generate high-craft UI Artboards'
 
     const stage2RoleSlot: ModelRoleSlot = isScopedIteration ? 'fast' : 'architect'
     const stage2Tools: ReActToolHandler[] = isScopedIteration
