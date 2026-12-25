@@ -254,6 +254,152 @@ export class CdpEngine {
     }
   }
 
+  private async loadUrlWithTimeout(
+    transport: CdpSessionTransport,
+    url: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted) {
+      const err = new Error('CDP navigation aborted')
+      err.name = 'AbortError'
+      throw err
+    }
+
+    const effectiveTimeout = Math.max(20, timeoutMs)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          const err = new Error('CDP navigation aborted')
+          err.name = 'AbortError'
+          reject(err)
+        }
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+        timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort)
+          reject(
+            new Error(
+              `${ERROR_CODES.CDP_TIMEOUT}: Offscreen CDP navigation timed out after ${effectiveTimeout}ms`,
+            ),
+          )
+        }, effectiveTimeout)
+        if (typeof timer.unref === 'function') {
+          timer.unref()
+        }
+        transport.loadUrl(url).then(
+          () => {
+            signal?.removeEventListener('abort', onAbort)
+            resolve()
+          },
+          (err) => {
+            signal?.removeEventListener('abort', onAbort)
+            reject(err)
+          },
+        )
+      })
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private async preparePageSession(
+    transport: CdpSessionTransport,
+    options: {
+      url: string
+      artifactTier: ArtifactTier
+      viewport: ResolvedViewport
+      scale?: 1 | 2 | 3
+      transparent?: boolean
+      enableAuditObservers?: boolean
+      timeoutMs?: number
+      signal?: AbortSignal
+    },
+  ): Promise<{
+    preloadScriptId?: string
+    readiness: { timedOut: boolean; earlyError: boolean }
+  }> {
+    const {
+      viewport,
+      scale = 1,
+      transparent = false,
+      enableAuditObservers = false,
+      signal,
+    } = options
+    const totalBudgetMs = Math.max(20, options.timeoutMs ?? this.defaultReadyTimeoutMs)
+    const startedAt = Date.now()
+
+    await transport.sendCommand('Page.enable')
+    await transport.sendCommand('Runtime.enable')
+    let preloadScriptId: string | undefined
+    if (enableAuditObservers) {
+      await transport.sendCommand('Network.enable').catch(() => {})
+      await transport.sendCommand('Log.enable').catch(() => {})
+      const addedScript = await transport
+        .sendCommand<{ identifier?: string }>('Page.addScriptToEvaluateOnNewDocument', {
+          source: CDP_PRELOAD_OBSERVER_SCRIPT,
+        })
+        .catch(() => undefined)
+      preloadScriptId = addedScript?.identifier
+    }
+
+    await transport.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: viewport.width,
+      height: viewport.height,
+      deviceScaleFactor: scale,
+      mobile: viewport.isMobile,
+    })
+    await transport.setViewport(viewport.width, viewport.height)
+
+    if (transparent) {
+      await transport.sendCommand('Emulation.setDefaultBackgroundColorOverride', {
+        color: { r: 0, g: 0, b: 0, a: 0 },
+      })
+    }
+
+    try {
+      await this.loadUrlWithTimeout(transport, options.url, totalBudgetMs, signal)
+      const remainingMs = Math.max(20, totalBudgetMs - (Date.now() - startedAt))
+      const readiness = await this.waitForCompositeReadiness(
+        transport,
+        options.artifactTier === 'app-runtime',
+        remainingMs,
+        signal,
+      )
+      return { preloadScriptId, readiness }
+    } catch (err) {
+      if (preloadScriptId) {
+        await transport
+          .sendCommand('Page.removeScriptToEvaluateOnNewDocument', {
+            identifier: preloadScriptId,
+          })
+          .catch(() => {})
+      }
+      throw err
+    }
+  }
+
+  private async cleanupPageSession(
+    transport: CdpSessionTransport,
+    options: {
+      unsub?: () => void
+      preloadScriptId?: string
+      resetTransparency?: boolean
+    } = {},
+  ): Promise<void> {
+    options.unsub?.()
+    if (options.preloadScriptId) {
+      await transport
+        .sendCommand('Page.removeScriptToEvaluateOnNewDocument', {
+          identifier: options.preloadScriptId,
+        })
+        .catch(() => {})
+    }
+    await this.resetEmulationState(transport, Boolean(options.resetTransparency))
+  }
+
   private async resetEmulationState(
     transport: CdpSessionTransport,
     resetTransparency: boolean,
@@ -272,6 +418,7 @@ export class CdpEngine {
     const scale: 1 | 2 | 3 = options.scale ?? 1
     const fullPage = options.fullPage ?? true
     const transparent = Boolean(options.transparent)
+    const hasExplicitTarget = Boolean(options.loc || options.selector)
     const effectiveMaxHeight = Math.max(
       160,
       Math.min(options.maxHeight ?? CDP_CAPTURE_MAX_HEIGHT, CDP_CAPTURE_MAX_HEIGHT),
@@ -279,32 +426,39 @@ export class CdpEngine {
     const { url, artifactTier } = this.resolveTargetArtboard(options)
 
     return await this.pool.withSession(async (transport) => {
-      await transport.sendCommand('Page.enable')
-      await transport.sendCommand('Runtime.enable')
-      await transport.sendCommand('Emulation.setDeviceMetricsOverride', {
-        width: vp.width,
-        height: vp.height,
-        deviceScaleFactor: scale,
-        mobile: vp.isMobile,
-      })
-      await transport.setViewport(vp.width, vp.height)
-
-      if (transparent) {
-        await transport.sendCommand('Emulation.setDefaultBackgroundColorOverride', {
-          color: { r: 0, g: 0, b: 0, a: 0 },
-        })
-      }
-
       try {
-        await transport.loadUrl(url)
-        await this.waitForCompositeReadiness(
-          transport,
-          artifactTier === 'app-runtime',
-          options.timeoutMs ?? this.defaultReadyTimeoutMs,
-          options.signal,
-        )
+        try {
+          await this.preparePageSession(transport, {
+            url,
+            artifactTier,
+            viewport: vp,
+            scale,
+            transparent,
+            timeoutMs: options.timeoutMs,
+            signal: options.signal,
+          })
+        } catch (err) {
+          if (err instanceof Error && err.message.includes(ERROR_CODES.CDP_TIMEOUT)) {
+            return {
+              ok: false,
+              artboardId: options.artboardId,
+              viewportPreset: vp.viewportPreset,
+              width: 0,
+              height: 0,
+              scale,
+              fullPage: hasExplicitTarget ? false : fullPage,
+              transparent,
+              clipped: hasExplicitTarget,
+              targetLoc: options.loc,
+              targetSelector: options.selector,
+              errorCode: ERROR_CODES.CDP_TIMEOUT,
+              message: '离屏预览加载超时，未能完成截屏。',
+              messageEn: 'Offscreen preview load timed out before capture completed.',
+            }
+          }
+          throw err
+        }
 
-        const hasExplicitTarget = Boolean(options.loc || options.selector)
         let clipX = 0
         let clipY = 0
         let clipWidth = vp.width
@@ -421,7 +575,7 @@ export class CdpEngine {
           buffer: Buffer.from(shot.data, 'base64'),
         }
       } finally {
-        await this.resetEmulationState(transport, transparent)
+        await this.cleanupPageSession(transport, { resetTransparency: transparent })
       }
     }, options.signal)
   }
@@ -511,32 +665,17 @@ export class CdpEngine {
 
       let preloadScriptId: string | undefined
       try {
-        await transport.sendCommand('Page.enable')
-        await transport.sendCommand('Runtime.enable')
-        await transport.sendCommand('Network.enable').catch(() => {})
-        await transport.sendCommand('Log.enable').catch(() => {})
-        const addedScript = await transport
-          .sendCommand<{ identifier?: string }>('Page.addScriptToEvaluateOnNewDocument', {
-            source: CDP_PRELOAD_OBSERVER_SCRIPT,
-          })
-          .catch(() => undefined)
-        preloadScriptId = addedScript?.identifier
-
-        await transport.sendCommand('Emulation.setDeviceMetricsOverride', {
-          width: vp.width,
-          height: vp.height,
-          deviceScaleFactor: 1,
-          mobile: vp.isMobile,
+        const prepared = await this.preparePageSession(transport, {
+          url,
+          artifactTier,
+          viewport: vp,
+          scale: 1,
+          enableAuditObservers: true,
+          timeoutMs: options.timeoutMs,
+          signal: options.signal,
         })
-        await transport.setViewport(vp.width, vp.height)
-
-        await transport.loadUrl(url)
-        const readiness = await this.waitForCompositeReadiness(
-          transport,
-          artifactTier === 'app-runtime',
-          options.timeoutMs ?? this.defaultReadyTimeoutMs,
-          options.signal,
-        )
+        preloadScriptId = prepared.preloadScriptId
+        const readiness = prepared.readiness
 
         const rawDom = await this.evaluateValue<RawDomAuditSnapshot>(
           transport,
@@ -614,15 +753,7 @@ export class CdpEngine {
             : {}),
         }
       } finally {
-        unsub()
-        if (preloadScriptId) {
-          await transport
-            .sendCommand('Page.removeScriptToEvaluateOnNewDocument', {
-              identifier: preloadScriptId,
-            })
-            .catch(() => {})
-        }
-        await this.resetEmulationState(transport, false)
+        await this.cleanupPageSession(transport, { unsub, preloadScriptId })
       }
     }, options.signal)
   }
@@ -637,24 +768,32 @@ export class CdpEngine {
     const { url, artifactTier } = this.resolveTargetArtboard(options)
 
     return await this.pool.withSession(async (transport) => {
-      await transport.sendCommand('Page.enable')
-      await transport.sendCommand('Runtime.enable')
-      await transport.sendCommand('Emulation.setDeviceMetricsOverride', {
-        width: vp.width,
-        height: vp.height,
-        deviceScaleFactor: 1,
-        mobile: vp.isMobile,
-      })
-      await transport.setViewport(vp.width, vp.height)
-
       try {
-        await transport.loadUrl(url)
-        await this.waitForCompositeReadiness(
-          transport,
-          artifactTier === 'app-runtime',
-          options.timeoutMs ?? this.defaultReadyTimeoutMs,
-          options.signal,
-        )
+        try {
+          await this.preparePageSession(transport, {
+            url,
+            artifactTier,
+            viewport: vp,
+            scale: 1,
+            timeoutMs: options.timeoutMs,
+            signal: options.signal,
+          })
+        } catch (err) {
+          if (err instanceof Error && err.message.includes(ERROR_CODES.CDP_TIMEOUT)) {
+            return {
+              ok: false,
+              artboardId: options.artboardId,
+              viewportPreset: vp.viewportPreset,
+              targetLoc: options.loc,
+              targetSelector: options.selector,
+              nodes: [],
+              errorCode: ERROR_CODES.CDP_TIMEOUT,
+              message: '离屏预览加载超时，未能完成计算样式采集。',
+              messageEn: 'Offscreen preview load timed out before inspecting computed styles.',
+            }
+          }
+          throw err
+        }
 
         const inspected = await this.evaluateValue<{
           found?: boolean
@@ -699,7 +838,7 @@ export class CdpEngine {
           truncated: Boolean(inspected.truncated),
         }
       } finally {
-        await this.resetEmulationState(transport, false)
+        await this.cleanupPageSession(transport)
       }
     }, options.signal)
   }

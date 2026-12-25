@@ -15,8 +15,10 @@ import type {
   Artboard,
   ProjectMeta,
 } from '@shared/types/domain'
+import { BuiltInAgentProvider } from '@main/agent/builtInAgentProvider'
 import { RunTraceRecorder } from '@main/agent/runTraceRecorder'
 import { VisualAuditService } from '@main/agent/visualAuditService'
+import { SandboxApprovalManager } from '@main/sandbox/sandboxApprovalManager'
 import type { RawDomAuditSnapshot } from '@main/cdp/cdpAuditScript'
 import { CdpEngine } from '@main/cdp/cdpEngine'
 import type {
@@ -1038,6 +1040,182 @@ describe('Phase 5A T2 — VisualAuditService two-stage self-heal, degradation & 
         .find((e) => e.artboard.id === artboard.id)?.artboard
       expect(abAfter?.snapshots.length).toBe(snapCountBefore)
       expect(ERROR_CODES.INVALID_PAYLOAD).toBeTruthy()
+    } finally {
+      await llmStub.close()
+    }
+  })
+
+  it('mandatorily rolls back pre-heal Snapshot when post-write recheck is aborted or throws a non-abort CDP exception', async () => {
+    const project = workspaceStore.createProject({
+      name: 'Recheck Abort Rollback Project',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    const initialHtml = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><style>:root{--proj-accent:#2563EB;--proj-radius:10px;--proj-font:sans-serif;}</style></head>
+<body>
+  <main>
+    <h1>Original Unpatched Hero</h1>
+    <img src="broken-recheck.png" alt="hero" />
+  </main>
+</body>
+</html>`
+    const committed = workspaceStore.commitGeneratedArtboards({
+      projectId: project.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '复检回滚测试页',
+          titleEn: 'Recheck Rollback Page',
+          themeMode: 'light',
+          artifactTier: 'static',
+          html: initialHtml,
+        },
+      ],
+    })
+    const artboard = committed.artboards[0]
+    syncPreviewForProject(workspaceStore, previewServer, project.id)
+    const htmlPath = join(workspaceStore.getArtboardDir(project.id, artboard.id), 'index.html')
+
+    let recheckFailureMode: 'abort' | 'throw' = 'abort'
+    let abortCtrl = new AbortController()
+    let loadSeq = 0
+    let observedPatchedOnDiskBeforeFail = false
+
+    const observations: RecordedCdpObservation[] = []
+    const cdpEngine = new CdpEngine({
+      previewBaseUrlProvider: () => previewServer.getBaseUrl(),
+      hostFactory: createScriptedCdpHostFactory(({ loadIndex }) => {
+        loadSeq = loadIndex
+        const currentDisk = readFileSync(htmlPath, 'utf8')
+        if (currentDisk.includes('Patched Pending Recheck')) {
+          observedPatchedOnDiskBeforeFail = true
+          if (recheckFailureMode === 'abort') {
+            abortCtrl.abort()
+            const err = new Error('Simulated abort during recheck')
+            err.name = 'AbortError'
+            throw err
+          }
+          throw new Error('Simulated CDP target crash during recheck')
+        }
+        return {
+          dom: makeCleanDom({
+            brokenImages: [{ src: 'broken-recheck.png', alt: 'hero', loc: 'index.html:7:5' }],
+          }),
+        }
+      }, observations),
+      readyPollIntervalMs: 5,
+    })
+    activeCdpEngine = cdpEngine
+
+    const llmStub = await startStubLlmServer(({ hasImagePart, body }) => {
+      if (hasImagePart) {
+        return { status: 400, jsonBody: { error: { message: 'text-only model' } } }
+      }
+      const msgs = body.messages as Array<{ role?: string }>
+      const hasToolMsg = msgs.some((m) => m.role === 'tool')
+      if (!hasToolMsg) {
+        return {
+          sseChunks: [
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_patch_recheck',
+                        function: {
+                          name: 'patch_artboard_source',
+                          arguments: JSON.stringify({
+                            patches: [
+                              {
+                                filePath: 'index.html',
+                                targetText: '<h1>Original Unpatched Hero</h1>\n    <img src="broken-recheck.png" alt="hero" />',
+                                replacementText:
+                                  '<h1>Patched Pending Recheck</h1>\n    <svg width="32" height="32"></svg>',
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            },
+          ],
+        }
+      }
+      return {
+        sseChunks: [{ choices: [{ delta: { content: '{"summary":"patched"}' }, finish_reason: 'stop' }] }],
+      }
+    })
+
+    try {
+      await registerSlotRoute({
+        roleSlot: 'architect',
+        baseUrl: llmStub.baseUrl,
+        modelName: 'recheck-architect',
+        label: 'Recheck Architect',
+      })
+
+      const service = new VisualAuditService({
+        cdpEngine,
+        modelRouter,
+        workspaceStore,
+        previewServer,
+      })
+
+      // 1) Abort during post-write recheck -> MUST rollback disk & preview to pre-heal Snapshot before rethrowing abort
+      recheckFailureMode = 'abort'
+      abortCtrl = new AbortController()
+      observedPatchedOnDiskBeforeFail = false
+
+      await expect(
+        service.auditAndHealArtboard({
+          runId: 'run-recheck-abort',
+          projectId: project.id,
+          artboardId: artboard.id,
+          mode: 'auto',
+          maxRounds: 1,
+          signal: abortCtrl.signal,
+        }),
+      ).rejects.toThrow(/abort/i)
+
+      expect(observedPatchedOnDiskBeforeFail).toBe(true)
+      expect(readFileSync(htmlPath, 'utf8')).toContain('Original Unpatched Hero')
+      expect(readFileSync(htmlPath, 'utf8')).not.toContain('Patched Pending Recheck')
+      expect(previewServer.getRawHtml(project.id, artboard.id)).toContain('Original Unpatched Hero')
+
+      // 2) Non-abort CDP exception during post-write recheck -> MUST rollback disk & return safe WARN summary
+      recheckFailureMode = 'throw'
+      abortCtrl = new AbortController()
+      observedPatchedOnDiskBeforeFail = false
+
+      const throwRes = await service.auditAndHealArtboard({
+        runId: 'run-recheck-crash',
+        projectId: project.id,
+        artboardId: artboard.id,
+        mode: 'auto',
+        maxRounds: 2,
+        signal: abortCtrl.signal,
+      })
+
+      expect(observedPatchedOnDiskBeforeFail).toBe(true)
+      expect(loadSeq).toBeGreaterThanOrEqual(4)
+      expect(throwRes.healed).toBe(false)
+      expect(throwRes.rolledBack).toBe(true)
+      expect(throwRes.summary.status).toBe('warn')
+      expect(throwRes.summary.rolledBack).toBe(true)
+      expect(throwRes.summary.rollbackSnapshotId).toBeTruthy()
+      expect(throwRes.summary.rollbackReason).toContain('复检异常')
+      expect(throwRes.summary.rollbackReasonEn).toContain('post-write recheck failed')
+      expect(throwRes.summary.rounds.some((r) => r.rolledBack === true)).toBe(true)
+      expect(readFileSync(htmlPath, 'utf8')).toContain('Original Unpatched Hero')
+      expect(readFileSync(htmlPath, 'utf8')).not.toContain('Patched Pending Recheck')
     } finally {
       await llmStub.close()
     }
@@ -2581,6 +2759,578 @@ export default function App() {
       expect(
         readFileSync(join(proj.rootPath, 'artboards', appAb.id, 'src', 'App.tsx'), 'utf8'),
       ).toContain('max-w-full')
+    } finally {
+      await llmStub.close()
+    }
+  })
+
+  it('isolates single-Variant non-abort audit failure during multi-Variant Stage 2 so remaining Variants heal and run completes with WARN', async () => {
+    const variant1Html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><style>:root{--proj-accent:#2563EB;--proj-radius:10px;--proj-font:sans-serif;}</style></head>
+<body><main><h1>Variant Alpha</h1><p>First persisted design exploration card with full hero layout.</p></main></body>
+</html>`
+    const variant2BrokenHtml = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><style>:root{--proj-accent:#2563EB;--proj-radius:10px;--proj-font:sans-serif;}</style></head>
+<body><main><h1>Variant Beta</h1><img src="broken-beta.png" alt="beta" /><p>Second persisted design exploration card.</p></main></body>
+</html>`
+
+    const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'Multi-Variant Fault Isolation Project',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+
+    const llmStub = await startStubLlmServer(({ hasImagePart, body }) => {
+      if (hasImagePart) {
+        return { status: 400, jsonBody: { error: { message: 'unsupported image' } } }
+      }
+      const msgs = body.messages as Array<{ role?: string; content?: string }>
+      const sys = String(msgs.find((m) => m.role === 'system')?.content ?? '')
+      const hasTool = msgs.some((m) => m.role === 'tool')
+
+      if (sys.includes('Stage 1 Design Brief Planner')) {
+        return {
+          sseChunks: [
+            {
+              choices: [
+                {
+                  delta: {
+                    content: JSON.stringify({
+                      title: '双 Variant 隔离测试',
+                      titleEn: 'Dual Variant Isolation',
+                      accent: '#2563EB',
+                      direction: 'editorial',
+                      variantCount: 2,
+                      artifactEngine: 'static',
+                    }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            },
+          ],
+        }
+      }
+
+      if (sys.includes('Visual Self-Heal Specialist')) {
+        if (!hasTool) {
+          return {
+            sseChunks: [
+              {
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_heal_beta',
+                          function: {
+                            name: 'patch_artboard_source',
+                            arguments: JSON.stringify({
+                              patches: [
+                                {
+                                  filePath: 'index.html',
+                                  targetText: '<img src="broken-beta.png" alt="beta" />',
+                                  replacementText: '<svg width="32" height="32"></svg>',
+                                },
+                              ],
+                            }),
+                          },
+                        },
+                      ],
+                    },
+                    finish_reason: 'tool_calls',
+                  },
+                ],
+              },
+            ],
+          }
+        }
+        return {
+          sseChunks: [{ choices: [{ delta: { content: '{"summary":"healed beta"}' }, finish_reason: 'stop' }] }],
+        }
+      }
+
+      // Stage 2 generation producing 2 variants
+      if (!hasTool) {
+        return {
+          sseChunks: [
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_write_two_variants',
+                        function: {
+                          name: 'write_artboard_files',
+                          arguments: JSON.stringify({
+                            artboards: [
+                              {
+                                title: 'Variant Alpha',
+                                titleEn: 'Variant Alpha',
+                                themeMode: 'light',
+                                artifactTier: 'static',
+                                html: variant1Html,
+                              },
+                              {
+                                title: 'Variant Beta',
+                                titleEn: 'Variant Beta',
+                                variantLabel: 'Beta',
+                                themeMode: 'dark',
+                                artifactTier: 'static',
+                                html: variant2BrokenHtml,
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            },
+          ],
+        }
+      }
+      return {
+        sseChunks: [{ choices: [{ delta: { content: '{"summary":"generated two variants"}' }, finish_reason: 'stop' }] }],
+      }
+    })
+
+    // First variant throws a non-abort CDP error (containing a query token that must be redacted);
+    // second variant fails initial check then heals cleanly.
+    let firstVariantId: string | null = null
+    cdpResolver = ({ artboardId }) => {
+      if (firstVariantId === null) {
+        firstVariantId = artboardId
+      }
+      if (artboardId === firstVariantId) {
+        throw new Error('CDP execution crashed at http://127.0.0.1:9999/?token=secret-cdp-leak-999')
+      }
+      const betaHtml = readFileSync(join(proj.rootPath, 'artboards', artboardId, 'index.html'), 'utf8')
+      return betaHtml.includes('broken-beta.png')
+        ? {
+            dom: makeCleanDom({
+              brokenImages: [{ src: 'broken-beta.png', alt: 'beta', loc: 'index.html:4:30' }],
+            }),
+          }
+        : { dom: makeCleanDom() }
+    }
+
+    try {
+      await saveRoute({
+        roleSlot: 'architect',
+        baseUrl: llmStub.baseUrl,
+        modelName: 'isolation-architect',
+        label: 'Isolation Architect',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, {
+        cdpAuditEnabled: true,
+        cdpAuditMaxRounds: 1,
+      })
+
+      const run = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Generate 2 variants with fault isolation',
+        attachmentLabels: [],
+        cdpAudit: true,
+        fastSkip: true,
+        artifactEngine: 'static',
+      })
+      const terminal = await waitForTerminalEvent(events, run.runId)
+
+      // Must complete with WARN (NOT ERROR) and preserve BOTH persisted artboards
+      expect(terminal.type, terminal.messageEn ?? terminal.message).toBe('complete')
+      expect(terminal.badge).toBe('WARN')
+      expect(terminal.artboards).toHaveLength(2)
+      expect(terminal.visualAudits).toHaveLength(2)
+
+      const alphaAudit = terminal.visualAudits?.find((a) => a.artboardId === firstVariantId)
+      const betaAudit = terminal.visualAudits?.find((a) => a.artboardId !== firstVariantId)
+      expect(alphaAudit?.status).toBe('warn')
+      expect(alphaAudit?.summary).not.toContain('secret-cdp-leak-999')
+      expect(alphaAudit?.summaryEn).not.toContain('secret-cdp-leak-999')
+      expect(betaAudit?.status).toBe('healed')
+      expect(betaAudit?.passed).toBe(true)
+
+      const betaDisk = readFileSync(
+        join(proj.rootPath, 'artboards', betaAudit!.artboardId, 'index.html'),
+        'utf8',
+      )
+      expect(betaDisk).not.toContain('broken-beta.png')
+    } finally {
+      await llmStub.close()
+    }
+  })
+
+  it('keeps project lock held on cancelRun until the old background task finishes cleanup in finally, then unlocks cleanly', async () => {
+    const localWorkspace = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+    })
+    localWorkspace.bootstrap()
+    const proj = localWorkspace.createProject({
+      name: 'Cancel Lock Race Project',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    const committed = localWorkspace.commitGeneratedArtboards({
+      projectId: proj.id,
+      targetMode: 'new',
+      items: [
+        {
+          title: '取消锁竞态页',
+          titleEn: 'Cancel Lock Page',
+          themeMode: 'light',
+          artifactTier: 'static',
+          html: '<!DOCTYPE html><html><body><main><h1>Lock Guard</h1><p>Content body for lock guard test.</p></main></body></html>',
+        },
+      ],
+    })
+    const ab = committed.artboards[0]
+    syncPreviewForProject(localWorkspace, server, proj.id)
+
+    let auditEntered!: () => void
+    const auditEnteredPromise = new Promise<void>((resolve) => {
+      auditEntered = resolve
+    })
+    let allowTeardownExit!: () => void
+    const teardownGate = new Promise<void>((resolve) => {
+      allowTeardownExit = resolve
+    })
+    let callCount = 0
+
+    // Fake CdpEngine whose 1st runDeterministicAudit lingers in teardown after abort until gate releases
+    const gatedCdpEngine = {
+      async runDeterministicAudit(opts: { signal?: AbortSignal }) {
+        callCount += 1
+        if (callCount === 1) {
+          auditEntered()
+          await new Promise<void>((resolve) => {
+            if (opts.signal?.aborted) {
+              resolve()
+              return
+            }
+            opts.signal?.addEventListener('abort', () => resolve(), { once: true })
+          })
+          // Simulate ongoing rollback / disk cleanup before finally exits
+          await teardownGate
+          const err = new Error('aborted after cleanup')
+          err.name = 'AbortError'
+          throw err
+        }
+        return {
+          audit: {
+            artboardId: ab.id,
+            passed: true,
+            consoleErrors: 0,
+            overflowIssues: 0,
+            brokenImages: 0,
+            summary: '确定性视觉自检通过（桌面，0 项故障）',
+            summaryEn: 'Deterministic visual audit passed (Desktop, 0 faults)',
+            viewportPreset: 'desktop' as const,
+            metrics: {
+              runtimeErrors: 0,
+              compileErrors: 0,
+              consoleErrors: 0,
+              brokenImages: 0,
+              failedResources: 0,
+              overflowIssues: 0,
+              truncationIssues: 0,
+              overlapIssues: 0,
+              zeroSizeElements: 0,
+              blankScreen: false,
+              readyTimedOut: false,
+              hardFaultCount: 0,
+            },
+            issues: [],
+            hardFaultCount: 0,
+            matchedLocs: [],
+            pageWidth: 1280,
+            pageHeight: 800,
+            readyTimedOut: false,
+            auditedAt: new Date().toISOString(),
+          },
+        }
+      },
+    } as unknown as CdpEngine
+
+    const providerEvents: AgentStreamEvent[] = []
+    const router = new ModelRouter({ database: db, secretStore, retryDelayMs: 5 })
+    const approvalManager = new SandboxApprovalManager({ emitEvent: (ev) => providerEvents.push(ev) })
+    const provider = new BuiltInAgentProvider({
+      database: db,
+      secretStore,
+      workspaceStore: localWorkspace,
+      previewServer: server,
+      modelRouter: router,
+      approvalManager,
+      cdpEngine: gatedCdpEngine,
+      userDataPath: tempDir,
+      emitEvent: (ev) => providerEvents.push(ev),
+    })
+
+    const firstRun = await provider.runVisualAudit({ projectId: proj.id, artboardId: ab.id })
+    await auditEnteredPromise
+
+    // Trigger cancelRun synchronously while background task is still inside teardownGate
+    const cancelled = provider.cancelRun(firstRun.runId)
+    expect(cancelled).toBe(true)
+
+    // While old run has NOT exited finally, new run MUST be rejected with RUN_IN_PROGRESS
+    const racingRun = await provider.runVisualAudit({ projectId: proj.id, artboardId: ab.id })
+    expect(racingRun.code).toBe(ERROR_CODES.RUN_IN_PROGRESS)
+    const busyEv = providerEvents.find(
+      (e) => e.runId === racingRun.runId && e.errorCode === ERROR_CODES.RUN_IN_PROGRESS,
+    )
+    expect(busyEv?.message).toContain('Visual Audit')
+    expect(busyEv?.message).not.toContain('visual_audit')
+    expect(busyEv?.messageEn).toContain('Visual Audit')
+    expect(busyEv?.messageEn).not.toContain('visual_audit')
+
+    // Release teardown gate and wait for old run to settle -> lock is now released
+    allowTeardownExit()
+    await provider.waitForRunSettled(firstRun.runId)
+
+    const nextRun = await provider.runVisualAudit({ projectId: proj.id, artboardId: ab.id })
+    expect(nextRun.code).toBeUndefined()
+    const terminal = await waitForTerminalEvent(providerEvents, nextRun.runId)
+    expect(terminal.type, terminal.messageEn ?? terminal.message).toBe('complete')
+    expect(terminal.badge).toBe('DONE')
+  })
+
+  it('consumes sourceRunId in runVisualSelfHeal: skips redundant vision call when source had only deterministic faults now fixed, but runs vision when source had unresolved high-priority visual defects', async () => {
+    const htmlWithImg = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><style>:root{--proj-accent:#2563EB;--proj-radius:10px;--proj-font:sans-serif;}</style></head>
+<body><main><h1>Source Context Check</h1><img src="broken-source.png" alt="src" /><p>Detailed section copy for sourceRunId verification.</p></main></body>
+</html>`
+    const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+      name: 'SourceRunId Context Project',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+
+    let visionReplyMode: 'clean' | 'high_defect' = 'clean'
+    const llmStub = await startStubLlmServer(({ hasImagePart, body }) => {
+      if (hasImagePart) {
+        if (visionReplyMode === 'high_defect') {
+          return {
+            jsonBody: {
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      passed: false,
+                      issues: [
+                        {
+                          severity: 'high',
+                          category: 'contrast',
+                          message: '正文与背景对比度不足',
+                          messageEn: 'Insufficient body text contrast against surface',
+                        },
+                      ],
+                      summary: '检出高优先级对比度缺陷',
+                      summaryEn: 'Detected high-priority contrast defect',
+                    }),
+                  },
+                },
+              ],
+            },
+          }
+        }
+        return {
+          jsonBody: {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    passed: true,
+                    issues: [],
+                    summary: '视觉审诊通过',
+                    summaryEn: 'Vision review passed',
+                  }),
+                },
+              },
+            ],
+          },
+        }
+      }
+
+      const msgs = body.messages as Array<{ role?: string; content?: string }>
+      const sys = String(msgs.find((m) => m.role === 'system')?.content ?? '')
+      const hasTool = msgs.some((m) => m.role === 'tool')
+      if (sys.includes('Stage 1 Design Brief Planner')) {
+        return {
+          sseChunks: [
+            {
+              choices: [
+                {
+                  delta: {
+                    content: JSON.stringify({
+                      title: '来源追踪页',
+                      titleEn: 'Source Tracking Page',
+                      accent: '#2563EB',
+                      direction: 'editorial',
+                      variantCount: 1,
+                      artifactEngine: 'static',
+                    }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (!hasTool) {
+        return {
+          sseChunks: [
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_seed_source_ctx',
+                        function: {
+                          name: 'write_artboard_files',
+                          arguments: JSON.stringify({
+                            artboards: [
+                              {
+                                title: '来源关联画框',
+                                titleEn: 'Source Linked Artboard',
+                                themeMode: 'light',
+                                artifactTier: 'static',
+                                html: htmlWithImg,
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            },
+          ],
+        }
+      }
+      return {
+        sseChunks: [{ choices: [{ delta: { content: '{"summary":"ok"}' }, finish_reason: 'stop' }] }],
+      }
+    })
+
+    try {
+      await saveRoute({
+        roleSlot: 'architect',
+        baseUrl: llmStub.baseUrl,
+        modelName: 'ctx-architect',
+        label: 'Context Architect',
+      })
+      await saveRoute({
+        roleSlot: 'vision',
+        baseUrl: llmStub.baseUrl,
+        modelName: 'ctx-vision',
+        label: 'Context Vision',
+      })
+
+      const seed = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: 'Seed sourceRunId artboard',
+        attachmentLabels: [],
+        cdpAudit: false,
+        fastSkip: true,
+        artifactEngine: 'static',
+      })
+      const evSeed = await waitForTerminalEvent(events, seed.runId)
+      expect(evSeed.type, evSeed.messageEn ?? evSeed.message).toBe('complete')
+
+      const [ab] = await ipc.invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, {
+        projectId: proj.id,
+      })
+      const htmlPath = join(proj.rootPath, 'artboards', ab.id, 'index.html')
+
+      cdpResolver = () => {
+        const disk = readFileSync(htmlPath, 'utf8')
+        return disk.includes('broken-source.png')
+          ? {
+              dom: makeCleanDom({
+                brokenImages: [{ src: 'broken-source.png', alt: 'src', loc: 'index.html:4:40' }],
+              }),
+            }
+          : { dom: makeCleanDom() }
+      }
+
+      // Case A: Source manual audit detects ONLY a deterministic broken image (vision clean)
+      visionReplyMode = 'clean'
+      const sourceAuditA = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, {
+        projectId: proj.id,
+        artboardId: ab.id,
+      })
+      const evSourceA = await waitForTerminalEvent(events, sourceAuditA.runId)
+      expect(evSourceA.type, evSourceA.messageEn ?? evSourceA.message).toBe('complete')
+      expect(evSourceA.badge).toBe('WARN')
+      expect(evSourceA.visualAudit?.metrics.brokenImages).toBe(1)
+
+      // User manually fixes the deterministic broken image on disk
+      writeFileSync(
+        htmlPath,
+        readFileSync(htmlPath, 'utf8').replace(
+          '<img src="broken-source.png" alt="src" />',
+          '<svg width="32" height="32"></svg>',
+        ),
+        'utf8',
+      )
+
+      const visionCallsBeforeHealA = llmStub.calls.filter((c) => c.hasImagePart).length
+      const healA = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, {
+        projectId: proj.id,
+        artboardId: ab.id,
+        sourceRunId: sourceAuditA.runId,
+      })
+      const evHealA = await waitForTerminalEvent(events, healA.runId)
+      expect(evHealA.type, evHealA.messageEn ?? evHealA.message).toBe('complete')
+      expect(evHealA.badge).toBe('DONE')
+      expect(evHealA.visualAudit?.status).toBe('passed')
+      expect(evHealA.visualAudit?.visionStatus).toBe('skipped_not_needed')
+      expect(
+        evHealA.steps?.some((st) => st.title.includes(sourceAuditA.runId)),
+      ).toBe(true)
+      // Must have skipped redundant multimodal vision call completely!
+      expect(llmStub.calls.filter((c) => c.hasImagePart).length).toBe(visionCallsBeforeHealA)
+
+      // Case B: Source manual audit detects an unresolved high-priority vision defect (deterministic clean)
+      visionReplyMode = 'high_defect'
+      const sourceAuditB = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, {
+        projectId: proj.id,
+        artboardId: ab.id,
+      })
+      const evSourceB = await waitForTerminalEvent(events, sourceAuditB.runId)
+      expect(evSourceB.type, evSourceB.messageEn ?? evSourceB.message).toBe('complete')
+      expect(evSourceB.badge).toBe('WARN')
+
+      // Now vision recheck confirms contrast was fixed; self-heal MUST still invoke vision because source had high vision defect
+      visionReplyMode = 'clean'
+      const visionCallsBeforeHealB = llmStub.calls.filter((c) => c.hasImagePart).length
+      const healB = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, {
+        projectId: proj.id,
+        artboardId: ab.id,
+        sourceRunId: sourceAuditB.runId,
+      })
+      const evHealB = await waitForTerminalEvent(events, healB.runId)
+      expect(evHealB.type, evHealB.messageEn ?? evHealB.message).toBe('complete')
+      expect(evHealB.badge).toBe('DONE')
+      expect(evHealB.visualAudit?.visionStatus).toBe('used')
+      expect(llmStub.calls.filter((c) => c.hasImagePart).length).toBe(visionCallsBeforeHealB + 1)
     } finally {
       await llmStub.close()
     }

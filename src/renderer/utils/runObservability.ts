@@ -7,6 +7,7 @@ import type {
   PermissionPromptRequest,
   VisualAuditSummary,
 } from '@shared/types/domain'
+import { isVisualAuditEligibleArtboard } from '@shared/utils/workbenchMath'
 import type { ChatFeedItem } from '../stores/useAgentStore'
 
 export type RunPillTone = 'running' | 'warn' | 'error' | 'done'
@@ -65,12 +66,10 @@ export function normalizeVisualAudits(
   return mergeVisualAuditLists(list, primary)
 }
 
-export function canRunManualVisualAudit(artboard: Pick<Artboard, 'id' | 'artifactTier'>): boolean {
-  if (artboard.id === 'repo-baseline' || artboard.id.startsWith('repo-baseline-')) {
-    return false
-  }
-  const tier = artboard.artifactTier ?? 'static'
-  return tier === 'static' || tier === 'app-runtime'
+export function canRunManualVisualAudit(
+  artboard: Pick<Artboard, 'id' | 'artifactTier'> & { previewPath?: string },
+): boolean {
+  return isVisualAuditEligibleArtboard(artboard)
 }
 
 export interface VisualAuditsHeaderSummary {

@@ -1335,4 +1335,135 @@ describe('Phase 5A T1 — Native CDP Engine, Host Pool, Deterministic Audit & St
     expect(snap.overflowElements).toEqual([])
     expect(snap.rootOverflowPx).toBe(0)
   })
+
+  it('revokes withSession lease immediately on abort so lingering commands never pollute the next borrower sharing the host', async () => {
+    const underlying = new MockCdpTransport()
+    const pool = new CdpHostPool({
+      allowedOriginProvider: () => 'http://127.0.0.1:45678',
+      hostFactory: async () => underlying,
+      idleTtlMs: 60_000,
+    })
+
+    let leakedTransport!: CdpSessionTransport
+    let session1Entered!: () => void
+    const session1Ready = new Promise<void>((resolve) => {
+      session1Entered = resolve
+    })
+    let releaseSession1Task!: () => void
+    const holdSession1 = new Promise<void>((resolve) => {
+      releaseSession1Task = resolve
+    })
+
+    const ac1 = new AbortController()
+    const session1Promise = pool.withSession(async (tr) => {
+      leakedTransport = tr
+      session1Entered()
+      await holdSession1
+      return 'stale'
+    }, ac1.signal)
+
+    await session1Ready
+    ac1.abort()
+    await expect(session1Promise).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Next borrower acquires the exact same shared host
+    let session2SawAttached = false
+    let session2CommandsBeforeLeak = 0
+    let session2CommandsAfterLeak = 0
+
+    const session2Result = await pool.withSession(async (tr2) => {
+      await tr2.sendCommand('Page.enable')
+      session2SawAttached = tr2.isAttached()
+      session2CommandsBeforeLeak = underlying.commands.length
+
+      // Lingering Session 1 code tries to run cleanup & commands after Session 2 owns the host
+      await expect(
+        leakedTransport.sendCommand('Emulation.clearDeviceMetricsOverride'),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(
+        leakedTransport.loadUrl('http://127.0.0.1:45678/artboard/p1/ab1/?fly_cdp=1'),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(leakedTransport.setViewport(320, 480)).rejects.toMatchObject({
+        name: 'AbortError',
+      })
+      let onEventErr: unknown
+      try {
+        leakedTransport.onEvent(() => {})
+      } catch (err) {
+        onEventErr = err
+      }
+      expect(onEventErr).toBeInstanceOf(Error)
+      expect((onEventErr as Error).name).toBe('AbortError')
+      // Cleanup calls on a revoked lease must be silent no-ops and must NOT detach Session 2
+      await expect(leakedTransport.detach()).resolves.toBeUndefined()
+      await expect(leakedTransport.clearStorageData?.()).resolves.toBeUndefined()
+      expect(tr2.isAttached()).toBe(true)
+
+      session2CommandsAfterLeak = underlying.commands.length
+      return 'clean-session-2'
+    })
+
+    releaseSession1Task()
+    expect(session2Result).toBe('clean-session-2')
+    expect(session2SawAttached).toBe(true)
+    expect(session2CommandsAfterLeak).toBe(session2CommandsBeforeLeak)
+    expect(underlying.commands.some((c) => c.method === 'Emulation.clearDeviceMetricsOverride')).toBe(
+      false,
+    )
+
+    await pool.dispose()
+    const counters = pool.getDiagnosticsCounters()
+    expect(counters.activeHosts).toBe(0)
+    expect(counters.attachedDebuggers).toBe(0)
+    expect(counters.totalSessionsCreated).toBe(counters.totalSessionsDisposed)
+  })
+
+  it('returns structured CDP_TIMEOUT on stalled offscreen navigation and localizes viewport labels in buildCdpAuditSummary', async () => {
+    const stalledTransport = new MockCdpTransport({
+      onLoadUrl: async (url) => {
+        if (url === 'about:blank') return
+        await new Promise((r) => setTimeout(r, 250))
+      },
+    })
+    const engine = new CdpEngine({
+      previewBaseUrlProvider: () => 'http://127.0.0.1:43123',
+      hostFactory: async () => stalledTransport,
+      readyPollIntervalMs: 5,
+    })
+
+    try {
+      const capTimeout = await engine.capturePngBuffer({
+        projectId: 'proj-to',
+        artboardId: 'ab-to',
+        timeoutMs: 30,
+      })
+      expect(capTimeout.ok).toBe(false)
+      expect(capTimeout.errorCode).toBe(ERROR_CODES.CDP_TIMEOUT)
+
+      const stylesTimeout = await engine.inspectComputedStyles({
+        projectId: 'proj-to',
+        artboardId: 'ab-to',
+        timeoutMs: 30,
+      })
+      expect(stylesTimeout.ok).toBe(false)
+      expect(stylesTimeout.errorCode).toBe(ERROR_CODES.CDP_TIMEOUT)
+      expect(stylesTimeout.nodes).toEqual([])
+    } finally {
+      await engine.dispose()
+    }
+
+    const tabletSummary = buildCdpAuditSummary({
+      artboardId: 'ab-tablet',
+      viewportPreset: 'tablet',
+      domSnapshot: makeCleanRawDomSnapshot(),
+      cdpExceptions: [],
+      cdpConsoleErrors: [],
+      cdpLogErrors: [],
+      cdpFailedResources: [],
+      readyTimedOut: false,
+    })
+    expect(tabletSummary.summary).toContain('平板')
+    expect(tabletSummary.summary).not.toContain('tablet')
+    expect(tabletSummary.summaryEn).toContain('Tablet')
+  })
 })

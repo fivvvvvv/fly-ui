@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { ERROR_CODES, type ModelRoleSlot } from '@shared/constants/workbench'
+import {
+  CDP_AUDIT_MAX_ROUNDS_LIMIT,
+  ERROR_CODES,
+  type ModelRoleSlot,
+} from '@shared/constants/workbench'
 import type {
   AgentRunStage,
   AgentStreamEvent,
@@ -14,7 +18,11 @@ import type {
   RegionSelectionSummary,
   VisualAuditSummary,
 } from '@shared/types/domain'
-import { mergeProjectTokens, resolveDefaultArtifactEngine } from '@shared/utils/workbenchMath'
+import {
+  isVisualAuditEligibleArtboard,
+  mergeProjectTokens,
+  resolveDefaultArtifactEngine,
+} from '@shared/utils/workbenchMath'
 import {
   applyScopedSourcePatches,
   extractScopedIterationContext,
@@ -44,8 +52,10 @@ import type { AppDatabase } from '../storage/database'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import {
   assembleArtboardItem,
+  extractRawFilesFromWriteToolArgs,
   parseWriteArtboardFilesToolArgs,
   type StagedArtboardItem,
+  tryParseToolJson,
   validateArtboardPreflight,
 } from './artifactAssembler'
 import { sanitizeSelfContainedHtml, sanitizeSourceAssetReferences } from './htmlSanitizer'
@@ -117,57 +127,6 @@ export interface Stage2RunParams {
   regionSummary?: RegionSelectionSummary
   recorder?: RunTraceRecorder
   signal: AbortSignal
-}
-
-function tryParseToolJson(val: unknown): unknown {
-  if (typeof val !== 'string') return val
-  const trimmed = val.trim()
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return val
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    return val
-  }
-}
-
-function extractRawFilesFromWriteArgs(args: Record<string, unknown>): Record<string, string> {
-  const out: Record<string, string> = {}
-  const collectFileMap = (raw: unknown): void => {
-    const parsed = tryParseToolJson(raw)
-    if (!parsed) return
-    if (Array.isArray(parsed)) {
-      for (const item of parsed) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as { path?: string; relativePath?: string; content?: unknown }
-        const p = (rec.path ?? rec.relativePath ?? '').trim()
-        if (p && typeof rec.content === 'string') {
-          out[p] = rec.content
-        }
-      }
-      return
-    }
-    if (typeof parsed === 'object') {
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (typeof v === 'string') {
-          out[k.trim()] = v
-        }
-      }
-    }
-  }
-
-  const artboardsVal = tryParseToolJson(args.artboards)
-  if (Array.isArray(artboardsVal) && artboardsVal.length > 0) {
-    const first = artboardsVal[0] as { files?: unknown; html?: unknown }
-    if (first?.files) collectFileMap(first.files)
-    if (typeof first?.html === 'string' && !out['index.html']) {
-      out['index.html'] = first.html
-    }
-  }
-  if (args.files) collectFileMap(args.files)
-  if (typeof args.html === 'string' && Object.keys(out).length === 0) {
-    out['index.html'] = args.html
-  }
-  return out
 }
 
 export class DesignFlowOrchestrator {
@@ -869,7 +828,11 @@ export class DesignFlowOrchestrator {
 
       return briefDraft
     } catch (err) {
-      if (params.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
+      if (
+        params.signal.aborted ||
+        (err instanceof ModelAdapterError && err.kind === 'aborted') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
         throw err
       }
       if (err instanceof AgentStageError) {
@@ -1255,7 +1218,7 @@ export class DesignFlowOrchestrator {
       execute: async (args) => {
         try {
           if (isScopedIteration && Object.keys(existingDiskTextFiles).length > 0) {
-            const rawFallbackFiles = extractRawFilesFromWriteArgs(args)
+            const rawFallbackFiles = extractRawFilesFromWriteToolArgs(args)
             const entries = Object.entries(rawFallbackFiles)
             if (entries.length === 0) {
               throw new Error(
@@ -1894,13 +1857,9 @@ export class DesignFlowOrchestrator {
             ? committed.artboards.filter((a) => a.id === committed.iteratedArtboardId)
             : committed.artboards.filter((a) => !existingIdsBeforeCommit.has(a.id))
 
-        const eligibleArtboards = candidateArtboards.filter((ab) => {
-          const tier = ab.artifactTier ?? 'static'
-          return (
-            (tier === 'static' || tier === 'app-runtime') &&
-            ab.previewPath.startsWith('/artboard/')
-          )
-        })
+        const eligibleArtboards = candidateArtboards.filter((ab) =>
+          isVisualAuditEligibleArtboard(ab),
+        )
 
         if (eligibleArtboards.length > 0) {
           recorder.setStage('visual_audit')
@@ -1909,32 +1868,108 @@ export class DesignFlowOrchestrator {
             `Entered Visual Audit stage: inspecting ${eligibleArtboards.length} Artboard(s) sequentially...`,
           )
 
+          let auditAborted = false
+          const boundedMaxRounds = Math.min(
+            CDP_AUDIT_MAX_ROUNDS_LIMIT,
+            Math.max(0, Math.round(prefs.cdpAuditMaxRounds)),
+          )
+
           for (const targetAb of eligibleArtboards) {
             if (params.signal.aborted) {
-              throw new ModelAdapterError('Visual Audit aborted by caller', {
-                kind: 'aborted',
-                retryable: false,
-                tripsCircuitBreaker: false,
-              })
-            }
-
-            const auditRes = await this.visualAuditService.auditAndHealArtboard({
-              runId: params.runId,
-              projectId: params.projectId,
-              artboardId: targetAb.id,
-              mode: 'auto',
-              maxRounds: prefs.cdpAuditMaxRounds,
-              recorder,
-              signal: params.signal,
-            })
-
-            if (auditRes.skippedReason === 'cdp_unavailable') {
+              auditAborted = true
               break
             }
 
-            collectedAudits.push(auditRes.summary)
-            recorder.upsertVisualAudit(auditRes.summary)
-            recorder.emitTraceUpdate(auditRes.summary.summary, auditRes.summary.summaryEn)
+            try {
+              const auditRes = await this.visualAuditService.auditAndHealArtboard({
+                runId: params.runId,
+                projectId: params.projectId,
+                artboardId: targetAb.id,
+                mode: 'auto',
+                maxRounds: boundedMaxRounds,
+                recorder,
+                signal: params.signal,
+              })
+
+              if (auditRes.skippedReason === 'cdp_unavailable') {
+                break
+              }
+
+              collectedAudits.push(auditRes.summary)
+              recorder.upsertVisualAudit(auditRes.summary)
+              recorder.emitTraceUpdate(auditRes.summary.summary, auditRes.summary.summaryEn)
+            } catch (auditErr) {
+              const isAbort =
+                params.signal.aborted ||
+                (auditErr instanceof ModelAdapterError && auditErr.kind === 'aborted') ||
+                (auditErr instanceof Error && auditErr.name === 'AbortError')
+              if (isAbort) {
+                auditAborted = true
+                break
+              }
+
+              // Single-artboard audit/heal fault isolation: preserve all persisted Stage 2 Artboards
+              // and continue auditing remaining Variants without collapsing the whole run to ERROR.
+              const safeReason = sanitizeDiagnosticText(
+                auditErr instanceof Error ? auditErr.message : String(auditErr),
+                undefined,
+                220,
+              )
+              const warnSummary: VisualAuditSummary = {
+                artboardId: targetAb.id,
+                artboardTitle: targetAb.title,
+                artboardTitleEn: targetAb.titleEn,
+                viewportPreset: 'desktop',
+                passed: false,
+                status: 'warn',
+                mode: 'auto',
+                visionStatus: 'skipped_not_needed',
+                maxRounds: boundedMaxRounds,
+                roundsExecuted: 0,
+                rolledBack: false,
+                metrics: {
+                  runtimeErrors: 0,
+                  compileErrors: 0,
+                  consoleErrors: 0,
+                  brokenImages: 0,
+                  failedResources: 0,
+                  overflowIssues: 0,
+                  truncationIssues: 0,
+                  overlapIssues: 0,
+                  zeroSizeElements: 0,
+                  blankScreen: false,
+                  readyTimedOut: false,
+                  hardFaultCount: 0,
+                },
+                issues: [],
+                rounds: [],
+                summary: `「${targetAb.title}」Visual Audit 执行异常（${safeReason}），已保留已落盘 Artboard 产物。`,
+                summaryEn: `Visual Audit fault on "${targetAb.titleEn}" (${safeReason}); persisted Artboard preserved.`,
+                auditedAt: new Date().toISOString(),
+              }
+              recorder.upsertStep({
+                id: `visual-audit-${targetAb.id}-fault`,
+                title: `「${targetAb.title}」Visual Audit 出现告警，已保留已落盘产物并继续其余 Variant`,
+                titleEn: `Visual Audit warning on "${targetAb.titleEn}"; preserved disk artifact and continuing remaining Variant(s)`,
+                detail: safeReason,
+                detailEn: safeReason,
+                durationLabel: 'WARN',
+                status: 'warn',
+                kind: 'phase',
+              })
+              collectedAudits.push(warnSummary)
+              recorder.upsertVisualAudit(warnSummary)
+              recorder.emitTraceUpdate(warnSummary.summary, warnSummary.summaryEn)
+            }
+          }
+
+          // User aborted mid-audit: stop remaining audits while preserving all already-persisted Stage 2 Artboards
+          if (auditAborted || params.signal.aborted) {
+            throw new ModelAdapterError('Visual Audit aborted by caller', {
+              kind: 'aborted',
+              retryable: false,
+              tripsCircuitBreaker: false,
+            })
           }
         }
       }
@@ -2037,7 +2072,11 @@ export class DesignFlowOrchestrator {
         ...(partialNotice ? { notice: partialNotice } : {}),
       })
     } catch (err) {
-      if (params.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
+      if (
+        params.signal.aborted ||
+        (err instanceof ModelAdapterError && err.kind === 'aborted') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
         throw err
       }
       if (err instanceof AgentStageError) {

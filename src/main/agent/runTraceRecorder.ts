@@ -12,22 +12,7 @@ import type {
   DesignBriefDraft,
   VisualAuditSummary,
 } from '@shared/types/domain'
-import { truncateUtf8ToMaxBytes } from '../storage/projectWorkspaceStore'
-
-function stripBase64FieldsDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripBase64FieldsDeep(item)) as unknown as T
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (k === 'dataBase64' || k === 'screenshotBase64') continue
-      out[k] = stripBase64FieldsDeep(v)
-    }
-    return out as T
-  }
-  return value
-}
+import { stripBase64FieldsDeep, truncateUtf8ToMaxBytes } from '../storage/projectWorkspaceStore'
 
 export class RunTraceRecorder {
   public readonly runId: string

@@ -105,6 +105,7 @@ export interface IAgentExecutionProvider {
   selectAreaForAI(params: AgentScopedEditParams): Promise<AgentRunResult>
   retryRun(params: AgentRetryRunParams): Promise<AgentRunResult>
   cancelRun(runId: string): boolean
+  waitForRunSettled?(runId: string, timeoutMs?: number): Promise<void>
   runVisualAudit(params: AgentRunVisualAuditParams): Promise<AgentRunResult>
   runVisualSelfHeal(params: AgentRunVisualSelfHealParams): Promise<AgentRunResult>
 }

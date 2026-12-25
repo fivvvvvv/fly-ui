@@ -208,7 +208,7 @@ export function truncateUtf8ToMaxBytes(
   }
 }
 
-function stripBase64FieldsDeep<T>(value: T): T {
+export function stripBase64FieldsDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripBase64FieldsDeep(item)) as unknown as T
   }

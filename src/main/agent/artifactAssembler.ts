@@ -344,7 +344,7 @@ function isLegacyHtmlArtboardList(
   })
 }
 
-function tryParseJsonString(val: unknown): unknown {
+export function tryParseToolJson(val: unknown): unknown {
   if (typeof val !== 'string') return val
   const trimmed = val.trim()
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return val
@@ -355,19 +355,61 @@ function tryParseJsonString(val: unknown): unknown {
   }
 }
 
+export function extractRawFilesFromWriteToolArgs(
+  args: Record<string, unknown>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  const collectFileMap = (raw: unknown): void => {
+    const parsed = tryParseToolJson(raw)
+    if (!parsed) return
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as { path?: string; relativePath?: string; content?: unknown }
+        const p = (rec.path ?? rec.relativePath ?? '').trim()
+        if (p && typeof rec.content === 'string') {
+          out[p] = rec.content
+        }
+      }
+      return
+    }
+    if (typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          out[k.trim()] = v
+        }
+      }
+    }
+  }
+
+  const artboardsVal = tryParseToolJson(args.artboards)
+  if (Array.isArray(artboardsVal) && artboardsVal.length > 0) {
+    const first = artboardsVal[0] as { files?: unknown; html?: unknown }
+    if (first?.files) collectFileMap(first.files)
+    if (typeof first?.html === 'string' && !out['index.html']) {
+      out['index.html'] = first.html
+    }
+  }
+  if (args.files) collectFileMap(args.files)
+  if (typeof args.html === 'string' && Object.keys(out).length === 0) {
+    out['index.html'] = args.html
+  }
+  return out
+}
+
 export function parseWriteArtboardFilesToolArgs(
   args: Record<string, unknown>,
   tokens: ProjectTokens,
   options?: { requestedEngine?: ArtifactEngineChoice },
 ): StagedArtboardItem[] {
-  const maybeArtboards = tryParseJsonString(args.artboards)
+  const maybeArtboards = tryParseToolJson(args.artboards)
   if (Array.isArray(maybeArtboards) && maybeArtboards.length > 0) {
     return maybeArtboards.slice(0, 3).map((raw, idx) =>
       assembleArtboardItem(raw as RawArtboardInput, idx, tokens, options),
     )
   }
 
-  const maybeFiles = tryParseJsonString(args.files)
+  const maybeFiles = tryParseToolJson(args.files)
 
   // Support plain object map { "src/App.tsx": "...", ... } for a single multi-file Artboard
   if (maybeFiles && typeof maybeFiles === 'object' && !Array.isArray(maybeFiles)) {

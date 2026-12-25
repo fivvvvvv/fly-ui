@@ -365,13 +365,6 @@ export const UpdateArtboardPositionInputSchema = z.object({
   y: z.number().finite(),
 })
 
-export const CdpArtboardInputSchema = z.object({
-  projectId: z.string().trim().min(1),
-  artboardId: z.string().trim().min(1),
-  scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
-  loc: z.string().optional(),
-})
-
 export const CdpCapturePngInputSchema = z.object({
   projectId: z.string().trim().min(1),
   artboardId: z.string().trim().min(1),

@@ -10,6 +10,7 @@ import type {
   AgentRunStage,
   AgentStreamEvent,
   DesignBriefDraft,
+  VisualAuditSummary,
 } from '@shared/types/domain'
 import type { CdpEngine } from '../cdp/cdpEngine'
 import { ModelAdapterError } from '../model/llmAdapter'
@@ -41,7 +42,7 @@ import type {
 } from './types'
 import { VisualAuditService } from './visualAuditService'
 
-export const PROJECT_RUN_CONFLICT_CODE = 'RUN_IN_PROGRESS'
+export const PROJECT_RUN_CONFLICT_CODE = ERROR_CODES.RUN_IN_PROGRESS
 
 type ActiveRunKind =
   | 'brief'
@@ -49,6 +50,14 @@ type ActiveRunKind =
   | 'scoped_iteration'
   | 'visual_audit'
   | 'visual_self_heal'
+
+const ACTIVE_RUN_KIND_LABELS: Record<ActiveRunKind, { zh: string; en: string }> = {
+  brief: { zh: 'Design Brief', en: 'Design Brief' },
+  design_flow: { zh: 'Design Flow', en: 'Design Flow' },
+  scoped_iteration: { zh: 'Scoped Iteration', en: 'Scoped Iteration' },
+  visual_audit: { zh: 'Visual Audit', en: 'Visual Audit' },
+  visual_self_heal: { zh: 'Visual Self-Heal', en: 'Visual Self-Heal' },
+}
 
 export interface BuiltInAgentProviderDeps {
   database: AppDatabase
@@ -89,6 +98,8 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   private readonly activeControllers = new Map<string, AbortController>()
+  private readonly activeRunPromises = new Map<string, Promise<void>>()
+  private readonly cancelledRunIds = new Set<string>()
   private readonly activeProjectRuns = new Map<string, { runId: string; kind: ActiveRunKind }>()
   private readonly runProjectIds = new Map<string, string>()
   private readonly runRetryPayloads = new Map<string, AgentRunRetryPayload>()
@@ -154,8 +165,9 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     activeRunId: string,
     activeKind: ActiveRunKind,
   ): AgentRunResult {
-    const message = `当前项目已有正在执行的任务（${activeKind}: ${activeRunId}），请等待完成或先取消后再发起新操作。`
-    const messageEn = `Project already has an active run (${activeKind}: ${activeRunId}); wait for completion or cancel it first.`
+    const kindLabel = ACTIVE_RUN_KIND_LABELS[activeKind]
+    const message = `当前项目已有正在执行的 ${kindLabel.zh} 任务（${activeRunId}），请等待完成或先取消后再发起新操作。`
+    const messageEn = `Project already has an active ${kindLabel.en} run (${activeRunId}); wait for completion or cancel it first.`
     this.emit({
       runId,
       type: 'error',
@@ -243,6 +255,11 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
 
     const controller = new AbortController()
     this.activeControllers.set(runId, controller)
+    let resolveBriefSettled!: () => void
+    const briefSettled = new Promise<void>((resolve) => {
+      resolveBriefSettled = resolve
+    })
+    this.activeRunPromises.set(runId, briefSettled)
     this.deps.onRunProjectBound?.(runId, params.projectId)
     const recorder = new RunTraceRecorder({
       runId,
@@ -277,7 +294,10 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       throw err
     } finally {
       this.activeControllers.delete(runId)
+      this.cancelledRunIds.delete(runId)
       this.releaseProjectLock(params.projectId, runId)
+      this.activeRunPromises.delete(runId)
+      resolveBriefSettled()
     }
   }
 
@@ -310,7 +330,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       retryPayload: lightweightRetryPayload,
     })
 
-    void (async () => {
+    const runPromise = (async () => {
       try {
         await task(controller.signal, recorder)
       } catch (err) {
@@ -405,9 +425,13 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
         })
       } finally {
         this.activeControllers.delete(runId)
+        this.cancelledRunIds.delete(runId)
         this.releaseProjectLock(projectId, runId)
+        this.activeRunPromises.delete(runId)
       }
     })()
+
+    this.activeRunPromises.set(runId, runPromise)
 
     return { runId }
   }
@@ -723,14 +747,52 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     return entry
   }
 
-  async runVisualAudit(params: AgentRunVisualAuditParams): Promise<AgentRunResult> {
-    const entry = this.assertProjectArtboardExists(params.projectId, params.artboardId)
+  private findSourceVisualAuditSummary(
+    projectId: string,
+    sourceRunId: string | undefined,
+    artboardId: string,
+  ): VisualAuditSummary | undefined {
+    if (!sourceRunId) return undefined
+    const session = this.deps.workspaceStore.getSession(projectId)
+    if (!session?.messages) return undefined
+    for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+      const msg = session.messages[i]
+      if (msg.runId !== sourceRunId && msg.runTrace?.runId !== sourceRunId) continue
+      const candidates: VisualAuditSummary[] = [
+        ...(msg.visualAudits ?? []),
+        ...(msg.visualAudit ? [msg.visualAudit] : []),
+        ...(msg.runTrace?.visualAudits ?? []),
+        ...(msg.runTrace?.visualAudit ? [msg.runTrace.visualAudit] : []),
+      ]
+      const matched = candidates.find((item) => item.artboardId === artboardId)
+      if (matched) return matched
+    }
+    return undefined
+  }
+
+  private runManagedVisualTask(options: {
+    projectId: string
+    artboardId: string
+    runIdPrefix: 'run-va' | 'run-vsh'
+    lockKind: 'visual_audit' | 'visual_self_heal'
+    mode: 'manual_audit' | 'manual_self_heal'
+    maxRounds: number
+    viewportPreset?: AgentRunVisualAuditParams['viewportPreset']
+    verifyLatestFirst?: boolean
+    sourceRunId?: string
+    sourceAuditSummary?: VisualAuditSummary
+    phaseMessageZh: (artboardTitle: string) => string
+    phaseMessageEn: (artboardTitleEn: string) => string
+    errorPrefixZh: string
+    errorPrefixEn: string
+  }): AgentRunResult {
+    const entry = this.assertProjectArtboardExists(options.projectId, options.artboardId)
     if (!this.visualAuditService) {
       throw new Error(`${ERROR_CODES.CDP_UNAVAILABLE}: CDP Engine is not available`)
     }
 
-    const runId = `run-va-${randomUUID().slice(0, 8)}`
-    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'visual_audit')
+    const runId = `${options.runIdPrefix}-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(options.projectId, runId, options.lockKind)
     if (!lock.ok) {
       return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
     }
@@ -738,23 +800,26 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     const service = this.visualAuditService
     return this.launchBackgroundRun({
       runId,
-      projectId: params.projectId,
+      projectId: options.projectId,
       initialStage: 'visual_audit',
-      errorPrefixZh: 'Visual Audit 执行失败',
-      errorPrefixEn: 'Visual Audit failed',
+      errorPrefixZh: options.errorPrefixZh,
+      errorPrefixEn: options.errorPrefixEn,
       task: async (signal, recorder) => {
         recorder.emitPhase(
-          `正在对「${entry.artboard.title}」执行手动只读 Visual Audit...`,
-          `Running manual read-only Visual Audit on "${entry.artboard.titleEn}"...`,
+          options.phaseMessageZh(entry.artboard.title),
+          options.phaseMessageEn(entry.artboard.titleEn),
         )
 
         const auditRes = await service.auditAndHealArtboard({
           runId,
-          projectId: params.projectId,
-          artboardId: params.artboardId,
-          mode: 'manual_audit',
-          maxRounds: 0,
-          viewportPreset: params.viewportPreset ?? 'desktop',
+          projectId: options.projectId,
+          artboardId: options.artboardId,
+          mode: options.mode,
+          maxRounds: options.maxRounds,
+          viewportPreset: options.viewportPreset ?? 'desktop',
+          ...(options.verifyLatestFirst ? { verifyLatestFirst: true } : {}),
+          ...(options.sourceRunId ? { sourceRunId: options.sourceRunId } : {}),
+          ...(options.sourceAuditSummary ? { sourceAuditSummary: options.sourceAuditSummary } : {}),
           recorder,
           signal,
         })
@@ -770,10 +835,10 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
         const finalBadge = isWarn ? 'WARN' : 'DONE'
         const finalTrace = recorder.snapshot(isWarn ? 'warn' : 'complete', { finished: true })
         const latestArtboards = this.deps.workspaceStore
-          .listArtboards(params.projectId)
+          .listArtboards(options.projectId)
           .map((item) => item.artboard)
 
-        this.deps.workspaceStore.upsertRunTraceMessage(params.projectId, {
+        this.deps.workspaceStore.upsertRunTraceMessage(options.projectId, {
           id: `phase-${runId}`,
           runId,
           role: 'phase',
@@ -798,7 +863,10 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           progress: recorder.getProgress(),
           trace: finalTrace,
           artboards: latestArtboards,
-          activeArtboardId: params.artboardId,
+          activeArtboardId: options.artboardId,
+          ...(options.mode === 'manual_self_heal' && auditRes.healed && !auditRes.rolledBack
+            ? { iteratedArtboardId: options.artboardId }
+            : {}),
           visualAudit: auditRes.summary,
           visualAudits: [auditRes.summary],
         })
@@ -806,94 +874,50 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     })
   }
 
+  async runVisualAudit(params: AgentRunVisualAuditParams): Promise<AgentRunResult> {
+    return this.runManagedVisualTask({
+      projectId: params.projectId,
+      artboardId: params.artboardId,
+      runIdPrefix: 'run-va',
+      lockKind: 'visual_audit',
+      mode: 'manual_audit',
+      maxRounds: 0,
+      viewportPreset: params.viewportPreset,
+      phaseMessageZh: (title) => `正在对「${title}」执行手动只读 Visual Audit...`,
+      phaseMessageEn: (titleEn) => `Running manual read-only Visual Audit on "${titleEn}"...`,
+      errorPrefixZh: 'Visual Audit 执行失败',
+      errorPrefixEn: 'Visual Audit failed',
+    })
+  }
+
   async runVisualSelfHeal(params: AgentRunVisualSelfHealParams): Promise<AgentRunResult> {
-    const entry = this.assertProjectArtboardExists(params.projectId, params.artboardId)
-    if (!this.visualAuditService) {
-      throw new Error(`${ERROR_CODES.CDP_UNAVAILABLE}: CDP Engine is not available`)
-    }
-
-    const runId = `run-vsh-${randomUUID().slice(0, 8)}`
-    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'visual_self_heal')
-    if (!lock.ok) {
-      return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
-    }
-
     const prefRounds = this.deps.database.getPreferences().cdpAuditMaxRounds
     const effectiveMaxRounds = Math.min(
       CDP_AUDIT_MAX_ROUNDS_LIMIT,
       Math.max(1, params.maxRounds ?? (prefRounds > 0 ? prefRounds : 1)),
     )
+    const sourceAuditSummary = this.findSourceVisualAuditSummary(
+      params.projectId,
+      params.sourceRunId,
+      params.artboardId,
+    )
 
-    const service = this.visualAuditService
-    return this.launchBackgroundRun({
-      runId,
+    return this.runManagedVisualTask({
       projectId: params.projectId,
-      initialStage: 'visual_audit',
+      artboardId: params.artboardId,
+      runIdPrefix: 'run-vsh',
+      lockKind: 'visual_self_heal',
+      mode: 'manual_self_heal',
+      maxRounds: effectiveMaxRounds,
+      viewportPreset: params.viewportPreset,
+      verifyLatestFirst: true,
+      sourceRunId: params.sourceRunId,
+      sourceAuditSummary,
+      phaseMessageZh: (title) => `正在复核「${title}」最新磁盘源码并准备 Visual Self-Heal...`,
+      phaseMessageEn: (titleEn) =>
+        `Verifying latest source on disk for "${titleEn}" before Visual Self-Heal...`,
       errorPrefixZh: 'Visual Self-Heal 执行失败',
       errorPrefixEn: 'Visual Self-Heal failed',
-      task: async (signal, recorder) => {
-        recorder.emitPhase(
-          `正在复核「${entry.artboard.title}」最新磁盘源码并准备 Visual Self-Heal...`,
-          `Verifying latest source on disk for "${entry.artboard.titleEn}" before Visual Self-Heal...`,
-        )
-
-        const healRes = await service.auditAndHealArtboard({
-          runId,
-          projectId: params.projectId,
-          artboardId: params.artboardId,
-          mode: 'manual_self_heal',
-          maxRounds: effectiveMaxRounds,
-          viewportPreset: params.viewportPreset ?? 'desktop',
-          verifyLatestFirst: true,
-          recorder,
-          signal,
-        })
-
-        if (signal.aborted) {
-          return
-        }
-
-        const isWarn =
-          healRes.summary.status === 'warn' ||
-          healRes.summary.status === 'failed' ||
-          healRes.summary.rolledBack
-        const finalBadge = isWarn ? 'WARN' : 'DONE'
-        const finalTrace = recorder.snapshot(isWarn ? 'warn' : 'complete', { finished: true })
-        const latestArtboards = this.deps.workspaceStore
-          .listArtboards(params.projectId)
-          .map((item) => item.artboard)
-
-        this.deps.workspaceStore.upsertRunTraceMessage(params.projectId, {
-          id: `phase-${runId}`,
-          runId,
-          role: 'phase',
-          text: healRes.summary.summary,
-          textEn: healRes.summary.summaryEn,
-          steps: finalTrace.steps,
-          badge: finalBadge,
-          runTrace: finalTrace,
-          visualAudit: healRes.summary,
-          visualAudits: [healRes.summary],
-        })
-
-        this.emit({
-          runId,
-          type: 'complete',
-          stage: 'visual_audit',
-          routeMeta: recorder.getRouteMeta(),
-          message: healRes.summary.summary,
-          messageEn: healRes.summary.summaryEn,
-          badge: finalBadge,
-          steps: finalTrace.steps,
-          progress: recorder.getProgress(),
-          trace: finalTrace,
-          artboards: latestArtboards,
-          activeArtboardId: params.artboardId,
-          ...(healRes.healed && !healRes.rolledBack ? { iteratedArtboardId: params.artboardId } : {}),
-          visualAudit: healRes.summary,
-          visualAudits: [healRes.summary],
-        })
-      },
     })
   }
 
@@ -901,20 +925,48 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     const cancelledPerms = this.deps.approvalManager.cancelRunPermissions(runId)
     const ctrl = this.activeControllers.get(runId)
     const boundProjectId = this.runProjectIds.get(runId)
-    if (!ctrl && cancelledPerms === 0 && !boundProjectId) return false
+    const hasActivePromise = this.activeRunPromises.has(runId)
+    if (!ctrl && cancelledPerms === 0 && !boundProjectId && !hasActivePromise) return false
+    const alreadyCancelled = this.cancelledRunIds.has(runId)
+    if (hasActivePromise) {
+      this.cancelledRunIds.add(runId)
+    }
     if (ctrl) {
       ctrl.abort()
       this.activeControllers.delete(runId)
     }
-    if (boundProjectId) {
+    // Keep project lock held until the running task exits its finally block (after rollback & cleanup);
+    // only release immediately if no tracked in-flight task owns teardown.
+    if (boundProjectId && !hasActivePromise) {
       this.releaseProjectLock(boundProjectId, runId)
     }
-    this.emit({
-      runId,
-      type: 'cancelled',
-      message: '已取消本次运行',
-      messageEn: 'Run cancelled by user',
-    })
+    if (!alreadyCancelled) {
+      this.emit({
+        runId,
+        type: 'cancelled',
+        message: '已取消本次运行',
+        messageEn: 'Run cancelled by user',
+      })
+    }
     return true
+  }
+
+  async waitForRunSettled(runId: string, timeoutMs = 1500): Promise<void> {
+    const pending = this.activeRunPromises.get(runId)
+    if (!pending) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await Promise.race([
+        pending.catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, timeoutMs))
+          if (typeof timer.unref === 'function') {
+            timer.unref()
+          }
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 }

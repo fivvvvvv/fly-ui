@@ -415,6 +415,74 @@ describe('Phase 5A T3 (#29) — useAgentStore Manual Visual Audit, Self-Heal & R
     expect(useAgentStore.getState().isGenerating).toBe(false)
     expect(useWorkbenchStore.getState().companionMood).toBe('warn')
   })
+
+  it('prevents rapid double-click on runVisualAudit during IPC roundtrip and ignores foreign RUN_IN_PROGRESS error events without clearing the real active run', async () => {
+    let resolveFirstAudit!: (val: { runId: string; code?: string }) => void
+    const runVisualAuditMock = vi.fn(
+      () =>
+        new Promise<{ runId: string; code?: string }>((resolve) => {
+          resolveFirstAudit = resolve
+        }),
+    )
+    const sendPromptMock = vi.fn(async () => ({
+      runId: 'run-rejected-busy',
+      code: ERROR_CODES.RUN_IN_PROGRESS,
+    }))
+
+    ;(globalThis as unknown as { window: unknown }).window = {
+      flyApi: {
+        agent: {
+          runVisualAudit: runVisualAuditMock,
+          sendPrompt: sendPromptMock,
+        },
+      },
+    }
+
+    // 1) Rapid synchronous double-click before first IPC resolves -> only ONE IPC fires
+    const firstClick = useAgentStore.getState().runVisualAudit('proj-va', 'ab-1', 'desktop')
+    const secondClick = useAgentStore.getState().runVisualAudit('proj-va', 'ab-1', 'desktop')
+
+    const secondRes = await secondClick
+    expect(secondRes.runId).toBe('')
+    expect(secondRes.code).toBe(ERROR_CODES.RUN_IN_PROGRESS)
+    expect(runVisualAuditMock).toHaveBeenCalledTimes(1)
+
+    resolveFirstAudit({ runId: 'run-real-va-1' })
+    const firstRes = await firstClick
+    expect(firstRes.runId).toBe('run-real-va-1')
+    expect(useAgentStore.getState().isGenerating).toBe(true)
+    expect(useAgentStore.getState().activeRunId).toBe('run-real-va-1')
+    expect(useAgentStore.getState().activeRunTrace?.runId).toBe('run-real-va-1')
+
+    // 2) Foreign RUN_IN_PROGRESS stream error event must NOT clear the active run or set companion error mood
+    useWorkbenchStore.getState().setCompanionMood('working', '正在自检')
+    useAgentStore.getState().handleStreamEvent({
+      runId: 'run-foreign-busy',
+      type: 'error',
+      errorCode: ERROR_CODES.RUN_IN_PROGRESS,
+      badge: 'BUSY',
+      message: '当前项目已有正在执行的 Visual Audit 任务',
+      messageEn: 'Project already has an active Visual Audit run',
+    })
+
+    expect(useAgentStore.getState().isGenerating).toBe(true)
+    expect(useAgentStore.getState().activeRunId).toBe('run-real-va-1')
+    expect(useAgentStore.getState().activeRunTrace?.runId).toBe('run-real-va-1')
+    expect(useWorkbenchStore.getState().companionMood).toBe('working')
+    expect(useWorkbenchStore.getState().toastMessage).toContain('Visual Audit')
+    expect(
+      useAgentStore.getState().messages.some((m) => m.runId === 'run-foreign-busy'),
+    ).toBe(false)
+
+    // 3) Backend RUN_IN_PROGRESS return from sendPrompt when store appears idle must NOT flip isGenerating=true
+    useAgentStore.setState({ isGenerating: false, activeRunId: null, activeRunTrace: null })
+    const busyPromptRunId = await useAgentStore
+      .getState()
+      .sendPrompt('proj-va', 'Blocked prompt', true)
+    expect(busyPromptRunId).toBe('run-rejected-busy')
+    expect(useAgentStore.getState().isGenerating).toBe(false)
+    expect(useAgentStore.getState().activeRunId).toBeNull()
+  })
 })
 
 describe('Phase 5A T3 (#29) — useCanvasStore Cross-Layout Artboard Element Focus', () => {
@@ -499,6 +567,20 @@ describe('Phase 5A T3 (#29) — Visual Audit UI Eligibility & Aggregate Header S
     expect(canRunManualVisualAudit({ id: 'ab-src', artifactTier: 'source-tree' })).toBe(false)
     expect(canRunManualVisualAudit({ id: 'repo-baseline', artifactTier: 'app-runtime' })).toBe(false)
     expect(canRunManualVisualAudit({ id: 'repo-baseline-proj-1', artifactTier: 'static' })).toBe(false)
+    expect(
+      canRunManualVisualAudit({
+        id: 'ab-proxy',
+        artifactTier: 'static',
+        previewPath: '/repo-proxy/proj-1/',
+      }),
+    ).toBe(false)
+    expect(
+      canRunManualVisualAudit({
+        id: 'ab-valid',
+        artifactTier: 'app-runtime',
+        previewPath: '/artboard/proj-1/ab-valid/',
+      }),
+    ).toBe(true)
   })
 
   it('aggregates overall status, rounds, fixed/unresolved issue counts, and default-expand signal across single and multi-Variant audits', () => {

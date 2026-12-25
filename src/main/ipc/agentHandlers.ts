@@ -155,10 +155,14 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_CANCEL_RUN, (_e, raw) => {
+  ipcMain.handle(IPC_CHANNELS.AGENT_CANCEL_RUN, async (_e, raw) => {
     try {
       const input = parseOrThrow(CancelRunInputSchema, raw)
-      return { cancelled: provider.cancelRun(input.runId) }
+      const cancelled = provider.cancelRun(input.runId)
+      if (cancelled) {
+        await provider.waitForRunSettled?.(input.runId)
+      }
+      return { cancelled }
     } catch (err) {
       logIpcFailure(IPC_CHANNELS.AGENT_CANCEL_RUN, err)
       throw err

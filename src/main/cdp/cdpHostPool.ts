@@ -421,6 +421,7 @@ export class CdpHostPool {
 
     let transport: CdpSessionTransport | null = null
     let sessionAttached = false
+    let leaseRevoked = false
 
     try {
       transport = await this.ensureHost()
@@ -433,22 +434,62 @@ export class CdpHostPool {
       this.attachedDebuggers += 1
       this.totalSessionsCreated += 1
 
-      // 为外层调用方包装带围栏校验的 loadUrl 代理，确保即使注入 Mock 也受环回围栏保护
+      const activeTransport = transport
       const allowedOriginProvider = this.allowedOriginProvider
+      const assertLeaseActive = (operation: string): void => {
+        if (leaseRevoked) {
+          throw createAbortError(`CDP session aborted: lease revoked before ${operation}`)
+        }
+      }
+
+      // 为外层调用方包装带租约校验与环回围栏的代理：
+      // 租约撤销后（abort 或 teardown）立即阻断滞留任务对共享底层 transport 的一切命令与导航，
+      // 防止旧任务 finally（如 resetEmulationState）污染下一借用方会话。
       const guardedTransport: CdpSessionTransport = {
-        attach: (v) => transport!.attach(v),
-        detach: () => transport!.detach(),
-        isAttached: () => transport!.isAttached(),
-        sendCommand: (m, p) => transport!.sendCommand(m, p),
-        onEvent: (l) => transport!.onEvent(l),
-        loadUrl: async (url: string) => {
-          assertAllowedCdpNavigationUrl(url, allowedOriginProvider())
-          await transport!.loadUrl(url)
+        attach: async (v) => {
+          assertLeaseActive('attach')
+          await activeTransport.attach(v)
         },
-        setViewport: (w, h) => transport!.setViewport(w, h),
-        clearStorageData: () => transport!.clearStorageData?.() ?? Promise.resolve(),
-        destroy: () => transport!.destroy(),
-        isDestroyed: () => transport!.isDestroyed(),
+        detach: async () => {
+          if (leaseRevoked) return
+          await activeTransport.detach()
+        },
+        isAttached: () => (leaseRevoked ? false : activeTransport.isAttached()),
+        sendCommand: async <R = Record<string, unknown>>(
+          method: string,
+          params?: Record<string, unknown>,
+        ): Promise<R> => {
+          assertLeaseActive(`sendCommand(${method})`)
+          return await activeTransport.sendCommand<R>(method, params)
+        },
+        onEvent: (listener) => {
+          assertLeaseActive('onEvent')
+          const unsub = activeTransport.onEvent((method, params) => {
+            if (leaseRevoked) return
+            listener(method, params)
+          })
+          return () => {
+            unsub()
+          }
+        },
+        loadUrl: async (url: string) => {
+          assertLeaseActive('loadUrl')
+          assertAllowedCdpNavigationUrl(url, allowedOriginProvider())
+          await activeTransport.loadUrl(url)
+        },
+        setViewport: async (w, h) => {
+          assertLeaseActive('setViewport')
+          await activeTransport.setViewport(w, h)
+        },
+        clearStorageData: async () => {
+          if (leaseRevoked) return
+          await activeTransport.clearStorageData?.()
+        },
+        destroy: async () => {
+          if (leaseRevoked) return
+          await activeTransport.destroy()
+        },
+        isDestroyed: () => (leaseRevoked ? true : activeTransport.isDestroyed()),
       }
 
       if (!signal) {
@@ -457,9 +498,11 @@ export class CdpHostPool {
 
       return await new Promise<T>((resolve, reject) => {
         const onAbort = () => {
+          leaseRevoked = true
           reject(createAbortError())
         }
         if (signal.aborted) {
+          leaseRevoked = true
           reject(createAbortError())
           return
         }
@@ -476,6 +519,7 @@ export class CdpHostPool {
         )
       })
     } finally {
+      leaseRevoked = true
       if (sessionAttached && transport) {
         try {
           await transport.detach()

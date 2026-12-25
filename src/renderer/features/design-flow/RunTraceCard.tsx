@@ -141,6 +141,17 @@ export const RunTraceCard: React.FC<RunTraceCardProps> = ({ message, isFocused =
     }
   }
 
+  const getViewportLabel = (preset: VisualAuditSummary['viewportPreset']): string => {
+    switch (preset) {
+      case 'tablet':
+        return t('vp_tablet')
+      case 'mobile':
+        return t('vp_mobile')
+      default:
+        return t('vp_desktop')
+    }
+  }
+
   let locIssueCounter = 0
 
   const badgeText =
@@ -468,7 +479,7 @@ export const RunTraceCard: React.FC<RunTraceCardProps> = ({ message, isFocused =
                           <div className="va-artboard-head">
                             <span className="va-artboard-name">{auditTitleText}</span>
                             <div className="va-artboard-head-right tabular">
-                              <span className="va-viewport-tag">{audit.viewportPreset}</span>
+                              <span className="va-viewport-tag">{getViewportLabel(audit.viewportPreset)}</span>
                               <span className={`va-status-pill tone-${audit.status}`}>
                                 {getAuditStatusLabel(audit.status)}
                               </span>

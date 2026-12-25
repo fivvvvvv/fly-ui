@@ -1,4 +1,4 @@
-import type { ViewportPreset } from '@shared/constants/workbench'
+import { VIEWPORT_SPECS, type ViewportPreset } from '@shared/constants/workbench'
 import type {
   CdpAuditSummary,
   VisualAuditDeterministicMetrics,
@@ -956,12 +956,13 @@ export function buildCdpAuditSummary(input: BuildCdpAuditSummaryInput): CdpAudit
   }
 
   const totalConsoleAndRuntime = compileErrors + runtimeErrors + consoleErrors
+  const vpLabel = VIEWPORT_SPECS[viewportPreset]?.label ?? VIEWPORT_SPECS.desktop.label
   const summary = passed
-    ? `确定性视觉自检通过（${viewportPreset}，0 项故障）${readyTimedOut ? '（注：页面就绪等待超时，已按兜底快照评估）' : ''}`
+    ? `确定性视觉自检通过（${vpLabel.zh}，0 项故障）${readyTimedOut ? '（注：页面就绪等待超时，已按兜底快照评估）' : ''}`
     : `确定性视觉自检检出 ${hardFaultCount} 项问题（异常 ${totalConsoleAndRuntime}、裂图/资源 ${brokenImages + failedResources}、溢出 ${overflowIssues}、截断/重叠 ${truncationIssues + overlapIssues}${blankScreen ? '、白屏' : ''}）`
 
   const summaryEn = passed
-    ? `Deterministic visual audit passed (${viewportPreset}, 0 faults)${readyTimedOut ? ' (note: readiness wait timed out; evaluated fallback snapshot)' : ''}`
+    ? `Deterministic visual audit passed (${vpLabel.en}, 0 faults)${readyTimedOut ? ' (note: readiness wait timed out; evaluated fallback snapshot)' : ''}`
     : `Deterministic visual audit found ${hardFaultCount} issue(s) (errors ${totalConsoleAndRuntime}, broken images/resources ${brokenImages + failedResources}, overflow ${overflowIssues}, clipping/overlap ${truncationIssues + overlapIssues}${blankScreen ? ', blank screen' : ''})`
 
   return {

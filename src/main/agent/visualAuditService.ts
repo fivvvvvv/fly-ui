@@ -4,6 +4,7 @@ import {
   ERROR_CODES,
   type ViewportPreset,
 } from '@shared/constants/workbench'
+import { isVisualAuditEligibleArtboard } from '@shared/utils/workbenchMath'
 import type {
   AgentPhaseStep,
   ArtifactTier,
@@ -35,7 +36,11 @@ import { syncPreviewForProject } from '../preview/previewSync'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
 import { normalizeSafeRelativePath } from '../storage/casSnapshotStore'
 import type { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
-import { validateArtboardPreflight } from './artifactAssembler'
+import {
+  extractRawFilesFromWriteToolArgs,
+  tryParseToolJson,
+  validateArtboardPreflight,
+} from './artifactAssembler'
 import { sanitizeSelfContainedHtml, sanitizeSourceAssetReferences } from './htmlSanitizer'
 import { type ReActToolHandler, runBoundedReActLoop } from './reactLoop'
 import { sanitizeDiagnosticText } from './runDiagnostics'
@@ -59,6 +64,8 @@ export interface AuditAndHealArtboardParams {
   maxRounds: number
   viewportPreset?: ViewportPreset
   verifyLatestFirst?: boolean
+  sourceRunId?: string
+  sourceAuditSummary?: VisualAuditSummary
   recorder?: RunTraceRecorder
   signal: AbortSignal
 }
@@ -376,57 +383,6 @@ function reconcileIssuesAfterFix(
   }
 
   return reconciled
-}
-
-function tryParseToolJson(val: unknown): unknown {
-  if (typeof val !== 'string') return val
-  const trimmed = val.trim()
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return val
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    return val
-  }
-}
-
-function extractFilesFromWriteToolArgs(args: Record<string, unknown>): Record<string, string> {
-  const out: Record<string, string> = {}
-  const collect = (raw: unknown): void => {
-    const parsed = tryParseToolJson(raw)
-    if (!parsed) return
-    if (Array.isArray(parsed)) {
-      for (const item of parsed) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as { path?: string; relativePath?: string; content?: unknown }
-        const p = (rec.path ?? rec.relativePath ?? '').trim()
-        if (p && typeof rec.content === 'string') {
-          out[p] = rec.content
-        }
-      }
-      return
-    }
-    if (typeof parsed === 'object') {
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (typeof v === 'string') {
-          out[k.trim()] = v
-        }
-      }
-    }
-  }
-
-  const artboardsVal = tryParseToolJson(args.artboards)
-  if (Array.isArray(artboardsVal) && artboardsVal.length > 0) {
-    const first = artboardsVal[0] as { files?: unknown; html?: unknown }
-    if (first?.files) collect(first.files)
-    if (typeof first?.html === 'string' && !out['index.html']) {
-      out['index.html'] = first.html
-    }
-  }
-  if (args.files) collect(args.files)
-  if (typeof args.html === 'string' && Object.keys(out).length === 0) {
-    out['index.html'] = args.html
-  }
-  return out
 }
 
 function readArtboardTextFiles(
@@ -755,7 +711,7 @@ export class VisualAuditService {
       },
       execute: async (args) => {
         try {
-          const rawFiles = extractFilesFromWriteToolArgs(args)
+          const rawFiles = extractRawFilesFromWriteToolArgs(args)
           const entries = Object.entries(rawFiles)
           if (entries.length === 0) {
             throw new Error(
@@ -884,9 +840,7 @@ export class VisualAuditService {
     const viewportPreset: ViewportPreset = params.viewportPreset ?? 'desktop'
     const maxRounds = Math.min(CDP_AUDIT_MAX_ROUNDS_LIMIT, Math.max(0, Math.round(params.maxRounds)))
     const tier: ArtifactTier = artboard.artifactTier ?? 'static'
-    const isEligibleTier =
-      (tier === 'static' || tier === 'app-runtime') &&
-      artboard.previewPath.startsWith('/artboard/')
+    const isEligibleTier = isVisualAuditEligibleArtboard(artboard)
 
     if (!isEligibleTier) {
       const skippedSummary: VisualAuditSummary = {
@@ -921,6 +875,47 @@ export class VisualAuditService {
     }
 
     const stepPrefix = `visual-audit-${artboard.id}`
+    const sourceHasUnresolvedHighVision = params.sourceAuditSummary
+      ? hasActionableHighVisionDefect(
+          params.sourceAuditSummary.issues.filter((i) => i.fixed !== true),
+        )
+      : false
+
+    if (params.sourceRunId) {
+      const openSourceIssues = params.sourceAuditSummary
+        ? params.sourceAuditSummary.issues.filter((i) => i.fixed !== true).length
+        : undefined
+      this.emitProgress(
+        params.recorder,
+        {
+          id: `${stepPrefix}-source-ctx`,
+          title:
+            openSourceIssues !== undefined
+              ? `已关联来源 Visual Audit（${params.sourceRunId}，原待处理 ${openSourceIssues} 项）`
+              : `已关联来源 Visual Audit（${params.sourceRunId}）`,
+          titleEn:
+            openSourceIssues !== undefined
+              ? `Linked source Visual Audit (${params.sourceRunId}, ${openSourceIssues} open issue(s))`
+              : `Linked source Visual Audit (${params.sourceRunId})`,
+          ...(params.sourceAuditSummary
+            ? {
+                detail: sourceHasUnresolvedHighVision
+                  ? '来源自检含未修复的高优先级视觉缺陷，复核时将保留多模态视觉审诊。'
+                  : '来源自检未检出高优先级视觉缺陷，将优先核验最新源码确定性故障。',
+                detailEn: sourceHasUnresolvedHighVision
+                  ? 'Source audit reported unresolved high-priority visual defect(s); multimodal vision review will run during verification.'
+                  : 'Source audit reported no unresolved high-priority visual defects; deterministic faults will be verified first.',
+              }
+            : {}),
+          durationLabel: 'CTX',
+          status: 'done',
+          kind: 'phase',
+        },
+        `已关联来源 Visual Audit（${params.sourceRunId}），正在复核「${artboard.title}」最新源码...`,
+        `Linked source Visual Audit (${params.sourceRunId}); verifying latest source for "${artboard.titleEn}"...`,
+      )
+    }
+
     this.emitProgress(
       params.recorder,
       {
@@ -1007,56 +1002,91 @@ export class VisualAuditService {
       currentAudit.summaryEn,
     )
 
-    // Step 2: vision Model Slot review (with graceful degradation)
-    this.emitProgress(
-      params.recorder,
-      {
-        id: `${stepPrefix}-vision`,
-        title: `正在调用 vision Model Slot 对「${artboard.title}」执行多模态审诊...`,
-        titleEn: `Running vision Model Slot review on "${artboard.titleEn}"...`,
-        durationLabel: '...',
-        status: 'running',
-        kind: 'phase',
-      },
-      `正在对「${artboard.title}」执行多模态视觉审诊...`,
-      `Running multimodal visual review on "${artboard.titleEn}"...`,
-    )
+    // Step 2: vision Model Slot review (with graceful degradation & sourceRunId shortcut)
+    const canSkipRedundantVision =
+      Boolean(params.verifyLatestFirst) &&
+      Boolean(params.sourceAuditSummary) &&
+      currentAudit.hardFaultCount === 0 &&
+      !sourceHasUnresolvedHighVision
 
-    const initialVision = await this.runVisionReview({
-      audit: currentAudit,
-      screenshotBuffer: initialDetResult.screenshotBuffer,
-      round: 0,
-      signal: params.signal,
-    })
-    // Release local PNG buffer reference promptly
-    initialDetResult.screenshotBuffer = undefined
+    let visionStatus: VisualAuditVisionStatus
+    let visionNotice: string | undefined
+    let visionNoticeEn: string | undefined
+    let currentVisionIssues: VisualAuditIssue[]
+    let initialVisionSummary: string | undefined
+    let initialVisionSummaryEn: string | undefined
 
-    let visionStatus: VisualAuditVisionStatus = initialVision.visionStatus
-    let visionNotice = initialVision.visionNotice
-    let visionNoticeEn = initialVision.visionNoticeEn
-    let currentVisionIssues = [...initialVision.issues]
+    if (canSkipRedundantVision) {
+      initialDetResult.screenshotBuffer = undefined
+      visionStatus = 'skipped_not_needed'
+      currentVisionIssues = []
+      this.emitProgress(
+        params.recorder,
+        {
+          id: `${stepPrefix}-vision`,
+          title: `「${artboard.title}」最新源码确定性复核已清零且来源自检无高优视觉缺陷，跳过重复视觉调用`,
+          titleEn: `"${artboard.titleEn}" passed deterministic recheck with no unresolved high-priority visual defects in source audit; skipped redundant vision call`,
+          durationLabel: 'SKIP',
+          status: 'done',
+          kind: 'phase',
+        },
+        `「${artboard.title}」最新源码确定性复核通过且无需二次多模态审诊，直接收口。`,
+        `"${artboard.titleEn}" passed deterministic recheck; skipped redundant multimodal vision call.`,
+      )
+    } else {
+      this.emitProgress(
+        params.recorder,
+        {
+          id: `${stepPrefix}-vision`,
+          title: `正在调用 vision Model Slot 对「${artboard.title}」执行多模态审诊...`,
+          titleEn: `Running vision Model Slot review on "${artboard.titleEn}"...`,
+          durationLabel: '...',
+          status: 'running',
+          kind: 'phase',
+        },
+        `正在对「${artboard.title}」执行多模态视觉审诊...`,
+        `Running multimodal visual review on "${artboard.titleEn}"...`,
+      )
+
+      const initialVision = await this.runVisionReview({
+        audit: currentAudit,
+        screenshotBuffer: initialDetResult.screenshotBuffer,
+        round: 0,
+        signal: params.signal,
+      })
+      // Release local PNG buffer reference promptly
+      initialDetResult.screenshotBuffer = undefined
+
+      visionStatus = initialVision.visionStatus
+      visionNotice = initialVision.visionNotice
+      visionNoticeEn = initialVision.visionNoticeEn
+      currentVisionIssues = [...initialVision.issues]
+      initialVisionSummary = initialVision.summary
+      initialVisionSummaryEn = initialVision.summaryEn
+
+      this.emitProgress(
+        params.recorder,
+        {
+          id: `${stepPrefix}-vision`,
+          title:
+            visionStatus === 'used'
+              ? `「${artboard.title}」视觉审诊完成（发现 ${currentVisionIssues.length} 项视觉提示）`
+              : `「${artboard.title}」已平滑降级为纯确定性检测`,
+          titleEn:
+            visionStatus === 'used'
+              ? `"${artboard.titleEn}" vision review finished (${currentVisionIssues.length} visual note(s))`
+              : `"${artboard.titleEn}" gracefully degraded to deterministic checks`,
+          durationLabel: visionStatus === 'used' ? 'VISION' : 'FALLBACK',
+          status: visionStatus === 'used' ? 'done' : 'warn',
+          kind: 'phase',
+          ...(visionNotice ? { detail: visionNotice, detailEn: visionNoticeEn } : {}),
+        },
+        visionNotice ?? initialVisionSummary ?? currentAudit.summary,
+        visionNoticeEn ?? initialVisionSummaryEn ?? currentAudit.summaryEn,
+      )
+    }
+
     let trackedIssues: VisualAuditIssue[] = [...initialDetIssues, ...currentVisionIssues]
-
-    this.emitProgress(
-      params.recorder,
-      {
-        id: `${stepPrefix}-vision`,
-        title:
-          visionStatus === 'used'
-            ? `「${artboard.title}」视觉审诊完成（发现 ${currentVisionIssues.length} 项视觉提示）`
-            : `「${artboard.title}」已平滑降级为纯确定性检测`,
-        titleEn:
-          visionStatus === 'used'
-            ? `"${artboard.titleEn}" vision review finished (${currentVisionIssues.length} visual note(s))`
-            : `"${artboard.titleEn}" gracefully degraded to deterministic checks`,
-        durationLabel: visionStatus === 'used' ? 'VISION' : 'FALLBACK',
-        status: visionStatus === 'used' ? 'done' : 'warn',
-        kind: 'phase',
-        ...(visionNotice ? { detail: visionNotice, detailEn: visionNoticeEn } : {}),
-      },
-      visionNotice ?? initialVision.summary ?? currentAudit.summary,
-      visionNoticeEn ?? initialVision.summaryEn ?? currentAudit.summaryEn,
-    )
 
     const rounds: VisualAuditRoundSummary[] = [
       {
@@ -1078,12 +1108,12 @@ export class VisualAuditService {
       const summaryZh = noIssuesRemaining
         ? `已基于最新磁盘源码复核「${artboard.title}」，当前已无待修复问题，跳过代码修改。`
         : visionStatus === 'used'
-          ? initialVision.summary ?? `「${artboard.title}」Visual Audit 通过（0 项硬故障，视觉审诊通过）。`
+          ? initialVisionSummary ?? `「${artboard.title}」Visual Audit 通过（0 项硬故障，视觉审诊通过）。`
           : `「${artboard.title}」确定性 Visual Audit 通过（0 项硬故障）。${visionNotice ?? ''}`
       const summaryEn = noIssuesRemaining
         ? `Re-verified latest source on disk for "${artboard.titleEn}": no actionable issues remain; skipped code edits.`
         : visionStatus === 'used'
-          ? initialVision.summaryEn ?? `"${artboard.titleEn}" passed Visual Audit (0 hard faults, vision review passed).`
+          ? initialVisionSummaryEn ?? `"${artboard.titleEn}" passed Visual Audit (0 hard faults, vision review passed).`
           : `"${artboard.titleEn}" passed deterministic Visual Audit (0 hard faults). ${visionNoticeEn ?? ''}`.trim()
 
       const summary: VisualAuditSummary = {
@@ -1251,45 +1281,7 @@ export class VisualAuditService {
         reason: 'Pre-Visual-Self-Heal Snapshot',
       })
 
-      // Apply only touched files to preserve binary assets & untouched scaffold files
-      const filesToWrite: Record<string, string> = {}
-      for (const rel of patchOutcome.touchedPaths) {
-        filesToWrite[rel] = patchOutcome.nextFiles[rel]
-      }
-      this.deps.workspaceStore.writeArtboardFiles(params.projectId, artboard.id, filesToWrite, {
-        replace: false,
-      })
-      syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
-      this.deps.previewServer.invalidateArtboardFiles?.(
-        params.projectId,
-        artboard.id,
-        patchOutcome.touchedPaths,
-      )
-      roundsExecuted += 1
-
-      // Recheck via deterministic CDP audit (+ optional 1x screenshot if vision recheck needed)
-      const shouldCaptureForVisionRecheck =
-        visionStatus === 'used' &&
-        (hasActionableHighVisionDefect(currentVisionIssues) || round < maxRounds)
-
-      const recheckResult = await this.deps.cdpEngine.runDeterministicAudit({
-        projectId: params.projectId,
-        artboardId: artboard.id,
-        previewPath: artboard.previewPath,
-        artifactTier: tier,
-        viewportPreset,
-        captureScreenshot: shouldCaptureForVisionRecheck,
-        screenshotMaxHeight: CDP_AUDIT_MAX_HEIGHT,
-        signal: params.signal,
-      })
-
-      throwIfAborted(params.signal)
-
-      const recheckAudit = recheckResult.audit
-      const regression = evaluateVisualAuditRegression(currentAudit, recheckAudit)
-
-      if (regression.regressed) {
-        recheckResult.screenshotBuffer = undefined
+      const rollbackPreHealSnapshot = () => {
         this.deps.workspaceStore.rollbackSnapshot(params.projectId, artboard.id, preSnap.id)
         syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
         this.deps.previewServer.invalidateArtboardFiles?.(
@@ -1297,6 +1289,99 @@ export class VisualAuditService {
           artboard.id,
           patchOutcome.touchedPaths,
         )
+      }
+
+      // Apply only touched files to preserve binary assets & untouched scaffold files
+      const filesToWrite: Record<string, string> = {}
+      for (const rel of patchOutcome.touchedPaths) {
+        filesToWrite[rel] = patchOutcome.nextFiles[rel]
+      }
+
+      // Recheck via deterministic CDP audit (+ optional 1x screenshot if vision recheck needed)
+      const shouldCaptureForVisionRecheck =
+        visionStatus === 'used' &&
+        (hasActionableHighVisionDefect(currentVisionIssues) || round < maxRounds)
+
+      let recheckResult: Awaited<ReturnType<CdpEngine['runDeterministicAudit']>>
+      try {
+        this.deps.workspaceStore.writeArtboardFiles(params.projectId, artboard.id, filesToWrite, {
+          replace: false,
+        })
+        syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
+        this.deps.previewServer.invalidateArtboardFiles?.(
+          params.projectId,
+          artboard.id,
+          patchOutcome.touchedPaths,
+        )
+        roundsExecuted += 1
+
+        recheckResult = await this.deps.cdpEngine.runDeterministicAudit({
+          projectId: params.projectId,
+          artboardId: artboard.id,
+          previewPath: artboard.previewPath,
+          artifactTier: tier,
+          viewportPreset,
+          captureScreenshot: shouldCaptureForVisionRecheck,
+          screenshotMaxHeight: CDP_AUDIT_MAX_HEIGHT,
+          signal: params.signal,
+        })
+
+        throwIfAborted(params.signal)
+      } catch (recheckErr) {
+        // Never leave unverified post-write patches on disk on abort or recheck exception
+        rollbackPreHealSnapshot()
+        if (isAbortError(recheckErr, params.signal)) {
+          throw recheckErr
+        }
+
+        const safeErr = sanitizeDiagnosticText(
+          recheckErr instanceof Error ? recheckErr.message : String(recheckErr),
+          undefined,
+          180,
+        )
+        rolledBack = true
+        rollbackSnapshotId = preSnap.id
+        rollbackReason = `第 ${round} 轮写盘后复检异常（${safeErr}），已自动回滚至修复前 Snapshot。`
+        rollbackReasonEn = `Round ${round} post-write recheck failed (${safeErr}); automatically rolled back to pre-heal Snapshot.`
+
+        rounds.push({
+          round,
+          phase: 'self_heal',
+          passed: false,
+          hardFaultCount: currentAudit.hardFaultCount,
+          issueCount: activeIssues.length,
+          snapshotIdBeforeHeal: preSnap.id,
+          healedFiles: patchOutcome.touchedPaths,
+          rolledBack: true,
+          rollbackReason,
+          rollbackReasonEn,
+          completedAt: new Date().toISOString(),
+        })
+
+        this.emitProgress(
+          params.recorder,
+          {
+            id: `${stepPrefix}-heal-${round}`,
+            title: `第 ${round} 轮复检异常，已自动回滚至前置 Snapshot (${preSnap.id})`,
+            titleEn: `Round ${round} recheck failed; rolled back to pre-heal Snapshot (${preSnap.id})`,
+            durationLabel: 'ROLLBACK',
+            status: 'warn',
+            kind: 'preflight',
+            detail: rollbackReason,
+            detailEn: rollbackReasonEn,
+          },
+          rollbackReason,
+          rollbackReasonEn,
+        )
+        break
+      }
+
+      const recheckAudit = recheckResult.audit
+      const regression = evaluateVisualAuditRegression(currentAudit, recheckAudit)
+
+      if (regression.regressed) {
+        recheckResult.screenshotBuffer = undefined
+        rollbackPreHealSnapshot()
 
         rolledBack = true
         rollbackSnapshotId = preSnap.id
