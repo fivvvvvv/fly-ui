@@ -254,10 +254,12 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   ipcRuntime?.repoDevManager.stopAll()
+  void ipcRuntime?.cdpEngine.dispose()
   previewServer?.stop().catch(() => {})
   database?.close()
 })
 
 app.on('will-quit', () => {
   ipcRuntime?.repoDevManager.stopAll()
+  void ipcRuntime?.cdpEngine.dispose()
 })

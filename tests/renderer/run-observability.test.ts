@@ -22,6 +22,7 @@ function makeBasePreferences(overrides: Partial<AppPreferences> = {}): AppPrefer
     companionVisible: true,
     companionSpecies: 'swift',
     cdpAuditEnabled: true,
+    cdpAuditMaxRounds: 1,
     trustMode: false,
     fastSkip: false,
     ...overrides,

@@ -3,6 +3,8 @@ import { ERROR_CODES, type AppTheme } from '@shared/constants/workbench'
 import type { PhasePlaceholderResult } from '@shared/ipc/api'
 import type { AgentStreamEvent } from '@shared/types/domain'
 import type { IAgentExecutionProvider } from '../agent/types'
+import type { CdpEngine } from '../cdp/cdpEngine'
+import type { CdpHostFactory } from '../cdp/cdpTypes'
 import { syncPreviewForProject } from '../preview/previewSync'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
 import type { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
@@ -38,6 +40,8 @@ export interface MainIpcDependencies {
   secretStore: SafeStorageSecretStore
   previewServer: StaticPreviewServer
   workspaceStore?: ProjectWorkspaceStore
+  cdpEngine?: CdpEngine
+  cdpHostFactory?: CdpHostFactory
   platform: string
   userDataPath: string
   documentsPath?: string
@@ -60,6 +64,7 @@ export interface MainIpcDependencies {
 
 export interface ResolvedIpcDependencies extends MainIpcDependencies {
   workspaceStore: ProjectWorkspaceStore
+  cdpEngine: CdpEngine
 }
 
 export function parseOrThrow<T>(

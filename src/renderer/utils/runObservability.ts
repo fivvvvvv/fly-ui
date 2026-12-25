@@ -28,6 +28,7 @@ const STAGE_LABELS: Record<AgentRunStage, { zh: string; en: string }> = {
   scoped_iteration: { zh: '局部 AI 迭代', en: 'Scoped Iteration' },
   vision_analysis: { zh: '解析参考图', en: 'Analyzing Reference' },
   preflight: { zh: '代码质量预检', en: 'Preflight Check' },
+  visual_audit: { zh: '视觉自检', en: 'Visual Audit' },
   committing: { zh: '写入工程文件', en: 'Writing Workspace' },
 }
 
