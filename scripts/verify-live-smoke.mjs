@@ -72,6 +72,8 @@ async function waitForMainTarget(port, timeoutMs = 15000) {
         (t) =>
           t.type === 'page' &&
           t.webSocketDebuggerUrl &&
+          t.url &&
+          t.url !== 'about:blank' &&
           (t.url.includes('index.html') || t.url.startsWith('http://localhost')),
       )
       if (main) return main
@@ -89,7 +91,11 @@ async function waitForArtboardIframeTarget(port, artboardId, timeoutMs = 25000) 
     try {
       const targets = await listCdpTargets(port)
       const frame = targets.find(
-        (t) => t.webSocketDebuggerUrl && t.url && t.url.includes(`/${artboardId}/`),
+        (t) =>
+          t.webSocketDebuggerUrl &&
+          t.url &&
+          t.url.includes(`/${artboardId}/`) &&
+          !t.url.includes('fly_cdp=1'),
       )
       if (frame) return frame
     } catch {
@@ -309,6 +315,8 @@ async function main() {
     await sleep(1400)
 
     const routeCheck = await mainCdp.eval(`window.flyApi.settings.getConfig().then(cfg => ({
+      cdpAuditEnabled: cfg.preferences?.cdpAuditEnabled ?? true,
+      cdpAuditMaxRounds: cfg.preferences?.cdpAuditMaxRounds ?? 1,
       enabledRoutes: cfg.modelRoutes.filter(r => r.enabled).map(r => ({
         roleSlot: r.roleSlot,
         provider: r.provider,
@@ -317,6 +325,13 @@ async function main() {
       }))
     }))`)
     console.log('[LIVE ROUTES]', JSON.stringify(routeCheck.enabledRoutes))
+    console.log(
+      '[LIVE CDP AUDIT PREFS]',
+      JSON.stringify({
+        cdpAuditEnabled: routeCheck.cdpAuditEnabled,
+        cdpAuditMaxRounds: routeCheck.cdpAuditMaxRounds,
+      }),
+    )
     assert.ok(
       routeCheck.enabledRoutes.length > 0,
       'At least one enabled Model Route is required for live smoke verification',
@@ -387,6 +402,8 @@ async function main() {
       sawRunTrace: false,
       sawThinkingStream: false,
       sawSkeleton: false,
+      sawVisualAuditStage: false,
+      sawVisualAuditSection: false,
     }
 
     const inspectLiveObservability = async () =>
@@ -395,6 +412,7 @@ async function main() {
         const strip = document.querySelector('[data-testid="composer-progress-strip"]');
         const traceCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]'));
         const thinking = document.querySelector('[data-testid="run-trace-thinking"]');
+        const visualAudit = document.querySelector('[data-testid="run-trace-visual-audit"]');
         const skeletons = document.querySelectorAll('[data-testid="canvas-generating-skeleton"]');
         const errPanel = document.querySelector('[data-testid="run-trace-error-panel"]');
         const errCard = traceCards.find(el => el.getAttribute('data-status') === 'error');
@@ -416,6 +434,7 @@ async function main() {
           stripText: (strip?.textContent || '').replace(/\\s+/g, ' ').trim(),
           traceCount: traceCards.length,
           hasThinking: Boolean(thinking),
+          hasVisualAudit: Boolean(visualAudit),
           skeletonCount: skeletons.length,
           hasBriefConfirm: Boolean(briefConfirm),
           artboardIds: nodes.map(n => n.getAttribute('data-testid').replace('artboard-node-', '')),
@@ -432,6 +451,11 @@ async function main() {
       if (snap.traceCount > 0) obsTelemetry.sawRunTrace = true
       if (snap.hasThinking) obsTelemetry.sawThinkingStream = true
       if (snap.skeletonCount > 0) obsTelemetry.sawSkeleton = true
+      if (snap.hasVisualAudit) obsTelemetry.sawVisualAuditSection = true
+      const combined = `${snap.pillText} ${snap.stripText}`
+      if (/visual audit|visual self-heal|视觉自检|视觉自愈/i.test(combined)) {
+        obsTelemetry.sawVisualAuditStage = true
+      }
     }
 
     // 3) Wait for Stage 1 Design Brief while asserting live observability & instant error detection
@@ -590,6 +614,83 @@ async function main() {
     )
     assert.ok(projMeta?.rootPath, 'Expected generated project rootPath')
     const artboardDir = join(projMeta.rootPath, 'artboards', genArtboardId)
+
+    // 5b) Verify automatic Visual Audit stage completed cleanly without blocking generation (or degraded smoothly if model lacks vision)
+    await waitFor(
+      mainCdp,
+      `(() => {
+        const pill = document.querySelector('[data-testid="topbar-run-pill"]');
+        return !pill || pill.getAttribute('data-status') !== 'running';
+      })()`,
+      60000,
+      'automatic Visual Audit stage finished without blocking',
+    )
+    const liveVisualAuditReport = await mainCdp.eval(`(async () => {
+      const session = await window.flyApi.agent.getSession({ projectId: ${JSON.stringify(projMeta.id)} });
+      const msgs = session?.messages || [];
+      let latestAudit = null;
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        const va = msgs[i].visualAudit || msgs[i].runTrace?.visualAudit || (msgs[i].visualAudits && msgs[i].visualAudits[0]);
+        if (va) {
+          latestAudit = va;
+          break;
+        }
+      }
+      const cdpDiag = await window.flyApi.cdp.getDiagnostics();
+      const hasVisualAuditUi = Boolean(document.querySelector('[data-testid="run-trace-visual-audit"]'));
+      return { latestAudit, cdpDiag, hasVisualAuditUi };
+    })()`)
+    console.log(
+      '[LIVE VISUAL AUDIT]',
+      JSON.stringify({
+        enabled: routeCheck.cdpAuditEnabled,
+        sawVisualAuditStage: obsTelemetry.sawVisualAuditStage,
+        hasVisualAuditUi: liveVisualAuditReport.hasVisualAuditUi,
+        cdpDiag: liveVisualAuditReport.cdpDiag,
+        summary: liveVisualAuditReport.latestAudit
+          ? {
+              artboardId: liveVisualAuditReport.latestAudit.artboardId,
+              status: liveVisualAuditReport.latestAudit.status,
+              passed: liveVisualAuditReport.latestAudit.passed,
+              visionStatus: liveVisualAuditReport.latestAudit.visionStatus,
+              hardFaultCount: liveVisualAuditReport.latestAudit.metrics?.hardFaultCount ?? 0,
+              roundsExecuted: liveVisualAuditReport.latestAudit.roundsExecuted,
+              rolledBack: liveVisualAuditReport.latestAudit.rolledBack,
+              summaryEn: liveVisualAuditReport.latestAudit.summaryEn,
+            }
+          : null,
+      }),
+    )
+    assert.equal(
+      liveVisualAuditReport.cdpDiag?.attachedDebuggers ?? 0,
+      0,
+      `Expected 0 leaked CDP debugger handles after live run, got ${JSON.stringify(liveVisualAuditReport.cdpDiag)}`,
+    )
+    if (routeCheck.cdpAuditEnabled) {
+      assert.ok(
+        liveVisualAuditReport.latestAudit,
+        'Expected automatic Visual Audit summary persisted in Run Trace when cdpAuditEnabled is true',
+      )
+      const validVisionStatuses = new Set([
+        'used',
+        'skipped_not_needed',
+        'degraded_no_vision',
+        'degraded_error',
+      ])
+      assert.ok(
+        validVisionStatuses.has(liveVisualAuditReport.latestAudit.visionStatus),
+        `Unexpected visionStatus: ${liveVisualAuditReport.latestAudit.visionStatus}`,
+      )
+      const liveSessionPath = join(projMeta.rootPath, '.fly-ui', 'sessions', 'current.json')
+      if (existsSync(liveSessionPath)) {
+        const sessionRaw = readFileSync(liveSessionPath, 'utf8')
+        assert.equal(
+          sessionRaw.includes('dataBase64'),
+          false,
+          'Live session JSON must not persist large PNG dataBase64 payloads',
+        )
+      }
+    }
 
     // 6) Verify Interact Mode real click interaction inside iframe, then exit back to Design Mode
     await mainCdp.eval(`document.querySelector('[data-testid="interact-toggle-${genArtboardId}"]')?.click()`)
