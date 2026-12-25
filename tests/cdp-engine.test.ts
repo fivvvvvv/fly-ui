@@ -434,11 +434,22 @@ function createFakeDomEnvironment(opts: {
 }
 
 describe('Phase 5A T1 — Native CDP Engine, Host Pool, Deterministic Audit & Style Inspector', () => {
-  it('decouples standard CDP logical viewports from Canvas Stage thumbnail VIEWPORT_SPECS', async () => {
-    expect(CDP_VIEWPORT_SPECS.desktop).toMatchObject({ width: 1280, height: 800 })
-    expect(CDP_VIEWPORT_SPECS.tablet).toMatchObject({ width: 768, height: 1024 })
-    expect(CDP_VIEWPORT_SPECS.mobile).toMatchObject({ width: 390, height: 844 })
-    expect(CDP_VIEWPORT_SPECS.desktop.width).not.toBe(VIEWPORT_SPECS.desktop.width)
+  it('unifies Canvas Stage VIEWPORT_SPECS with standard CDP_VIEWPORT_SPECS logical viewports', async () => {
+    expect(VIEWPORT_SPECS.desktop).toMatchObject({ width: 1280, height: 800 })
+    expect(VIEWPORT_SPECS.tablet).toMatchObject({ width: 768, height: 1024 })
+    expect(VIEWPORT_SPECS.mobile).toMatchObject({ width: 390, height: 844 })
+    expect(CDP_VIEWPORT_SPECS.desktop).toMatchObject({
+      width: VIEWPORT_SPECS.desktop.width,
+      height: VIEWPORT_SPECS.desktop.height,
+    })
+    expect(CDP_VIEWPORT_SPECS.tablet).toMatchObject({
+      width: VIEWPORT_SPECS.tablet.width,
+      height: VIEWPORT_SPECS.tablet.height,
+    })
+    expect(CDP_VIEWPORT_SPECS.mobile).toMatchObject({
+      width: VIEWPORT_SPECS.mobile.width,
+      height: VIEWPORT_SPECS.mobile.height,
+    })
     expect(CDP_CAPTURE_MAX_HEIGHT).toBe(12_000)
     expect(CDP_AUDIT_MAX_HEIGHT).toBe(4_000)
 

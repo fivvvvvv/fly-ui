@@ -15,6 +15,7 @@ import {
   PanelLeft,
   PanelRight,
   Play,
+  Search,
   Settings,
   ShieldAlert,
   Square,
@@ -149,11 +150,11 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
               title={currentProject?.rootPath}
               data-testid="project-switcher-trigger"
             >
-              <span>{currentProject?.name ?? 'Kino Audio Studio'}</span>
+              <span className="project-chip-name">{currentProject?.name ?? 'Kino Audio Studio'}</span>
               <span className="project-badge">
                 {currentProject?.mode === 'repo' ? t('badge_repo') : t('badge_standalone')}
               </span>
-              <span style={{ opacity: 0.5, fontSize: 10 }}>▾</span>
+              <span className="project-chip-caret" aria-hidden="true">▾</span>
             </button>
           </StudioPopover.Trigger>
           <StudioPopover.Portal>
@@ -255,6 +256,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
 
       <div className="topbar-center">
         <SegmentedControl<WorkbenchLayout>
+          className="topbar-layout-seg"
           ariaLabel={t('aria_layout_modes')}
           value={layout}
           onChange={setLayout}
@@ -263,19 +265,19 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
               value: 'dock',
               label: t('lay_dock'),
               title: `Canvas Dock (${formatShortcut(platform, 'mod+1')})`,
-              icon: <LayoutPanelTop size={13} />,
+              icon: <LayoutPanelTop size={12} />,
             },
             {
               value: 'split',
               label: t('lay_split'),
               title: `Studio Split (${formatShortcut(platform, 'mod+2')})`,
-              icon: <Columns3 size={13} />,
+              icon: <Columns3 size={12} />,
             },
             {
               value: 'focus',
               label: t('lay_focus'),
               title: `Dialogue Focus (${formatShortcut(platform, 'mod+3')})`,
-              icon: <MessageSquareText size={13} />,
+              icon: <MessageSquareText size={12} />,
             },
           ]}
         />
@@ -283,6 +285,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <div className="divider-v" />
 
         <SegmentedControl<ViewportPreset>
+          className="topbar-viewport-seg"
           ariaLabel={t('aria_viewport_preset')}
           value={viewportPreset}
           onChange={setViewportPreset}
@@ -296,6 +299,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
         <div className="divider-v" />
 
         <SegmentedControl<CanvasToolMode>
+          className="topbar-tool-seg"
+          testId="canvas-tool-mode-control"
+          iconOnly
           ariaLabel={t('aria_canvas_tool_mode')}
           value={canvasToolMode}
           onChange={(nextMode) => {
@@ -307,13 +313,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
               value: 'select',
               label: t('tool_select'),
               title: t('tool_select_title'),
-              icon: <MousePointer2 size={12} />,
+              ariaLabel: t('tool_select_title'),
+              icon: <MousePointer2 size={13} />,
             },
             {
               value: 'marquee',
               label: `${t('tool_marquee')} (M)`,
               title: t('tool_marquee_title'),
-              icon: <SquareDashedMousePointer size={12} />,
+              ariaLabel: t('tool_marquee_title'),
+              icon: <SquareDashedMousePointer size={13} />,
             },
           ]}
         />
@@ -514,28 +522,32 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
 
         <button
           type="button"
-          className="outline-btn"
-          style={{ padding: '0 8px', fontSize: 11 }}
+          className="outline-btn topbar-lang-btn"
+          title={t('cmdk_lang_toggle')}
+          aria-label={t('cmdk_lang_toggle')}
           onClick={() => setLocale(preferences.locale === 'zh' ? 'en' : 'zh')}
           data-testid="lang-toggle-btn"
         >
-          {preferences.locale === 'zh' ? 'EN / 中文' : '中文 / EN'}
+          {preferences.locale === 'zh' ? '中文' : 'EN'}
         </button>
 
         <button
           type="button"
-          className="outline-btn"
+          className="outline-btn topbar-cmdk-btn"
           title={`${t('cmd_palette_title')} (${formatShortcut(platform, 'mod+k')})`}
+          aria-label={t('cmd_palette_title')}
           onClick={() => setCmdkOpen(true)}
           data-testid="cmdk-trigger"
         >
-          <span style={{ color: 'var(--text-secondary)' }}>{t('cmd_search')}</span>
+          <Search size={12} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
           <span className="kbd">{formatShortcut(platform, 'mod+k')}</span>
         </button>
 
         <button
           type="button"
-          className="primary-btn"
+          className="primary-btn topbar-export-btn"
+          title={t('btn_export')}
+          aria-label={t('btn_export')}
           onClick={() => setExportModalOpen(true)}
           data-testid="open-export-btn"
         >
