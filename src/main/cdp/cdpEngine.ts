@@ -509,16 +509,18 @@ export class CdpEngine {
         }
       })
 
+      let preloadScriptId: string | undefined
       try {
         await transport.sendCommand('Page.enable')
         await transport.sendCommand('Runtime.enable')
         await transport.sendCommand('Network.enable').catch(() => {})
         await transport.sendCommand('Log.enable').catch(() => {})
-        await transport
-          .sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+        const addedScript = await transport
+          .sendCommand<{ identifier?: string }>('Page.addScriptToEvaluateOnNewDocument', {
             source: CDP_PRELOAD_OBSERVER_SCRIPT,
           })
-          .catch(() => {})
+          .catch(() => undefined)
+        preloadScriptId = addedScript?.identifier
 
         await transport.sendCommand('Emulation.setDeviceMetricsOverride', {
           width: vp.width,
@@ -613,6 +615,13 @@ export class CdpEngine {
         }
       } finally {
         unsub()
+        if (preloadScriptId) {
+          await transport
+            .sendCommand('Page.removeScriptToEvaluateOnNewDocument', {
+              identifier: preloadScriptId,
+            })
+            .catch(() => {})
+        }
         await this.resetEmulationState(transport, false)
       }
     }, options.signal)

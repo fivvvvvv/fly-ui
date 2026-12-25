@@ -14,7 +14,11 @@ import {
   type RawDomAuditSnapshot,
 } from '@main/cdp/cdpAuditScript'
 import { CdpEngine } from '@main/cdp/cdpEngine'
-import { CdpHostPool, isAllowedCdpNavigationUrl } from '@main/cdp/cdpHostPool'
+import {
+  CdpHostPool,
+  createElectronCdpHostFactory,
+  isAllowedCdpNavigationUrl,
+} from '@main/cdp/cdpHostPool'
 import type { CdpEventListener, CdpHostFactory, CdpSessionTransport } from '@main/cdp/cdpTypes'
 
 const TINY_PNG_BASE64 =
@@ -1181,5 +1185,154 @@ describe('Phase 5A T1 — Native CDP Engine, Host Pool, Deterministic Audit & St
       found: boolean
     }
     expect(val.found).toBe(false)
+  })
+
+  it('pre-navigates hidden BrowserWindow to about:blank before returning transport and destroys window if bootstrap fails', async () => {
+    const events: string[] = []
+    let partitionUsed = ''
+    let shouldFailBootstrap = false
+    let destroyedCount = 0
+
+    class FakeBrowserWindow {
+      public webContents = {
+        on: (ev: string, _cb: unknown) => {
+          events.push(`wc.on:${ev}`)
+        },
+        setWindowOpenHandler: () => {
+          events.push('wc.setWindowOpenHandler')
+        },
+        debugger: {
+          isAttached: () => false,
+          attach: (ver: string) => {
+            events.push(`debugger.attach:${ver}`)
+          },
+          detach: () => {
+            events.push('debugger.detach')
+          },
+          on: () => {},
+          removeListener: () => {},
+          sendCommand: async (method: string) => {
+            events.push(`debugger.sendCommand:${method}`)
+            return {}
+          },
+        },
+      }
+      private destroyed = false
+
+      async loadURL(url: string): Promise<void> {
+        events.push(`win.loadURL:${url}`)
+        if (shouldFailBootstrap) {
+          throw new Error('simulated about:blank failure')
+        }
+      }
+
+      setContentSize(): void {}
+      isDestroyed(): boolean {
+        return this.destroyed
+      }
+      destroy(): void {
+        if (!this.destroyed) {
+          this.destroyed = true
+          destroyedCount += 1
+          events.push('win.destroy')
+        }
+      }
+    }
+
+    const fakeSession = {
+      fromPartition: (name: string) => {
+        partitionUsed = name
+        return {
+          clearCache: async () => {},
+          clearStorageData: async () => {},
+        }
+      },
+    }
+
+    const factory = createElectronCdpHostFactory({
+      loadElectron: async () => ({
+        BrowserWindow: FakeBrowserWindow as unknown as typeof import('electron').BrowserWindow,
+        session: fakeSession as unknown as typeof import('electron').session,
+      }),
+    })
+
+    // 1) Normal creation: about:blank navigation runs before caller can attach debugger
+    const transport = await factory({
+      allowedOriginProvider: () => 'http://127.0.0.1:45678',
+      partitionName: 'persist:fly-cdp-test',
+    })
+    expect(partitionUsed).toBe('fly-cdp-test')
+    expect(events).toContain('wc.on:will-navigate')
+    expect(events).toContain('wc.on:will-redirect')
+    expect(events).toContain('wc.setWindowOpenHandler')
+    expect(events).toContain('win.loadURL:about:blank')
+
+    await transport.attach('1.3')
+    expect(events.indexOf('win.loadURL:about:blank')).toBeLessThan(
+      events.indexOf('debugger.attach:1.3'),
+    )
+    await transport.destroy()
+
+    // 2) Failed about:blank bootstrap must immediately destroy the hidden window (zero leak)
+    shouldFailBootstrap = true
+    const destroyedBefore = destroyedCount
+    await expect(
+      factory({
+        allowedOriginProvider: () => 'http://127.0.0.1:45678',
+        partitionName: 'fly-cdp-fail',
+      }),
+    ).rejects.toThrow('simulated about:blank failure')
+    expect(destroyedCount).toBe(destroyedBefore + 1)
+  })
+
+  it('exempts wide children nested inside an overflow-x: auto scroll container from false-positive horizontal overflow', () => {
+    const env = createFakeDomEnvironment({
+      rootClientWidth: 1280,
+      rootScrollWidth: 1280,
+      elements: [
+        {
+          tagName: 'div',
+          className: 'legal-scroll-rail',
+          loc: 'index.html:10:3',
+          textContent: 'Wide scrollable rail',
+          rect: { left: 24, top: 40, width: 360, height: 64 },
+          scrollWidth: 1800,
+          clientWidth: 360,
+          styles: { overflowX: 'auto', overflow: 'auto' },
+        },
+        {
+          tagName: 'div',
+          className: 'wide-scroll-child',
+          loc: 'index.html:11:5',
+          textContent: 'Wide inner table inside legal scroll rail',
+          rect: { left: 24, top: 40, width: 1800, height: 48 },
+          scrollWidth: 1800,
+          clientWidth: 1800,
+          styles: { overflowX: 'visible', overflow: 'visible' },
+        },
+      ],
+    })
+    // Link child -> parent scroll container
+    const nodes = env.document.querySelectorAll('*') as Array<{
+      className?: string
+      parentElement?: unknown
+    }>
+    const parentRail = nodes.find((n) => n.className === 'legal-scroll-rail')
+    const wideChild = nodes.find((n) => n.className === 'wide-scroll-child')
+    if (wideChild && parentRail) {
+      wideChild.parentElement = parentRail
+    }
+
+    const expr = buildDeterministicAuditExpression()
+    const run = new Function(
+      'document',
+      'window',
+      'getComputedStyle',
+      'CSS',
+      `return (${expr});`,
+    )
+    const snap = run(env.document, env.window, env.getComputedStyle, env.CSS) as RawDomAuditSnapshot
+    expect(snap.overflowElements).toEqual([])
+    expect(snap.rootOverflowPx).toBe(0)
   })
 })

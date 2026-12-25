@@ -29,7 +29,34 @@ function startLoopbackLlmStub() {
     l2Calls: 0,
     obsFailAttempts: 0,
     obsRuntimeFixCalls: 0,
+    visionAuditCalls: 0,
+    visionAuditHadImage: 0,
+    visionDegradeHits: 0,
+    architectHealCalls: 0,
+    architectRollbackCalls: 0,
   }
+
+  const extractMessageText = (content) => {
+    if (typeof content === 'string') return content
+    if (Array.isArray(content)) {
+      return content
+        .filter((part) => part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('\n')
+    }
+    return ''
+  }
+
+  const hasImagePart = (content) =>
+    Array.isArray(content) &&
+    content.some(
+      (part) =>
+        part &&
+        typeof part === 'object' &&
+        part.type === 'image_url' &&
+        typeof part.image_url?.url === 'string' &&
+        part.image_url.url.startsWith('data:image/png;base64,'),
+    )
 
   const buildGeneratedHtml = (title, isDark) => `<!DOCTYPE html>
 <html lang="en">
@@ -83,6 +110,84 @@ function startLoopbackLlmStub() {
     }
 
     const auth = String(req.headers.authorization || '')
+    const rawSysContent = (parsed.messages || []).find((m) => m.role === 'system')?.content || ''
+    const rawUserContent = (parsed.messages || []).find((m) => m.role === 'user')?.content || ''
+    const sysMsg = extractMessageText(rawSysContent)
+    const userMsg = extractMessageText(rawUserContent)
+
+    // Phase 5A: Multimodal Vision Review (uses stream: false + PNG image_url)
+    if (String(sysMsg).includes('Visual Audit Specialist')) {
+      stats.visionAuditCalls += 1
+      if (hasImagePart(rawUserContent)) {
+        stats.visionAuditHadImage += 1
+      }
+      if (
+        auth.includes('sk-vision-degrade-no-img') ||
+        userMsg.includes('p5a-missing-degrade.png') ||
+        userMsg.includes('p5a-degrade-overflow')
+      ) {
+        stats.visionDegradeHits += 1
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              message: 'Active model does not support image_url multimodal inputs',
+            },
+          }),
+        )
+        return
+      }
+
+      let detReport = null
+      const jsonIdx = userMsg.indexOf('Deterministic Audit JSON:\n')
+      if (jsonIdx !== -1) {
+        try {
+          detReport = JSON.parse(userMsg.slice(jsonIdx + 'Deterministic Audit JSON:\n'.length).trim())
+        } catch {
+          detReport = null
+        }
+      }
+      const detFaults = Number(detReport?.hardFaultCount ?? 0)
+      const detIssues = Array.isArray(detReport?.deterministicIssues) ? detReport.deterministicIssues : []
+      const firstLoc =
+        detIssues.find((i) => typeof i?.loc === 'string' && i.loc)?.loc ??
+        (Array.isArray(detReport?.matchedLocs) ? detReport.matchedLocs[0] : undefined)
+      const firstCategory = detIssues[0]?.category || 'horizontal_overflow'
+
+      const visionPayload =
+        detFaults > 0
+          ? {
+              passed: false,
+              issues: [
+                {
+                  severity: 'high',
+                  category: firstCategory,
+                  message: '多模态视觉审诊确认存在横向溢出或失效资源缺陷，需立即修复',
+                  messageEn: 'Vision review confirmed horizontal overflow or broken asset defect; repair required',
+                  ...(firstLoc ? { loc: firstLoc } : {}),
+                  suggestion: '约束容器宽度并替换为有效内联图形',
+                  suggestionEn: 'Constrain container width and replace broken image with inline vector graphic',
+                },
+              ],
+              summary: '多模态视觉审诊发现布局或资源缺陷',
+              summaryEn: 'Multimodal vision review detected layout or asset defect(s)',
+            }
+          : {
+              passed: true,
+              issues: [],
+              summary: '多模态视觉审诊通过，无明显缺陷',
+              summaryEn: 'Multimodal vision review passed cleanly with no defects',
+            }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'vision-audit-ok',
+          choices: [{ message: { content: JSON.stringify(visionPayload) } }],
+        }),
+      )
+      return
+    }
 
     // Live connection probe uses stream: false
     if (parsed.stream === false) {
@@ -101,8 +206,6 @@ function startLoopbackLlmStub() {
     }
 
     stats.backupHits += 1
-    const sysMsg = (parsed.messages || []).find((m) => m.role === 'system')?.content || ''
-    const userMsg = (parsed.messages || []).find((m) => m.role === 'user')?.content || ''
     const hasToolReply = (parsed.messages || []).some((m) => m.role === 'tool')
 
     // Slow stream for cancel test
@@ -239,8 +342,92 @@ function startLoopbackLlmStub() {
       const isPhase3SourceTreeBrief = String(userMsg).includes('PHASE3_SOURCE_TREE')
       const isPhase4StaticBrief = String(userMsg).includes('PHASE4_STATIC_SYNC')
       const isObsCrashBrief = String(userMsg).includes('OBS_RUNTIME_CRASH_FIX')
+      const isP5aCleanStatic = String(userMsg).includes('P5A_CLEAN_STATIC')
+      const isP5aCleanApp = String(userMsg).includes('P5A_CLEAN_APP')
+      const isP5aFaultyStatic = String(userMsg).includes('P5A_FAULTY_STATIC')
+      const isP5aAutoHeal = String(userMsg).includes('P5A_AUTO_HEAL_APP')
+      const isP5aDegradeHeal = String(userMsg).includes('P5A_DEGRADE_HEAL_APP')
+      const isP5aRollbackHeal = String(userMsg).includes('P5A_ROLLBACK_HEAL_APP')
+      const isP5aManualAudit = String(userMsg).includes('P5A_MANUAL_AUDIT_APP')
       const briefJson = JSON.stringify(
-        isObsCrashBrief
+        isP5aCleanStatic
+          ? {
+              title: 'P5A 静态截屏靶板',
+              titleEn: 'P5A Clean Static Capture Board',
+              summary: '用于验证多倍率 PNG 截屏与计算样式采集',
+              summaryEn: 'Verifies multi-scale PNG capture and computed style inspection',
+              accent: '#0D9488',
+              direction: 'editorial',
+              variantCount: 1,
+              artifactEngine: 'static',
+            }
+          : isP5aCleanApp
+            ? {
+                title: 'P5A React 截屏靶板',
+                titleEn: 'P5A Clean React Capture Board',
+                summary: '用于验证 React 工程多倍率截屏与计算样式采集',
+                summaryEn: 'Verifies app-runtime multi-scale PNG capture and style inspection',
+                accent: '#2563EB',
+                direction: 'editorial',
+                variantCount: 1,
+                artifactEngine: 'app-runtime',
+              }
+            : isP5aFaultyStatic
+              ? {
+                  title: 'P5A 故障体检靶板',
+                  titleEn: 'P5A Deterministic Audit Target',
+                  summary: '包含故意注入的故障与合法豁免容器',
+                  summaryEn: 'Contains intentional hard faults alongside exempt containers',
+                  accent: '#DC2626',
+                  direction: 'editorial',
+                  variantCount: 1,
+                  artifactEngine: 'static',
+                }
+              : isP5aAutoHeal
+                ? {
+                    title: 'P5A 自动自愈页',
+                    titleEn: 'P5A Auto Self-Heal Artboard',
+                    summary: '验证双阶段视觉自愈闭环',
+                    summaryEn: 'Verifies two-stage Visual Self-Heal loop',
+                    accent: '#0D9488',
+                    direction: 'editorial',
+                    variantCount: 1,
+                    artifactEngine: 'app-runtime',
+                  }
+                : isP5aDegradeHeal
+                  ? {
+                      title: 'P5A 纯文本降级自愈页',
+                      titleEn: 'P5A Degraded Self-Heal Artboard',
+                      summary: '验证视觉不可用时纯确定性降级修复闭环',
+                      summaryEn: 'Verifies deterministic-only degradation self-heal loop',
+                      accent: '#0D9488',
+                      direction: 'editorial',
+                      variantCount: 1,
+                      artifactEngine: 'app-runtime',
+                    }
+                  : isP5aRollbackHeal
+                    ? {
+                        title: 'P5A 回归回滚页',
+                        titleEn: 'P5A Regression Rollback Artboard',
+                        summary: '验证恶化补丁触发自动回滚守卫',
+                        summaryEn: 'Verifies regression rollback guard on worsening patch',
+                        accent: '#E11D48',
+                        direction: 'editorial',
+                        variantCount: 1,
+                        artifactEngine: 'app-runtime',
+                      }
+                    : isP5aManualAudit
+                      ? {
+                          title: 'P5A 手动自检页',
+                          titleEn: 'P5A Manual Audit Artboard',
+                          summary: '验证顶栏手动 Visual Audit 与定位一键修复',
+                          summaryEn: 'Verifies manual Visual Audit, loc highlight, and one-click heal',
+                          accent: '#2563EB',
+                          direction: 'editorial',
+                          variantCount: 1,
+                          artifactEngine: 'app-runtime',
+                        }
+                      : isObsCrashBrief
           ? {
               title: '运行时崩溃自愈测试页',
               titleEn: 'Runtime Crash Self-Heal Artboard',
@@ -304,6 +491,121 @@ function startLoopbackLlmStub() {
       res.write(
         `data: ${JSON.stringify({
           choices: [{ delta: { content: briefJson }, finish_reason: 'stop' }],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+      return
+    }
+
+    // Phase 5A: Architect Visual Self-Heal Specialist tool call
+    const isVisualSelfHealStage = String(sysMsg).includes('Architect Visual Self-Heal Specialist')
+    if (isVisualSelfHealStage) {
+      if (!hasToolReply) {
+        stats.architectHealCalls += 1
+        let healPatchArgs
+        if (String(userMsg).includes('P5A_ROLLBACK_HEAL_APP')) {
+          stats.architectRollbackCalls += 1
+          healPatchArgs = {
+            patches: [
+              {
+                filePath: 'src/App.tsx',
+                targetText: '  const triggerRegression = false',
+                replacementText: '  const triggerRegression = true',
+              },
+            ],
+            summary: '模拟引入运行时回归以验证自动回滚守卫',
+            summaryEn: 'Injected synthetic runtime regression to test automatic rollback guard',
+          }
+        } else if (String(userMsg).includes('P5A_AUTO_HEAL_APP')) {
+          healPatchArgs = {
+            patches: [
+              {
+                filePath: 'src/App.tsx',
+                targetText:
+                  '      <div className="p5a-overflow-box bg-rose-100 p-4" style={{ width: \'2400px\' }}>P5A_AUTO_HEAL_APP</div>\n      <img src="./assets/p5a-missing-auto.png" alt="Auto Broken" width={200} height={80} />',
+                replacementText:
+                  '      <div className="p5a-overflow-box bg-emerald-100 p-4 rounded-lg" style={{ maxWidth: \'100%\' }}>P5A_AUTO_HEALED_OK</div>',
+              },
+            ],
+            summary: '已修复横向溢出容器并移除失效图片引用',
+            summaryEn: 'Fixed horizontal overflow container and removed broken image reference',
+          }
+        } else if (String(userMsg).includes('P5A_DEGRADE_HEAL_APP')) {
+          healPatchArgs = {
+            patches: [
+              {
+                filePath: 'src/App.tsx',
+                targetText:
+                  '      <div className="p5a-degrade-overflow bg-amber-100 p-4" style={{ width: \'2400px\' }}>P5A_DEGRADE_HEAL_APP</div>\n      <img src="./assets/p5a-missing-degrade.png" alt="Degrade Broken" width={200} height={80} />',
+                replacementText:
+                  '      <div className="p5a-degrade-overflow bg-emerald-100 p-4 rounded-lg" style={{ maxWidth: \'100%\' }}>P5A_DEGRADE_HEALED_OK</div>',
+              },
+            ],
+            summary: '已依据确定性诊断完成降级自愈修复',
+            summaryEn: 'Resolved layout and asset faults via deterministic-only degraded self-heal',
+          }
+        } else if (String(userMsg).includes('P5A_MANUAL_AUDIT_APP')) {
+          healPatchArgs = {
+            patches: [
+              {
+                filePath: 'src/App.tsx',
+                targetText:
+                  '      <section className="p5a-manual-overflow bg-sky-100 p-4 rounded" style={{ width: \'2400px\' }}>P5A_MANUAL_AUDIT_APP</section>',
+                replacementText:
+                  '      <section className="p5a-manual-overflow bg-emerald-100 p-4 rounded" style={{ maxWidth: \'100%\' }}>P5A_MANUAL_HEALED_OK</section>',
+              },
+            ],
+            summary: '已通过手动一键修复消除横向溢出缺陷',
+            summaryEn: 'Fixed horizontal overflow via manual one-click Visual Self-Heal',
+          }
+        } else {
+          healPatchArgs = {
+            patches: [],
+            summary: '无需修改',
+            summaryEn: 'No changes required',
+          }
+        }
+
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_e2e_visual_heal',
+                      function: {
+                        name: 'patch_artboard_source',
+                        arguments: JSON.stringify(healPatchArgs),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          })}\n\n`,
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: JSON.stringify({
+                  summary: 'Visual Self-Heal 源码补丁已提交',
+                  summaryEn: 'Visual Self-Heal source patch applied',
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
         })}\n\n`,
       )
       res.write('data: [DONE]\n\n')
@@ -396,7 +698,209 @@ function startLoopbackLlmStub() {
 
     if (!hasToolReply) {
       let toolArgs
-      if (String(userMsg).includes('OBS_RUNTIME_CRASH_FIX')) {
+      if (String(userMsg).includes('P5A_CLEAN_STATIC')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A 静态截屏靶板',
+              titleEn: 'P5A Clean Static Capture Board',
+              themeMode: 'light',
+              artifactTier: 'static',
+              html: [
+                '<!DOCTYPE html>',
+                '<html lang="en">',
+                '<head>',
+                '  <meta charset="UTF-8" />',
+                '  <title>P5A Clean Static</title>',
+                '  <style>',
+                '    html, body { margin: 0; padding: 32px; background: transparent; color: #0F172A; font-family: Inter, sans-serif; }',
+                '    .p5a-card { max-width: 640px; padding: 24px; border-radius: 12px; background: #FFFFFF; border: 1px solid #CBD5E1; }',
+                '    .p5a-hero { margin: 0 0 12px; font-size: 28px; font-weight: 700; color: #0F172A; }',
+                '    .p5a-cta { display: inline-block; padding: 10px 20px; border-radius: 8px; background: #0D9488; color: #FFFFFF; border: none; font-size: 14px; }',
+                '  </style>',
+                '</head>',
+                '<body>',
+                '  <main class="p5a-card">',
+                '    <h1 class="p5a-hero">P5A_CLEAN_STATIC_HERO</h1>',
+                '    <p class="p5a-copy" style="font-size: 15px; color: #334155;">Clean static surface for multi-scale PNG capture and computed styles inspection.</p>',
+                '    <button type="button" class="p5a-cta">Inspect Static Node</button>',
+                '  </main>',
+                '</body>',
+                '</html>',
+              ].join('\n'),
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('P5A_CLEAN_APP')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A React 截屏靶板',
+              titleEn: 'P5A Clean React Capture Board',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/index.css':
+                  '@import "tailwindcss" source("../");\nhtml, body, #root { margin: 0; background: transparent; }\n',
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="p-8 space-y-4 text-slate-900" style={{ background: "transparent" }}>',
+                  '      <div className="max-w-xl rounded-xl border border-slate-200 bg-white p-6 space-y-3">',
+                  '        <div className="flex items-center gap-2 text-teal-600"><Sparkles className="w-5 h-5" /><span className="text-xs font-semibold">PHASE 5A CDP</span></div>',
+                  '        <h1 className="p5a-app-hero text-2xl font-bold text-slate-900">P5A_CLEAN_APP_HERO</h1>',
+                  '        <p className="text-sm text-slate-600">Clean React app-runtime surface for multi-scale capture and computed style inspection.</p>',
+                  '        <button type="button" className="p5a-app-cta px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium">Inspect React Node</button>',
+                  '      </div>',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('P5A_FAULTY_STATIC')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A 故障体检靶板',
+              titleEn: 'P5A Deterministic Audit Target',
+              themeMode: 'light',
+              artifactTier: 'static',
+              html: [
+                '<!DOCTYPE html>',
+                '<html lang="en">',
+                '<head>',
+                '  <meta charset="UTF-8" />',
+                '  <title>P5A Faulty Audit Target</title>',
+                '  <style>',
+                '    body { margin: 0; padding: 24px; background: #FAF9F6; color: #0F172A; font-family: Inter, sans-serif; }',
+                '    .p5a-legal-scroll { width: 320px; overflow-x: auto; border: 1px solid #CBD5E1; padding: 8px; margin-bottom: 12px; }',
+                '    .p5a-scroll-inner { width: 1800px; height: 32px; background: #E0F2FE; }',
+                '    .p5a-ellipsis-title { width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 16px; }',
+                '  </style>',
+                '</head>',
+                '<body>',
+                '  <main>',
+                '    <h1>P5A_FAULTY_AUDIT_TARGET</h1>',
+                '    <h2 class="p5a-ellipsis-title truncate">Intentionally truncated editorial heading that must never trigger a false positive</h2>',
+                '    <div class="p5a-legal-scroll"><div class="p5a-scroll-inner">Legal horizontally scrollable rail inside overflow-x: auto</div></div>',
+                '    <div class="p5a-illegal-overflow" style="width: 2400px; height: 48px; background: #FEE2E2;">Illegal non-scrolling 2400px overflow box</div>',
+                '    <img class="p5a-broken-img" src="./assets/missing-broken.png" alt="Missing Broken Image" width="220" height="90" />',
+                '  </main>',
+                '  <script>',
+                '    console.error("P5A_SYNTHETIC_CONSOLE_FAULT");',
+                '    throw new Error("P5A_SYNTHETIC_RUNTIME_FAULT");',
+                '  </script>',
+                '</body>',
+                '</html>',
+              ].join('\n'),
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('P5A_AUTO_HEAL_APP')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A 自动自愈页',
+              titleEn: 'P5A Auto Self-Heal Artboard',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-white text-slate-900">',
+                  '      <header className="flex items-center gap-2"><Sparkles className="w-5 h-5 text-teal-600" /><h1 className="text-xl font-bold">Auto Self-Heal Studio</h1></header>',
+                  '      <div className="p5a-overflow-box bg-rose-100 p-4" style={{ width: \'2400px\' }}>P5A_AUTO_HEAL_APP</div>',
+                  '      <img src="./assets/p5a-missing-auto.png" alt="Auto Broken" width={200} height={80} />',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('P5A_DEGRADE_HEAL_APP')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A 纯文本降级自愈页',
+              titleEn: 'P5A Degraded Self-Heal Artboard',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-white text-slate-900">',
+                  '      <header className="flex items-center gap-2"><Sparkles className="w-5 h-5 text-amber-600" /><h1 className="text-xl font-bold">Degraded Self-Heal Studio</h1></header>',
+                  '      <div className="p5a-degrade-overflow bg-amber-100 p-4" style={{ width: \'2400px\' }}>P5A_DEGRADE_HEAL_APP</div>',
+                  '      <img src="./assets/p5a-missing-degrade.png" alt="Degrade Broken" width={200} height={80} />',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('P5A_ROLLBACK_HEAL_APP')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A 回归回滚页',
+              titleEn: 'P5A Regression Rollback Artboard',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  const triggerRegression = false',
+                  '  if (triggerRegression) throw new Error("P5A_REGRESSION_BOOM")',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-white text-slate-900">',
+                  '      <header className="flex items-center gap-2"><Sparkles className="w-5 h-5 text-rose-600" /><h1 className="text-xl font-bold">Regression Guard Studio</h1></header>',
+                  '      <div className="p5a-rollback-overflow bg-rose-100 p-4" style={{ width: \'2400px\' }}>P5A_ROLLBACK_HEAL_APP</div>',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('P5A_MANUAL_AUDIT_APP')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: 'P5A 手动自检页',
+              titleEn: 'P5A Manual Audit Artboard',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-white text-slate-900">',
+                  '      <header className="flex items-center gap-2"><Sparkles className="w-5 h-5 text-blue-600" /><h1 className="text-xl font-bold">Manual Visual Audit Studio</h1></header>',
+                  '      <section className="p5a-manual-overflow bg-sky-100 p-4 rounded" style={{ width: \'2400px\' }}>P5A_MANUAL_AUDIT_APP</section>',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('OBS_RUNTIME_CRASH_FIX')) {
         toolArgs = {
           artboards: [
             {
@@ -730,7 +1234,11 @@ async function waitForMainTarget(port, timeoutMs = 15000) {
     try {
       const list = await listCdpTargets(port)
       const mainPage = list.find(
-        (t) => t.type === 'page' && t.url && !t.url.startsWith('http://127.0.0.1:'),
+        (t) =>
+          t.type === 'page' &&
+          t.url &&
+          t.url !== 'about:blank' &&
+          !t.url.startsWith('http://127.0.0.1:'),
       )
       if (mainPage?.webSocketDebuggerUrl) {
         return { mainPage, allTargets: list }
@@ -915,15 +1423,25 @@ function launchElectron() {
     '.bin',
     process.platform === 'win32' ? 'electron.cmd' : 'electron',
   )
-  const proc = spawn(electronBin, ['.', `--remote-debugging-port=${CDP_PORT}`], {
-    cwd: REPO_ROOT,
-    shell: process.platform === 'win32',
-    env: {
-      ...process.env,
-      FLY_UI_USER_DATA_DIR: userDataDir,
+  const proc = spawn(
+    electronBin,
+    [
+      '.',
+      `--remote-debugging-port=${CDP_PORT}`,
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--disable-background-timer-throttling',
+    ],
+    {
+      cwd: REPO_ROOT,
+      shell: process.platform === 'win32',
+      env: {
+        ...process.env,
+        FLY_UI_USER_DATA_DIR: userDataDir,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  )
   let stderrLogs = ''
   let stdoutLogs = ''
   proc.stdout.on('data', (d) => (stdoutLogs += d.toString()))
@@ -968,9 +1486,16 @@ async function run() {
       const bg2 = getComputedStyle(shell, '::before').backgroundImage;
       const ang2 = shell.style.getPropertyValue('--prism-angle');
 
-      await new Promise(r => setTimeout(r, 420));
-      const idleAnims = shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length;
-      const idleCssAnims = shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running' && a instanceof CSSAnimation).length;
+      const idleDeadline = Date.now() + 1200;
+      let idleAnims = 0;
+      let idleCssAnims = 0;
+      while (Date.now() < idleDeadline) {
+        const running = shell.getAnimations({ subtree: true }).filter(a => a.playState === 'running');
+        idleAnims = running.length;
+        idleCssAnims = running.filter(a => a instanceof CSSAnimation).length;
+        if (idleAnims === 0) break;
+        await new Promise(r => setTimeout(r, 60));
+      }
       return { bg1, bg2, ang1, ang2, idleAnims, idleCssAnims };
     })()`)
     assert.notEqual(prismCheck.ang1, prismCheck.ang2)
@@ -1009,7 +1534,15 @@ async function run() {
     await sleep(250)
 
     await cdp.eval(`document.querySelector('[data-testid="history-btn-ab-v1"]').click()`)
-    await sleep(250)
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const comp = document.querySelector('[data-testid="prismatic-composer"]');
+        return Boolean(document.querySelector('[data-testid="snapshot-filmstrip"]') && comp && Number(getComputedStyle(comp).opacity) < 0.01);
+      })()`,
+      3000,
+      'composer faded out when snapshot filmstrip opens',
+    )
     const filmstripDockCheck = await cdp.eval(`(() => {
       const fs = document.querySelector('[data-testid="snapshot-filmstrip"]');
       const list = fs.querySelector('.filmstrip-list');
@@ -1467,7 +2000,9 @@ async function run() {
       while (Date.now() < deadline) {
         try {
           const targets = await listCdpTargets(CDP_PORT)
-          const target = targets.find((t) => t.url && t.url.includes(`/${artboardId}/`))
+          const target = targets.find(
+          (t) => t.url && t.url.includes(`/${artboardId}/`) && !t.url.includes('fly_cdp=1'),
+        )
           if (target?.webSocketDebuggerUrl) {
             const client = new CdpClient(target.webSocketDebuggerUrl)
             await client.connect()
@@ -2150,7 +2685,9 @@ async function run() {
       const deadline = Date.now() + timeoutMs
       while (Date.now() < deadline) {
         const targets = await listCdpTargets(CDP_PORT)
-        const target = targets.find((t) => t.url && t.url.includes(`/${artboardId}/`))
+        const target = targets.find(
+          (t) => t.url && t.url.includes(`/${artboardId}/`) && !t.url.includes('fly_cdp=1'),
+        )
         if (target?.webSocketDebuggerUrl) {
           const client = new CdpClient(target.webSocketDebuggerUrl)
           try {
@@ -3151,11 +3688,742 @@ async function run() {
       crashFrameCdp.close()
     }
 
-    const passiveWarningsEnd = cdp.warnings.filter((w) => w.toLowerCase().includes('passive'))
-    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3/4/Obs: ${cdp.errors.join('; ')}`)
-    assert.equal(passiveWarningsEnd.length, 0, `Passive warnings in Phase 3/4/Obs: ${passiveWarningsEnd.join('; ')}`)
+    // ========================================================================
+    // PHASE 5A (#30): REAL ELECTRON MAIN-PROCESS CDP ENGINE, MULTI-SCALE PNG,
+    //   COMPUTED STYLES, DETERMINISTIC AUDIT ZERO-FALSE-POSITIVE,
+    //   TWO-STAGE VISUAL SELF-HEAL / DEGRADATION / REGRESSION ROLLBACK,
+    //   MANUAL AUDIT + LOC HIGHLIGHT + 1-CLICK HEAL + SETTINGS + ZERO LEAKS
+    // ========================================================================
+    console.log('17) Phase 5A Scenarios A & B: Multi-scale PNG (1x/2x/3x), transparency, loc clipping, NODE_NOT_FOUND & computed styles (static + app-runtime)...')
 
-    console.log('ALL FLY-UI PHASE 1–4 + OBS TRANSPARENCY BLACKBOX CDP E2E VERIFICATIONS PASSED!')
+    const parsePngIhdr = (base64) => {
+      const buf = Buffer.from(base64, 'base64')
+      const sigOk = buf.length >= 33 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+      const ihdrType = buf.subarray(12, 16).toString('ascii')
+      return {
+        sigOk,
+        ihdrType,
+        width: buf.readUInt32BE(16),
+        height: buf.readUInt32BE(20),
+        bitDepth: buf[24],
+        colorType: buf[25],
+        byteLength: buf.length,
+      }
+    }
+
+    // Switch to Canvas Dock, create dedicated Phase 5A project, enable fastSkip via UI toggle & disable auto audit via Settings UI for clean fixture seeding
+    await cdp.eval(`(() => {
+      const dockBtn = Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn')).find(b => b.textContent.includes('Canvas Dock'));
+      if (dockBtn) dockBtn.click();
+    })()`)
+    await sleep(180)
+    await cdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
+    await waitForCondition(cdp, `Boolean(document.querySelector('[data-testid="new-project-open-btn"]'))`, 4000, 'new project btn for Phase 5A')
+    await cdp.eval(`document.querySelector('[data-testid="new-project-open-btn"]').click()`)
+    await waitForCondition(cdp, `Boolean(document.querySelector('[data-testid="new-project-name-input"]'))`, 4000, 'new project input for Phase 5A')
+    await cdp.setInputValue('[data-testid="new-project-name-input"]', 'Phase 5A CDP Studio')
+    await cdp.eval(`document.querySelector('[data-testid="create-project-submit-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="project-switcher-trigger"]')?.textContent?.includes('Phase 5A CDP Studio') && Boolean(document.querySelector('[data-testid="canvas-empty-state"]'))`,
+      6000,
+      'Phase 5A CDP Studio active and empty',
+    )
+
+    // Ensure fastSkip is ON via real Composer UI button so Stage 1 -> Stage 2 runs smoothly
+    await cdp.eval(`(() => {
+      const fastBtn = document.querySelector('[data-testid="composer-fast-skip-btn"]');
+      if (fastBtn && !(fastBtn.style.color || '').includes('accent')) fastBtn.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `window.flyApi.settings.getConfig().then(c => c.preferences.fastSkip === true)`,
+      4000,
+      'fastSkip enabled via Composer button',
+    )
+
+    const setCdpAuditViaSettingsUi = async (desiredEnabled, desiredRounds = null) => {
+      await cdp.eval(`document.querySelector('[data-testid="open-settings-btn"]').click()`)
+      await waitForCondition(
+        cdp,
+        `Boolean(document.querySelector('[data-testid="settings-cdp-audit-toggle"]'))`,
+        4000,
+        'Settings CDP Audit toggle visible',
+      )
+      const currentlyEnabled = await cdp.eval(
+        `document.querySelector('[data-testid="settings-cdp-audit-toggle"]')?.getAttribute('data-state') === 'checked'`,
+      )
+      if (currentlyEnabled !== desiredEnabled) {
+        await cdp.eval(`document.querySelector('[data-testid="settings-cdp-audit-toggle"]').click()`)
+        await waitForCondition(
+          cdp,
+          `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditEnabled === ${desiredEnabled ? 'true' : 'false'})`,
+          4000,
+          `cdpAuditEnabled set to ${desiredEnabled}`,
+        )
+      }
+      if (desiredEnabled && desiredRounds !== null) {
+        await cdp.eval(`(() => {
+          const btns = Array.from(document.querySelectorAll('[data-testid="settings-cdp-audit-rounds"] .seg-btn'));
+          btns.find(b => b.textContent?.trim() === ${JSON.stringify(String(desiredRounds))})?.click();
+        })()`)
+        await waitForCondition(
+          cdp,
+          `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditMaxRounds === ${desiredRounds})`,
+          4000,
+          `cdpAuditMaxRounds set to ${desiredRounds}`,
+        )
+      }
+      await cdp.eval(`document.querySelector('[role="dialog"] [aria-label="Close dialog"]')?.click()`)
+      await sleep(150)
+    }
+
+    // Turn auto Visual Audit OFF via Settings UI while generating static/app-runtime/faulty fixtures
+    await setCdpAuditViaSettingsUi(false)
+
+    const p5aProj = await cdp.eval(`(async () => {
+      const list = await window.flyApi.project.listRecent();
+      const found = list.find(p => p.name === 'Phase 5A CDP Studio');
+      return found ? { id: found.id, rootPath: found.rootPath } : null;
+    })()`)
+    assert.ok(p5aProj?.id && p5aProj?.rootPath, 'Expected Phase 5A CDP Studio metadata')
+
+    const waitLatestArtboardByTitle = async (titleFragment, timeoutMs = 15000) => {
+      return waitForCondition(
+        cdp,
+        `(() => {
+          const nodes = Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]'));
+          const hit = nodes.find(el => (el.textContent || '').includes(${JSON.stringify(titleFragment)}));
+          return hit ? hit.getAttribute('data-testid').replace('artboard-node-', '') : null;
+        })()`,
+        timeoutMs,
+        `artboard titled "${titleFragment}"`,
+      )
+    }
+
+    const waitAgentIdle = async (timeoutMs = 20000) => {
+      await waitForCondition(
+        cdp,
+        `(() => {
+          const pill = document.querySelector('[data-testid="topbar-run-pill"]');
+          const status = pill ? pill.getAttribute('data-status') : '';
+          return status !== 'running';
+        })()`,
+        timeoutMs,
+        'agent run idle',
+      )
+    }
+
+    const sendP5aPrompt = async (text) => {
+      await waitAgentIdle(15000)
+      await cdp.setInputValue('.composer-textarea', text)
+      await sleep(80)
+      await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+    }
+
+    // Generate clean static + app-runtime Artboards for Scenarios A & B
+    await sendP5aPrompt('P5A_CLEAN_STATIC capture target')
+    const p5aCleanStaticId = await waitLatestArtboardByTitle('P5A Clean Static Capture Board')
+    await waitAgentIdle()
+
+    await sendP5aPrompt('P5A_CLEAN_APP capture target')
+    const p5aCleanAppId = await waitLatestArtboardByTitle('P5A Clean React Capture Board')
+    await waitAgentIdle()
+
+    const verifyCaptureAndStylesForArtboard = async (label, artboardId, targetSelector) => {
+      // Scenario A: 1x / 2x / 3x PNG IHDR pixel width alignment on standard desktop viewport (1280px)
+      const full1x = await cdp.eval(`window.flyApi.cdp.capturePng({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        scale: 1,
+        fullPage: true
+      })`)
+      assert.equal(full1x.ok, true, `${label} 1x capture failed: ${full1x.messageEn}`)
+      const ihdr1x = parsePngIhdr(full1x.dataBase64)
+      assert.equal(ihdr1x.sigOk, true, `${label} 1x PNG signature invalid`)
+      assert.equal(ihdr1x.ihdrType, 'IHDR')
+      assert.equal(ihdr1x.width, 1280, `${label} 1x pixel width expected 1280, got ${ihdr1x.width}`)
+
+      const full2x = await cdp.eval(`window.flyApi.cdp.capturePng({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        scale: 2,
+        fullPage: true
+      })`)
+      assert.equal(full2x.ok, true, `${label} 2x capture failed`)
+      const ihdr2x = parsePngIhdr(full2x.dataBase64)
+      assert.equal(ihdr2x.sigOk, true)
+      assert.equal(ihdr2x.width, 2560, `${label} 2x pixel width expected 2560, got ${ihdr2x.width}`)
+      assert.equal(ihdr2x.height, ihdr1x.height * 2, `${label} 2x pixel height must be exact 2x of 1x`)
+
+      const full3x = await cdp.eval(`window.flyApi.cdp.capturePng({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        scale: 3,
+        fullPage: true
+      })`)
+      assert.equal(full3x.ok, true, `${label} 3x capture failed`)
+      const ihdr3x = parsePngIhdr(full3x.dataBase64)
+      assert.equal(ihdr3x.sigOk, true)
+      assert.equal(ihdr3x.width, 3840, `${label} 3x pixel width expected 3840, got ${ihdr3x.width}`)
+      assert.equal(ihdr3x.height, ihdr1x.height * 3, `${label} 3x pixel height must be exact 3x of 1x`)
+
+      // Transparent PNG capture
+      const transRes = await cdp.eval(`window.flyApi.cdp.capturePng({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        scale: 1,
+        transparent: true,
+        fullPage: true
+      })`)
+      assert.equal(transRes.ok, true, `${label} transparent capture failed`)
+      assert.equal(transRes.transparent, true)
+      const ihdrTrans = parsePngIhdr(transRes.dataBase64)
+      assert.equal(ihdrTrans.sigOk, true)
+      assert.equal(ihdrTrans.colorType, 6, `${label} transparent PNG must use RGBA colorType=6, got ${ihdrTrans.colorType}`)
+
+      // Scenario B: inspectComputedStyles default tree + target loc
+      const treeStyles = await cdp.eval(`window.flyApi.cdp.inspectComputedStyles({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        maxNodes: 24
+      })`)
+      assert.equal(treeStyles.ok, true, `${label} default inspectComputedStyles failed`)
+      assert.ok(treeStyles.nodes.length >= 3, `${label} expected >=3 nodes in computed style tree`)
+      const targetNode =
+        treeStyles.nodes.find((n) => n.tagName === 'h1' && Boolean(n.loc)) ||
+        treeStyles.nodes.find((n) => Boolean(n.loc) && n.rect.width > 0 && n.rect.height > 0)
+      assert.ok(targetNode?.loc, `${label} expected real Source Locator data-fly-loc on rendered node`)
+      assert.ok(targetNode.rect.width > 0 && targetNode.rect.height > 0, `${label} expected non-zero rect`)
+      assert.ok(targetNode.styles.fontSize && targetNode.styles.color && targetNode.styles.display)
+
+      const locStyles = await cdp.eval(`window.flyApi.cdp.inspectComputedStyles({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        loc: ${JSON.stringify(targetNode.loc)}
+      })`)
+      assert.equal(locStyles.ok, true, `${label} loc inspectComputedStyles failed`)
+      assert.equal(locStyles.nodes[0]?.loc, targetNode.loc)
+      assert.ok(locStyles.nodes[0]?.rect.width > 0 && locStyles.nodes[0]?.rect.height > 0)
+      assert.ok(locStyles.nodes[0]?.styles.fontSize && locStyles.nodes[0]?.styles.color && locStyles.nodes[0]?.styles.display)
+
+      // Exact loc clipped PNG (must be significantly smaller than full page)
+      const clipRes = await cdp.eval(`window.flyApi.cdp.capturePng({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        scale: 1,
+        loc: ${JSON.stringify(targetNode.loc)}
+      })`)
+      assert.equal(clipRes.ok, true, `${label} loc clipped capture failed: ${clipRes.messageEn}`)
+      assert.equal(clipRes.clipped, true)
+      const ihdrClip = parsePngIhdr(clipRes.dataBase64)
+      assert.equal(ihdrClip.sigOk, true)
+      assert.ok(
+        ihdrClip.width < ihdr1x.width && ihdrClip.height < ihdr1x.height,
+        `${label} clipped PNG (${ihdrClip.width}x${ihdrClip.height}) must be significantly smaller than full page (${ihdr1x.width}x${ihdr1x.height})`,
+      )
+
+      // Selector-based sanity check
+      const selStyles = await cdp.eval(`window.flyApi.cdp.inspectComputedStyles({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        selector: ${JSON.stringify(targetSelector)}
+      })`)
+      assert.equal(selStyles.ok, true, `${label} selector inspectComputedStyles failed for ${targetSelector}`)
+
+      // Strict error contract on missing loc: NODE_NOT_FOUND, NEVER fall back to full page
+      const missingRes = await cdp.eval(`window.flyApi.cdp.capturePng({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        viewportPreset: 'desktop',
+        scale: 1,
+        loc: 'nonexistent.html:999:1'
+      })`)
+      assert.equal(missingRes.ok, false, `${label} missing loc must return ok: false`)
+      assert.equal(missingRes.errorCode, 'NODE_NOT_FOUND', `${label} missing loc must return NODE_NOT_FOUND`)
+      assert.equal(missingRes.dataBase64, undefined, `${label} missing loc must not return fallback PNG dataBase64`)
+
+      const missingStyleRes = await cdp.eval(`window.flyApi.cdp.inspectComputedStyles({
+        projectId: ${JSON.stringify(p5aProj.id)},
+        artboardId: ${JSON.stringify(artboardId)},
+        loc: 'nonexistent.html:999:1'
+      })`)
+      assert.equal(missingStyleRes.ok, false)
+      assert.equal(missingStyleRes.errorCode, 'NODE_NOT_FOUND')
+
+      console.log(`   [${label}] 1x=${ihdr1x.width}x${ihdr1x.height} 2x=${ihdr2x.width}x${ihdr2x.height} 3x=${ihdr3x.width}x${ihdr3x.height} clip=${ihdrClip.width}x${ihdrClip.height} styles=${treeStyles.nodes.length} nodes OK`)
+    }
+
+    await verifyCaptureAndStylesForArtboard('static', p5aCleanStaticId, '.p5a-cta')
+    await verifyCaptureAndStylesForArtboard('app-runtime', p5aCleanAppId, '.p5a-app-cta')
+
+    // Scenario C: Deterministic Visual Audit catches runtime/console error, broken image, illegal overflow & has 0 false positives on overflow-x:auto & truncate/ellipsis
+    console.log('18) Phase 5A Scenario C: Deterministic Visual Audit hard-fault detection & zero-false-positive exemptions...')
+    await sendP5aPrompt('P5A_FAULTY_STATIC deterministic audit fixture')
+    const p5aFaultyId = await waitLatestArtboardByTitle('P5A Deterministic Audit Target')
+    await waitAgentIdle()
+
+    const detAudit = await cdp.eval(`window.flyApi.cdp.runVisualAudit({
+      projectId: ${JSON.stringify(p5aProj.id)},
+      artboardId: ${JSON.stringify(p5aFaultyId)},
+      viewportPreset: 'desktop'
+    })`)
+    console.log('   [Scenario C Audit]', JSON.stringify({
+      passed: detAudit.passed,
+      hardFaultCount: detAudit.hardFaultCount,
+      metrics: detAudit.metrics,
+      categories: detAudit.issues.map((i) => ({ cat: i.category, sel: i.selector, loc: i.loc })),
+    }))
+    assert.equal(detAudit.passed, false, 'Faulty static Artboard must fail deterministic audit')
+    assert.ok(detAudit.hardFaultCount >= 3, `Expected hardFaultCount >= 3, got ${detAudit.hardFaultCount}`)
+    assert.ok(
+      detAudit.metrics.runtimeErrors + detAudit.metrics.consoleErrors >= 1,
+      'Must catch synthetic JS runtime / console error',
+    )
+    assert.ok(detAudit.metrics.brokenImages >= 1, 'Must catch broken image with naturalWidth === 0')
+    assert.ok(detAudit.metrics.overflowIssues >= 1, 'Must catch non-scrolling 2400px horizontal overflow')
+    assert.equal(
+      detAudit.metrics.truncationIssues,
+      0,
+      'Intentional truncate / text-overflow: ellipsis heading must NEVER be false-positively flagged',
+    )
+    const falsePositiveScroll = detAudit.issues.find(
+      (i) =>
+        (i.selector && (i.selector.includes('p5a-legal-scroll') || i.selector.includes('p5a-scroll-inner'))) ||
+        (i.messageEn && (i.messageEn.includes('p5a-legal-scroll') || i.messageEn.includes('p5a-scroll-inner'))),
+    )
+    assert.equal(
+      falsePositiveScroll,
+      undefined,
+      `Legal overflow-x: auto scroll container must NEVER be false-positively flagged: ${JSON.stringify(falsePositiveScroll)}`,
+    )
+    const falsePositiveEllipsis = detAudit.issues.find(
+      (i) =>
+        (i.selector && i.selector.includes('p5a-ellipsis-title')) ||
+        (i.messageEn && i.messageEn.includes('p5a-ellipsis-title')),
+    )
+    assert.equal(
+      falsePositiveEllipsis,
+      undefined,
+      `Intentional ellipsis heading must NEVER be flagged: ${JSON.stringify(falsePositiveEllipsis)}`,
+    )
+
+    // Scenario D: Two-Stage Visual Self-Heal (vision -> architect), text-only degradation, and regression rollback guard
+    console.log('19) Phase 5A Scenario D: Two-stage Visual Self-Heal, text-only degradation, and regression rollback guard...')
+    // Configure dedicated vision Model Slot pointing to loopback stub & turn auto Visual Audit ON (1 round) via Settings UI
+    await cdp.eval(`(async () => {
+      await window.flyApi.settings.setSecret({ keyId: 'sec-e2e-vision', plaintext: 'sk-vision-e2e-ok-333' });
+      await window.flyApi.settings.saveModelRoute({
+        id: 'route-e2e-vision',
+        roleSlot: 'vision',
+        provider: 'openai',
+        label: 'E2E Vision Multimodal Stub',
+        baseUrl: ${JSON.stringify(`${stub.baseUrl}/v1`)},
+        modelName: 'gpt-4o-vision-e2e',
+        priority: 1,
+        enabled: true,
+        secretRef: 'sec-e2e-vision'
+      });
+    })()`)
+    await setCdpAuditViaSettingsUi(true, 1)
+
+    const getLatestVisualAuditFromSession = async () => {
+      return cdp.eval(`(async () => {
+        const session = await window.flyApi.agent.getSession({ projectId: ${JSON.stringify(p5aProj.id)} });
+        const msgs = session?.messages || [];
+        for (let i = msgs.length - 1; i >= 0; i -= 1) {
+          const m = msgs[i];
+          const va = m.visualAudit || m.runTrace?.visualAudit || (m.visualAudits && m.visualAudits[0]);
+          if (va) {
+            return {
+              badge: m.badge || '',
+              traceStatus: m.runTrace?.status || '',
+              visualAudit: va,
+            };
+          }
+        }
+        return null;
+      })()`)
+    }
+
+    // D1) Auto Visual Self-Heal loop (vision review with PNG -> architect patch_artboard_source -> pre-heal Snapshot -> verified clean)
+    const visionCallsBeforeD1 = stub.stats.visionAuditCalls
+    const visionImgBeforeD1 = stub.stats.visionAuditHadImage
+    const archHealBeforeD1 = stub.stats.architectHealCalls
+    await sendP5aPrompt('P5A_AUTO_HEAL_APP build dashboard')
+    const p5aAutoHealId = await waitLatestArtboardByTitle('P5A Auto Self-Heal Artboard', 25000)
+    await waitAgentIdle(25000)
+    await waitForCondition(
+      cdp,
+      `(async () => {
+        const session = await window.flyApi.agent.getSession({ projectId: ${JSON.stringify(p5aProj.id)} });
+        const msgs = session?.messages || [];
+        return msgs.some(m => (m.visualAudit?.artboardId === ${JSON.stringify(p5aAutoHealId)} || m.runTrace?.visualAudit?.artboardId === ${JSON.stringify(p5aAutoHealId)}));
+      })()`,
+      12000,
+      'D1 auto self-heal visualAudit persisted in session',
+    )
+    const d1AuditRec = await getLatestVisualAuditFromSession()
+    assert.ok(stub.stats.visionAuditCalls > visionCallsBeforeD1, 'D1 must invoke vision Model Slot')
+    assert.ok(stub.stats.visionAuditHadImage > visionImgBeforeD1, 'D1 vision request must carry PNG image_url')
+    assert.ok(stub.stats.architectHealCalls > archHealBeforeD1, 'D1 must invoke architect Model Slot for patching')
+    assert.equal(d1AuditRec?.visualAudit?.artboardId, p5aAutoHealId)
+    assert.equal(d1AuditRec?.visualAudit?.status, 'healed', `D1 expected healed, got ${JSON.stringify(d1AuditRec)}`)
+    assert.equal(d1AuditRec?.visualAudit?.passed, true)
+    assert.equal(d1AuditRec?.visualAudit?.visionStatus, 'used')
+    assert.equal(d1AuditRec?.visualAudit?.rolledBack, false)
+
+    const d1SrcPath = join(p5aProj.rootPath, 'artboards', p5aAutoHealId, 'src', 'App.tsx')
+    const d1SrcAfter = readFileSync(d1SrcPath, 'utf8')
+    assert.ok(d1SrcAfter.includes('P5A_AUTO_HEALED_OK'), 'D1 healed source must be persisted on disk')
+    assert.equal(d1SrcAfter.includes('p5a-missing-auto.png'), false, 'D1 broken image must be removed')
+    const d1ArtboardMeta = await cdp.eval(`window.flyApi.canvas.listArtboards({ projectId: ${JSON.stringify(p5aProj.id)} }).then(list => list.find(a => a.id === ${JSON.stringify(p5aAutoHealId)}))`)
+    assert.ok(
+      d1ArtboardMeta?.snapshots?.some((s) => s.reason === 'Pre-Visual-Self-Heal Snapshot'),
+      'D1 must preserve mandatory Pre-Visual-Self-Heal Snapshot before disk patch',
+    )
+    console.log('   [Scenario D1 Auto Self-Heal] status=healed, visionStatus=used, pre-heal Snapshot preserved OK')
+
+    // D2) Text-only graceful degradation when vision slot rejects image inputs
+    const degradeBeforeD2 = stub.stats.visionDegradeHits
+    await cdp.eval(`window.flyApi.settings.setSecret({ keyId: 'sec-e2e-vision', plaintext: 'sk-vision-degrade-no-img' })`)
+    await sendP5aPrompt('P5A_DEGRADE_HEAL_APP build dashboard')
+    const p5aDegradeId = await waitLatestArtboardByTitle('P5A Degraded Self-Heal Artboard', 25000)
+    await waitAgentIdle(25000)
+    await waitForCondition(
+      cdp,
+      `(async () => {
+        const session = await window.flyApi.agent.getSession({ projectId: ${JSON.stringify(p5aProj.id)} });
+        const msgs = session?.messages || [];
+        return msgs.some(m => (m.visualAudit?.artboardId === ${JSON.stringify(p5aDegradeId)} || m.runTrace?.visualAudit?.artboardId === ${JSON.stringify(p5aDegradeId)}));
+      })()`,
+      12000,
+      'D2 degraded self-heal visualAudit persisted in session',
+    )
+    const d2AuditRec = await getLatestVisualAuditFromSession()
+    assert.ok(stub.stats.visionDegradeHits > degradeBeforeD2, 'D2 must hit vision image-unsupported error')
+    assert.equal(d2AuditRec?.visualAudit?.artboardId, p5aDegradeId)
+    assert.equal(d2AuditRec?.visualAudit?.visionStatus, 'degraded_no_vision')
+    assert.equal(d2AuditRec?.visualAudit?.status, 'healed', `D2 expected healed via deterministic fallback, got ${JSON.stringify(d2AuditRec)}`)
+    assert.equal(d2AuditRec?.visualAudit?.passed, true)
+    const d2SrcPath = join(p5aProj.rootPath, 'artboards', p5aDegradeId, 'src', 'App.tsx')
+    assert.ok(readFileSync(d2SrcPath, 'utf8').includes('P5A_DEGRADE_HEALED_OK'))
+    // Reveal LeftFlowPanel & verify degraded vision notice renders cleanly in Run Trace
+    const d2NoticeVisible = await cdp.eval(`(() => {
+      const root = document.querySelector('[data-testid="workbench-root"]');
+      if (root && !root.classList.contains('drawer-open')) {
+        document.querySelector('[data-testid="toggle-left-btn"]')?.click();
+      }
+      const vaCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).filter(
+        c => Boolean(c.querySelector('[data-testid="run-trace-visual-audit"]')),
+      );
+      const last = vaCards[vaCards.length - 1];
+      const va = last?.querySelector('[data-testid="run-trace-visual-audit"]');
+      if (va && va.getAttribute('data-expanded') !== 'true') {
+        va.querySelector('[data-testid="run-trace-visual-audit-toggle"]')?.click();
+      }
+      return Boolean(last?.querySelector('[data-testid="visual-audit-vision-notice"]'));
+    })()`)
+    if (!d2NoticeVisible) {
+      await waitForCondition(
+        cdp,
+        `(() => {
+          const vaCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).filter(
+            c => Boolean(c.querySelector('[data-testid="run-trace-visual-audit"]')),
+          );
+          const last = vaCards[vaCards.length - 1];
+          const va = last?.querySelector('[data-testid="run-trace-visual-audit"]');
+          if (va && va.getAttribute('data-expanded') !== 'true') {
+            va.querySelector('[data-testid="run-trace-visual-audit-toggle"]')?.click();
+          }
+          return Boolean(last?.querySelector('[data-testid="visual-audit-vision-notice"]'));
+        })()`,
+        4000,
+        'D2 visual-audit-vision-notice rendered in Run Trace',
+      )
+    }
+    console.log('   [Scenario D2 Degraded Fallback] visionStatus=degraded_no_vision, status=healed, notice visible OK')
+
+    // D3) Regression auto-rollback guard when architect patch introduces a runtime crash
+    await cdp.eval(`window.flyApi.settings.setSecret({ keyId: 'sec-e2e-vision', plaintext: 'sk-vision-e2e-ok-333' })`)
+    const rollbackBeforeD3 = stub.stats.architectRollbackCalls
+    await sendP5aPrompt('P5A_ROLLBACK_HEAL_APP build dashboard')
+    const p5aRollbackId = await waitLatestArtboardByTitle('P5A Regression Rollback Artboard', 25000)
+    await waitAgentIdle(25000)
+    await waitForCondition(
+      cdp,
+      `(async () => {
+        const session = await window.flyApi.agent.getSession({ projectId: ${JSON.stringify(p5aProj.id)} });
+        const msgs = session?.messages || [];
+        return msgs.some(m => (m.visualAudit?.artboardId === ${JSON.stringify(p5aRollbackId)} || m.runTrace?.visualAudit?.artboardId === ${JSON.stringify(p5aRollbackId)}));
+      })()`,
+      12000,
+      'D3 regression rollback visualAudit persisted in session',
+    )
+    const d3AuditRec = await getLatestVisualAuditFromSession()
+    assert.ok(stub.stats.architectRollbackCalls > rollbackBeforeD3, 'D3 must trigger regression patch attempt')
+    assert.equal(d3AuditRec?.badge, 'WARN', 'D3 Run Trace badge must be WARN after rollback')
+    assert.equal(d3AuditRec?.visualAudit?.rolledBack, true, 'D3 visualAudit.rolledBack must be true')
+    assert.ok(d3AuditRec?.visualAudit?.rollbackSnapshotId, 'D3 must record rollbackSnapshotId')
+    const d3SrcPath = join(p5aProj.rootPath, 'artboards', p5aRollbackId, 'src', 'App.tsx')
+    const d3SrcAfter = readFileSync(d3SrcPath, 'utf8')
+    assert.ok(d3SrcAfter.includes('const triggerRegression = false'), 'D3 disk source must be rolled back to original clean state')
+    assert.equal(d3SrcAfter.includes('const triggerRegression = true'), false, 'D3 regressing patch must not remain on disk')
+
+    // Verify Run Trace UI renders WARN status + visual-audit-rollback-banner
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const vaCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).filter(
+          c => Boolean(c.querySelector('[data-testid="run-trace-visual-audit"]')),
+        );
+        const last = vaCards[vaCards.length - 1];
+        return last?.getAttribute('data-status') === 'warn' && Boolean(last.querySelector('[data-testid="visual-audit-rollback-banner"]'));
+      })()`,
+      5000,
+      'D3 Run Trace shows WARN status and visual-audit-rollback-banner',
+    )
+    console.log('   [Scenario D3 Regression Rollback] rolledBack=true, disk restored, WARN + rollback banner rendered OK')
+
+    // Scenario E: Settings UI toggle/rounds persistence + Artboard topbar single-line geometry + Manual Visual Audit -> loc highlight -> 1-click self-heal
+    console.log('20) Phase 5A Scenario E: Settings persistence, Artboard topbar single-line geometry, manual Visual Audit, loc highlight & 1-click self-heal...')
+    await cdp.eval(`document.querySelector('[data-testid="open-settings-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="settings-cdp-audit-toggle"]')) && Boolean(document.querySelector('[data-testid="settings-cdp-audit-rounds"]'))`,
+      4000,
+      'Settings modal CDP Audit controls visible',
+    )
+    await checkNoChinese('Phase 5A Settings Modal (English)')
+
+    // Switch rounds to 2 -> verify persisted -> switch to 0 -> verify readonly hint -> disable toggle -> verify rounds disabled & persisted
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="settings-cdp-audit-rounds"] .seg-btn'));
+      btns.find(b => b.textContent?.trim() === '2')?.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditMaxRounds === 2)`,
+      4000,
+      'cdpAuditMaxRounds persisted as 2',
+    )
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="settings-cdp-audit-rounds"] .seg-btn'));
+      btns.find(b => b.textContent?.trim() === '0')?.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditMaxRounds === 0)`,
+      4000,
+      'cdpAuditMaxRounds persisted as 0',
+    )
+    // Toggle auto Visual Audit OFF so we can generate P5A_MANUAL_AUDIT_APP untouched for manual audit
+    await cdp.eval(`document.querySelector('[data-testid="settings-cdp-audit-toggle"]').click()`)
+    await waitForCondition(
+      cdp,
+      `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditEnabled === false)`,
+      4000,
+      'cdpAuditEnabled persisted as false',
+    )
+    const roundsDisabledWhenOff = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid="settings-cdp-audit-rounds"] .seg-btn')).every(b => b.disabled)`,
+    )
+    assert.equal(roundsDisabledWhenOff, true, 'Rounds selector must be disabled when cdpAuditEnabled is false')
+    await cdp.eval(`document.querySelector('[role="dialog"] [aria-label="Close dialog"]')?.click()`)
+    await sleep(150)
+
+    // Generate P5A_MANUAL_AUDIT_APP while auto audit is disabled
+    await sendP5aPrompt('P5A_MANUAL_AUDIT_APP manual audit fixture')
+    const p5aManualId = await waitLatestArtboardByTitle('P5A Manual Audit Artboard', 20000)
+    await waitAgentIdle()
+
+    // Re-open Settings, re-enable cdpAuditEnabled & set rounds to 2, verify persistence
+    await cdp.eval(`document.querySelector('[data-testid="open-settings-btn"]').click()`)
+    await waitForCondition(cdp, `Boolean(document.querySelector('[data-testid="settings-cdp-audit-toggle"]'))`, 4000, 'Settings re-opened')
+    await cdp.eval(`document.querySelector('[data-testid="settings-cdp-audit-toggle"]').click()`)
+    await waitForCondition(
+      cdp,
+      `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditEnabled === true)`,
+      4000,
+      'cdpAuditEnabled persisted back to true',
+    )
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="settings-cdp-audit-rounds"] .seg-btn'));
+      btns.find(b => b.textContent?.trim() === '2')?.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `window.flyApi.settings.getConfig().then(c => c.preferences.cdpAuditMaxRounds === 2)`,
+      4000,
+      'cdpAuditMaxRounds persisted as 2 after re-enable',
+    )
+    await cdp.eval(`document.querySelector('[role="dialog"] [aria-label="Close dialog"]')?.click()`)
+    await sleep(150)
+
+    // Assert Artboard topbar single-line geometry (no wrapping, no overflow) + presence of visual-audit-btn-<artboardId>
+    const manualTopbarGeom = await cdp.eval(`(() => {
+      const card = document.querySelector('[data-testid="artboard-node-${p5aManualId}"]');
+      const chrome = card?.querySelector('.artboard-chrome');
+      const auditBtn = card?.querySelector('[data-testid="visual-audit-btn-${p5aManualId}"]');
+      if (!card || !chrome || !auditBtn) return { ok: false, reason: 'missing topbar or audit button' };
+      const chromeRect = chrome.getBoundingClientRect();
+      const btns = Array.from(chrome.querySelectorAll('.artboard-toolbar button'));
+      const centers = btns.map(b => {
+        const r = b.getBoundingClientRect();
+        return { text: (b.textContent || '').trim(), h: r.height, cy: r.top + r.height / 2, right: r.right };
+      });
+      const baseCy = centers[0]?.cy ?? 0;
+      const wrapped = centers.filter(c => c.h > 30 || Math.abs(c.cy - baseCy) > 3);
+      const overflowed = centers.filter(c => c.right > chromeRect.right + 2);
+      return {
+        ok: wrapped.length === 0 && overflowed.length === 0 && chromeRect.height <= 42,
+        chromeHeight: Math.round(chromeRect.height),
+        btnCount: btns.length,
+        wrapped,
+        overflowed,
+      };
+    })()`)
+    assert.equal(manualTopbarGeom.ok, true, `Artboard topbar geometry broken: ${JSON.stringify(manualTopbarGeom)}`)
+
+    // Click Artboard topbar manual Visual Audit button -> independent Run Trace + expanded run-trace-visual-audit-body
+    const traceCountBeforeManual = await cdp.eval(`document.querySelectorAll('[data-testid="run-trace-card"]').length`)
+    await cdp.eval(`document.querySelector('[data-testid="visual-audit-btn-${p5aManualId}"]').click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-testid="run-trace-card"]').length > ${traceCountBeforeManual}`,
+      8000,
+      'manual Visual Audit created independent Run Trace card',
+    )
+    await waitAgentIdle(20000)
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const vaCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).filter(
+          c => Boolean(c.querySelector('[data-testid="run-trace-visual-audit"]')),
+        );
+        const last = vaCards[vaCards.length - 1];
+        return Boolean(
+          last?.querySelector('[data-testid="run-trace-visual-audit-body"]') &&
+          last?.querySelector('[data-testid="visual-audit-issue-loc-0"]') &&
+          last?.querySelector('[data-testid="run-trace-self-heal-btn"]')
+        );
+      })()`,
+      10000,
+      'manual Visual Audit Run Trace expanded with loc issue button and self-heal button',
+    )
+    await checkNoChinese('Phase 5A Manual Visual Audit Run Trace (English)')
+
+    // Click visual-audit-issue-loc-0 -> highlights matching data-fly-loc element inside Canvas Stage Artboard iframe
+    const targetIssueLoc = await cdp.eval(`(() => {
+      const vaCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).filter(
+        c => Boolean(c.querySelector('[data-testid="run-trace-visual-audit"]')),
+      );
+      const last = vaCards[vaCards.length - 1];
+      const btn = last?.querySelector('[data-testid="visual-audit-issue-loc-0"]');
+      const loc = btn?.getAttribute('data-loc') || '';
+      btn?.click();
+      return loc;
+    })()`)
+    assert.match(targetIssueLoc, /^src\/App\.tsx:\d+:\d+$/, `Expected src/App.tsx loc on issue button, got "${targetIssueLoc}"`)
+
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="floating-action-bar"]'))`,
+      5000,
+      'floating-action-bar appeared after clicking visual-audit-issue-loc-0',
+    )
+    const manualFrameCdp = await connectArtboardIframe(
+      p5aManualId,
+      `Boolean(document.querySelector('.fly-bridge-selected'))`,
+      6000,
+    )
+    try {
+      const highlightedLoc = await manualFrameCdp.eval(
+        `document.querySelector('.fly-bridge-selected')?.getAttribute('data-fly-loc') || ''`,
+      )
+      assert.equal(
+        highlightedLoc,
+        targetIssueLoc,
+        `Expected iframe highlighted loc "${targetIssueLoc}", got "${highlightedLoc}"`,
+      )
+    } finally {
+      manualFrameCdp.close()
+    }
+    console.log(`   [Scenario E Locate] Clicked visual-audit-issue-loc-0 (${targetIssueLoc}) -> Canvas Stage highlighted OK`)
+
+    // Click run-trace-self-heal-btn -> triggers manual 1-click self-heal -> heals overflow & passes recheck
+    const traceCountBeforeHealBtn = await cdp.eval(`document.querySelectorAll('[data-testid="run-trace-card"]').length`)
+    await cdp.eval(`(() => {
+      const vaCards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).filter(
+        c => Boolean(c.querySelector('[data-testid="run-trace-visual-audit"]')),
+      );
+      const last = vaCards[vaCards.length - 1];
+      last?.querySelector('[data-testid="run-trace-self-heal-btn"]')?.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-testid="run-trace-card"]').length > ${traceCountBeforeHealBtn}`,
+      8000,
+      '1-click self-heal started independent Run Trace',
+    )
+    await waitAgentIdle(25000)
+
+    const manualSrcPath = join(p5aProj.rootPath, 'artboards', p5aManualId, 'src', 'App.tsx')
+    await waitDiskContains(manualSrcPath, 'P5A_MANUAL_HEALED_OK', true, 12000)
+    assert.equal(readFileSync(manualSrcPath, 'utf8').includes("width: '2400px'"), false)
+    const manualHealRec = await getLatestVisualAuditFromSession()
+    assert.equal(manualHealRec?.visualAudit?.artboardId, p5aManualId)
+    assert.equal(manualHealRec?.visualAudit?.status, 'healed')
+    assert.equal(manualHealRec?.visualAudit?.passed, true)
+    console.log('   [Scenario E 1-Click Self-Heal] status=healed, disk patched cleanly OK')
+
+    // Scenario F: Zero debugger/host handle leaks + zero large base64 in session JSON + 3-layout zero iframe reload + zero console errors
+    console.log('21) Phase 5A Scenario F: Zero CDP debugger handle leaks, zero base64 in session JSON, 3-layout zero reload & global zero-regression...')
+    const cdpDiag = await cdp.eval(`window.flyApi.cdp.getDiagnostics()`)
+    console.log('   [CDP Diagnostics]', JSON.stringify(cdpDiag))
+    assert.equal(cdpDiag.attachedDebuggers, 0, `Expected 0 attachedDebuggers, got ${cdpDiag.attachedDebuggers}`)
+    assert.ok(cdpDiag.totalSessionsCreated > 0, `Expected totalSessionsCreated > 0, got ${cdpDiag.totalSessionsCreated}`)
+    assert.equal(
+      cdpDiag.totalSessionsCreated,
+      cdpDiag.totalSessionsDisposed,
+      `Expected every CDP session disposed (${cdpDiag.totalSessionsCreated} vs ${cdpDiag.totalSessionsDisposed})`,
+    )
+
+    // Verify session JSON on disk contains zero large dataBase64 image blobs
+    const p5aSessionPath = join(p5aProj.rootPath, '.fly-ui', 'sessions', 'current.json')
+    assert.equal(existsSync(p5aSessionPath), true, 'Expected Phase 5A session file on disk')
+    const p5aSessionRaw = readFileSync(p5aSessionPath, 'utf8')
+    assert.equal(p5aSessionRaw.includes('dataBase64'), false, 'Session JSON must never persist dataBase64 payloads')
+    assert.equal(p5aSessionRaw.includes('data:image/png;base64'), false, 'Session JSON must never persist inline PNG base64')
+
+    // Verify 3-layout zero iframe reload after Phase 5A operations
+    await sleep(400)
+    const loadsBeforeP5aLayout = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]')).map(n => Number(n.getAttribute('data-iframe-loads')))`,
+    )
+    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn')).find(b => b.textContent.includes('Studio Split'))?.click()`)
+    await sleep(220)
+    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn')).find(b => b.textContent.includes('Dialogue Focus'))?.click()`)
+    await sleep(220)
+    await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn')).find(b => b.textContent.includes('Canvas Dock'))?.click()`)
+    await sleep(220)
+    const loadsAfterP5aLayout = await cdp.eval(
+      `Array.from(document.querySelectorAll('[data-testid^="artboard-node-"]')).map(n => Number(n.getAttribute('data-iframe-loads')))`,
+    )
+    assert.deepEqual(loadsAfterP5aLayout, loadsBeforeP5aLayout, '3-layout switch after Phase 5A must incur 0 iframe reloads')
+
+    const passiveWarningsEnd = cdp.warnings.filter((w) => w.toLowerCase().includes('passive'))
+    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3/4/Obs/5A: ${cdp.errors.join('; ')}`)
+    assert.equal(passiveWarningsEnd.length, 0, `Passive warnings in Phase 3/4/Obs/5A: ${passiveWarningsEnd.join('; ')}`)
+
+    console.log('ALL FLY-UI PHASE 1–5A + OBS TRANSPARENCY BLACKBOX CDP E2E VERIFICATIONS PASSED!')
   } finally {
     if (iframeCdp) iframeCdp.close()
     if (cdp) cdp.close()

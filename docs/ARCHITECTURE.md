@@ -3,7 +3,7 @@
 > **文档状态**：V1.1 定稿（系统架构 + UI 设计系统 + 原型 V2 完全同步版）  
 > **定位**：面向普通用户、设计师与开发者的 Local-first 桌面级 **Design Skill Studio**  
 > **目标平台**：macOS & Windows（Electron 跨平台桌面端）  
-> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) / [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) / [ADR 0006](./adr/0006-zero-pollution-preview-instrumentation-and-format-preserving-ast-patching.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
+> **配套规范**：领域词汇表 [GLOSSARY.md](../GLOSSARY.md) · UI 设计系统 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) · 架构决策 [ADR 0001](./adr/0001-headless-primitives-over-styled-ui-kit.md) / [ADR 0002](./adr/0002-multi-layout-workbench-and-chromatic-isolation.md) / [ADR 0003](./adr/0003-filesystem-source-of-truth-with-sqlite-index.md) / [ADR 0004](./adr/0004-thin-native-llm-adapters-and-staged-agent-runtime.md) / [ADR 0005](./adr/0005-unified-loopback-preview-gateway-and-cas-snapshots.md) / [ADR 0006](./adr/0006-zero-pollution-preview-instrumentation-and-format-preserving-ast-patching.md) / [ADR 0007](./adr/0007-observable-run-trace-thinking-isolation-and-idle-timeout.md) / [ADR 0008](./adr/0008-native-cdp-offscreen-observer-and-two-stage-visual-self-heal.md) · 高保真原型 [design-prototype/index.html](./design-prototype/index.html)
 
 ---
 
@@ -110,9 +110,9 @@ Electron 原生 `WebContentsView` 属于操作系统级原生视图，永远叠�
 | :--- | :--- | :--- |
 | `project:*` | 项目与挂载仓生命周期 | `create`、`open`、`mountRepo`、`listRecent`、`getMeta`、`updateTokens`、`pickDirectory` |
 | `skill:*` | Skill 管理与市场拉取 | `listInstalled`、`switchActive`、`searchHub`、`install`、`importLocal`、`update`、`uninstall`、`pickImportSource` |
-| `agent:*` | 设计流编排与流式对话 | `startBrief`、`confirmBrief`、`sendPrompt`、`cancelRun`、`resolvePermission`、`getSession`、`onStreamEvent`（推送阶段/简报/切备/L2 审批/进度） |
+| `agent:*` | 设计流编排、可观测思考流与视觉自检 | `startBrief`、`confirmBrief`、`sendPrompt`、`retryRun`、`cancelRun`、`resolvePermission`、`getSession`、`runVisualAudit`、`runVisualSelfHeal`、`onStreamEvent`（推送阶段/思考流/简报/视觉自检/切备/L2 审批/进度） |
 | `canvas:*` | 画板、预览与双向同步 | `listArtboards`、`forkVariant`、`rollbackSnapshot`、`patchElement`、`restoreSource`、`readSourceContext`、`selectAreaForAI`、`updatePosition` |
-| `cdp:*` | 离屏 CDP 观测与自检 | `capturePng`、`runVisualAudit`、`inspectComputedStyles` |
+| `cdp:*` | 离屏 CDP 观测与自检 | `capturePng`、`runVisualAudit`、`inspectComputedStyles`、`getDiagnostics` |
 | `mcp:*` | MCP 宿主与 OAuth 授权 | `listServers`、`addServer`、`connectFigmaOAuth`、`callTool`、`getFigmaQuotaHint` |
 | `export:*` | 多格式统一导出 | `toPng`、`toSvg`、`toFigmaMcp`、`toProjectZip`、`writeBackToRepo` |
 | `settings:*` | 模型路由、密钥与偏好 | `getConfig`、`saveModelRoute`、`deleteModelRoute`、`setSecret`、`hasSecret`、`testConnection`（live 探测）、`setLocale`、`setTheme`、`setPreferences` |
@@ -301,16 +301,23 @@ flowchart LR
 
 ## 6. CDP 视觉自检、防裂图管线与 MCP-Native 全链路输出
 
-### 6.1 原生直连 CDP 引擎能力
-主进程 `CdpEngine` 直接操作离屏 `WebContentsView` 的 `webContents.debugger`，核心封装三大原子能力：
-1. **高清多倍率截图**：支持 `deviceScaleFactor: 1 | 2 | 3`、透明背景开关、整页长图（自动测量 `LayoutMetrics.contentSize`）与按选择器精准裁切单组件 PNG；
-2. **结构化视觉健康体检（Visual Audit）**：单次批量 JS 注入（借鉴 `ego lite` 批量执行思路，减少往返延迟）采集：
-   - 未捕获 JS 运行时异常与 Console Error；
-   - 失败的网络资源请求（特别是裂图 `img.naturalWidth === 0`）；
-   - 横向滚动条异常溢出元素（`scrollWidth > viewportWidth`）；
-   - 疑似截断或重叠的文本节点；
-   结合截屏一并提交给 `vision` 模型，默认最多自愈 **1 轮**（可在设置调整为 0~3 轮，严控 Token 预算）。
-3. **计算样式采集**：为辅助属性面板回显真实渲染值（如计算后的真实 `rgb()`、实际生效字体和盒模型像素）及离线 SVG/样式导出提供精准数据源。
+### 6.1 原生直连 CDP 引擎与双阶段 Visual Self-Heal 闭环
+依据 [ADR 0008](./adr/0008-native-cdp-offscreen-observer-and-two-stage-visual-self-heal.md)，主进程 `src/main/cdp/`（`cdpHostPool.ts`、`cdpEngine.ts`、`cdpAuditScript.ts`、`cdpTypes.ts`）与 `src/main/agent/visualAuditService.ts` 在零 Playwright / Puppeteer 依赖下实现完整的离屏观测与双阶段视觉自愈闭环：
+1. **单隐藏宿主复用池与 `?fly_cdp=1` 纯净观测协议**：
+   - `CdpHostPool` 按需创建单个隐藏 `BrowserWindow`（`show: false`、`skipTaskbar: true`、`backgroundThrottling: false`，挂接纯内存临时 `Session Partition`），创建后即预导航 `about:blank` 完成主帧渲染进程与 DevTools AgentHost 初始化（失败立即销毁窗口防泄漏），并严格限制仅放行本地 **Preview Engine** `127.0.0.1:<port>` 环回地址；每次借用串行执行，结束时 100% `detach` 调试器并重置 `about:blank`，空闲 `45s` TTL 自动销毁宿主并在应用退出时强制 `dispose()`；
+   - **Preview Engine** 在携带 `?fly_cdp=1` 时进入纯净观测模式：跳过 `flyPreviewBridge` 的选中高亮与交互覆盖 UI，但保留内存插桩的 `data-fly-loc`（**Source Locator**）与 `AppErrorBoundary`/编译错 DOM 标记，实现零视觉干扰出图与精准缺陷坐标回溯。
+2. **多倍率高清截屏与严格裁切契约（`cdp:capturePng`）**：
+   - 采用独立标准逻辑视口 `CDP_VIEWPORT_SPECS`（`desktop: 1280×800`、`tablet: 768×1024`、`mobile: 390×844`，默认 `desktop`），与 **Canvas Stage** 并排微缩卡片尺寸严格解耦；
+   - 支持 `deviceScaleFactor: 1 | 2 | 3`（像素宽度精确对齐 `1280` / `2560` / `3840`）、RGBA 透明背景开关（`Emulation.setDefaultBackgroundColorOverride`）、安全高度封顶（直调导出 `12000px`，送入 `vision` 审诊图 `1x` / `4000px`）以及按 **Source Locator**（`data-fly-loc`）或 CSS 选择器精准裁切单组件 PNG；当显式传入的 `loc`/`selector` 未命中或渲染尺寸为零时，严格返回结构化错误 `NODE_NOT_FOUND` / `ZERO_SIZE_NODE`，绝不静默回退整页。
+3. **单次批量确定性体检 + 防误报豁免（`cdp:runVisualAudit`）**：
+   - 配 `10s` 复合就绪等待（遇编译/运行时错误标记立即早退），单次批量采集 6 类确定性信号：JS/Console/编译与 React `ErrorBoundary` 异常、失败资源与裂图（`img.complete && naturalWidth === 0`）、非滚动容器横向溢出（`> 2px` 容差）、非预期文本截断与严重元素重叠、零宽高关键交互元素以及白屏判定；
+   - 显式豁免 `overflow-x: auto/scroll/hidden/clip` 合法滚动容器及其内部滚动后代，以及刻意 `text-overflow: ellipsis` / `-webkit-line-clamp` / `truncate` / `line-clamp-*` 文本节点，杜绝误报。
+4. **“Vision 审诊 → Architect 施治”双阶段 Visual Self-Heal 与回归自动回滚**：
+   - `VisualAuditService` 将确定性体检 JSON 与 `1x` 全页审查图交由 `vision` **Model Slot**（未配置/冷却时回退 `architect`）审诊；多模态模型不支持图片或暂不可用时平滑降级为纯确定性诊断修复（`visionStatus: 'degraded_no_vision'` / `'degraded_error'`），绝不阻断 **Design Flow**；
+   - 源码改写始终由 **`architect` Model Slot** 通过 `patch_artboard_source`（复杂场景受控回退合并型 `write_artboard_files`）与 `validateArtboardPreflight` 施治，每次写盘前强制创建不可变前置 **Snapshot**，修复后自动复检；若复检引入新运行/编译异常、白屏或硬故障计数上升，自动回滚至前置 **Snapshot** 并在 **Run Trace** 以 `WARN` 与回滚横幅明示；
+   - 默认每轮最多自愈 `1` 轮（可在 Settings 调整 `cdpAuditEnabled` 与 `cdpAuditMaxRounds: 0–3`，`0` 表示只读审计）；**Artboard** 顶栏提供手动 **Visual Audit** 入口（纳入项目级运行锁），所有结果均以紧凑结构化摘要（零大体积 PNG `dataBase64` 落盘）归并至 **Run Trace** 折叠区，支持点击 `data-fly-loc` 缺陷条目高亮定位 **Canvas Stage** 元素与一键触发按最新源码复核的 **Visual Self-Heal**。
+5. **真实计算样式采集（`cdp:inspectComputedStyles`）**：
+   - 支持按 `loc` / `selector` 或默认 `body` 可视节点树采集非零盒模型几何与真实计算样式键值（如 `fontSize`、`color`、`display` 等），为属性回显与 Phase 5B 离线高保真 SVG 导出提供精准底层数据源。
 
 ### 6.2 防裂图与离线图标资产管线（Asset Pipeline）
 为彻底根治 AI 生成页面常见的裂图（失效 Unsplash / 假图床 URL）与图标缺失：
@@ -453,14 +460,14 @@ fly-ui/
 │   │   ├── ipc/                    # 按领域拆分的 IPC Handlers（project/skill/agent/canvas/cdp/mcp/export/settings）
 │   │   ├── demo/                   # 内置离线示例工程数据与静态预览模板（首启自动物化至磁盘）
 │   │   ├── model/                  # 原生 fetch 四协议薄适配层、ModelRouter 容灾熔断与 live 连通性探测
-│   │   ├── agent/                  # IAgentExecutionProvider、BuiltInAgentProvider、DesignFlowOrchestrator、有界 ReAct、多文件组装器与 Asset Pipeline 净化
+│   │   ├── agent/                  # IAgentExecutionProvider、BuiltInAgentProvider、DesignFlowOrchestrator、VisualAuditService (双阶段自愈与回归回滚)、RunTraceRecorder、有界 ReAct、多文件组装器与 Asset Pipeline 净化
 │   │   ├── skill/                  # SKILL.md & Preset 解析加载、同构 TS BM25、安全归档导入卸载、SkillRegistry 客户端
 │   │   ├── sandbox/                # L0/L1/L2 SandboxPolicyEngine、受限子进程执行器、审批管理器与便携 Python 托管
-│   │   ├── preview/                # 统一单域 Preview Engine (127.0.0.1：static/app-runtime 单项目 Vite MPA/source-tree/Mounted Repo 代理、Asset Pipeline 与 Preview Bridge)
+│   │   ├── preview/                # 统一单域 Preview Engine (127.0.0.1：static/app-runtime 单项目 Vite MPA/source-tree/Mounted Repo 代理、?fly_cdp=1 纯净观测模式、Asset Pipeline 与 Preview Bridge)
 │   │   ├── ast/                    # 双解析器零污染内存插桩 (parse5 / Babel+magic-string)、格式无损 Direct Patch、tailwind-merge 合并、只读源码上下文与 Scoped Iteration 局部补丁引擎
-│   │   ├── cdp/                    # (Phase 5+) 离屏 WebContentsView 池、直连 CDP 截屏与视觉体检诊断
-│   │   ├── mcp/                    # (Phase 5+) MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP
-│   │   ├── export/                 # (Phase 5+) PNG/SVG/Figma MCP/工程压缩包与资产本地化管线
+│   │   ├── cdp/                    # 原生直连 CDP Engine (cdpHostPool 单隐藏宿主复用池、cdpEngine 截屏/样式/体检、cdpAuditScript 6 类确定性信号与防误报豁免、cdpTypes)
+│   │   ├── mcp/                    # (Phase 5B) MCP-Native Host、Figma 官方 MCP OAuth PKCE、自定义 MCP
+│   │   ├── export/                 # (Phase 5B) PNG/SVG/Figma MCP/工程压缩包与资产本地化管线
 │   │   ├── utils/                  # 通用基础设施（安全 Zip 解压、路径围栏与 Windows 短路径原生展开 pathConfinement.ts、Token CSS 生成）
 │   │   └── storage/                # ProjectWorkspaceStore (.fly-ui/ 单一事实源、CasSnapshotStore CAS 快照仓、repoDetector)、SQLite 全局索引/配置与异步 safeStorage 密文仓库
 │   ├── preload/
@@ -470,17 +477,17 @@ fly-ui/
 │       ├── components/
 │       │   └── ui/                 # Radix 无头原语 + studio-controls 精密设计工具控件集
 │       ├── features/
-│       │   ├── workbench/          # 融合顶栏（含 trustMode 警示徽章与项目切换）、新建项目弹窗、三布局容器与命令面板
-│       │   ├── composer/           # 三态弹性 Prismatic Composer（含新建/迭代目标切换）、760px PRD 编辑器、附件芯片与 Studio Companion
-│       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片、Variant Tree 贝塞尔连线、Design/Interact 模式与 Snapshot 胶片条
+│       │   ├── workbench/          # 融合顶栏（含 Run Pill、trustMode 警示徽章与项目切换）、新建项目弹窗、三布局容器与命令面板
+│       │   ├── composer/           # 三态弹性 Prismatic Composer（含新建/迭代目标切换与实时进度条）、760px PRD 编辑器、附件芯片与 Studio Companion
+│       │   ├── canvas/             # 无限 Canvas Stage、Artboard 卡片（含顶栏手动 Visual Audit 与运行错误修复入口）、Variant Tree 贝塞尔连线、Design/Interact 模式与 Snapshot 胶片条
 │       │   ├── inspector/          # 右侧三标签检查器 (样式 / Project Tokens / 源码定位)
-│       │   ├── design-flow/        # 对话抽屉、动态 Design Brief 确认卡（briefControls）、L2 审批卡与进度胶囊
+│       │   ├── design-flow/        # 对话抽屉、动态 Design Brief 确认卡（briefControls）、L2 审批卡与统一 RunTraceCard（Thinking Stream + Visual Audit 折叠明细/画布定位/一键自愈）
 │       │   ├── skill-hub/          # Skill 市场检索、本地导入/卸载与跨技能切换弹窗
 │       │   ├── export-modal/       # PNG/SVG/Figma MCP/代码工程统一导出面板 (Phase 1 契约占位)
-│       │   └── settings/           # 按需 2 步模型连接卡、多槽位分层路由容灾、安全信任开关与外观语言设置
-│       ├── utils/                  # 指针流光、跨平台快捷键与附件读取辅助
+│       │   └── settings/           # 按需 2 步模型连接卡、多槽位分层路由容灾、CDP 视觉自检开关与轮次配置、安全信任开关与外观语言设置
+│       ├── utils/                  # 指针流光、跨平台快捷键、可观测状态派生与附件读取辅助
 │       └── stores/                 # Zustand 状态切片（含 50 步 Undo/Redo 历史切片）
-├── tests/                          # Vitest 契约/存储/预览/模型路由/沙箱/技能/Agent 单测 + tests/e2e/verify-electron.mjs CDP 黑盒 E2E
+├── tests/                          # Vitest 契约/存储/预览/模型路由/沙箱/技能/Agent/CDP/Visual Audit 单测 + tests/e2e/verify-electron.mjs 实机 Electron CDP 黑盒 E2E
 ├── electron.vite.config.ts
 └── package.json
 ```
@@ -507,9 +514,9 @@ fly-ui/
 - **目标**：依据 [ADR 0006](./adr/0006-zero-pollution-preview-instrumentation-and-format-preserving-ast-patching.md) 实现 `parse5`（`static`）+ Vite `@babel/*` & `magic-string`（`app-runtime`）双解析器预览期内存 **Source Locator** 插桩与升级版 `flyPreviewBridge`（支持 React-safe 就地 `Text.nodeValue` 乐观预览、HMR `nextLoc` 选框重绑与蓝框区域框选）；落地格式无损区间 AST **Direct Patch** 引擎（含 `tailwind-merge` 语义类替换、`<br />` 断行文案直改、干净 `./assets/<fileName>` 换图路径映射、`.map()` 循环节点提示与 400–600ms 防抖字节级无损 `Undo/Redo`）；升级右侧三标签检查器（全套高频 `Style` 属性 + 完整结构化 `Project Tokens` 面板与多 **Artboard** CSS 实时同步 + 真实磁盘源码高亮 `Code` 面板）；打通 **Dynamic Guard** 与画布框选驱动的 **Scoped Iteration**（优先 `fast` **Model Slot** 缺省回退 `architect`、精准行段上下文注入、`patch_artboard_source` 受控局部补丁 + 语法校验 + 前置 **Snapshot** 原子保护）；彻底移除生成提示词与 Demo 中的手写 `data-fly-loc` / `.editable-text` 污染，并同步加固 `app-runtime` 根绝对 `/src/` 入口规整、缺失相对 `import` 前置拦截与 Windows 8.3 短路径原生展开兼容。
 - **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 8 条工程护栏（98 源码 / 20 测试文件）、19 个测试文件共 162 项单测与主进程集成测试（双解析器零污染内存插桩与 `./assets/` 同源围栏、全套高频 **Direct Patch** 与 `tailwind-merge` 语义替换、`<br />` 断行直改与 **Dynamic Guard** 拦截、字节级 `restoreSource` 与防抖合并 Undo/Redo、全量 **Project Tokens** 落盘与 `src/index.css` 同步、蓝框去重与 `patch_artboard_source` 语法/取消原子回滚、`normalizeAppRuntimeEntryPaths` 与缺子组件拦截、Windows 路径与沙箱跨平台测试）、生产构建与实机 Electron 原生 CDP 黑盒端到端验证（`app-runtime` ~`528ms` 离线热渲染零裂图、双层级零污染点选直改 + 本地换图 + Vite HMR `nextLoc` 重绑 + `Cmd+Z` 字节级恢复 `bg-blue-500`、真实源码高亮、**Dynamic Guard** / `.map()` 提示、`M`/`Shift+拖拽` 蓝框 **Scoped Iteration** 与真实默认模型 6 场景视觉实机验收，0 `data-fly-loc` 磁盘残留 / 0 Console Error / 0 Page Error / 三布局 `iframe` 零重载 / 双语零残留）。
 
-### Phase 5A：原生直连 CDP 观测与 AI 视觉自检自愈
-- **目标**：在主进程构建可复用的离屏隔离 `WebContentsView` 池与原生 `webContents.debugger` 直连 **CDP Engine**（零 Playwright/Puppeteer 依赖），落地三大核心能力：1x/2x/3x 高清整页长图与按 **Source Locator** / 选择器精准裁切 PNG 截图；单次批量 JS 注入结构化视觉健康体检（Console/运行时异常、裂图 `naturalWidth === 0`、横向溢出、疑似文本截断/重叠）；将视觉体检报告与截屏接入 **Design Flow** 可开关的默认 1 轮（可配 0–3 轮）`vision` **Model Slot** 自动自愈闭环，并在对话流以折叠胶囊清晰呈现修复记录。
-- **验收标准（DoD）**：`npm run check` 全量门禁通过——实机 CDP 引擎在隔离 Partition 下稳定输出 1x/2x/3x 高清 PNG 与精准体检 JSON；刻意制造横向溢出、裂图或 JS 报错的 **Artboard** 可被视觉自检闭环自动定位并自愈修复，且无遗留离屏页面或调试器句柄泄漏。
+### Phase 5A：原生直连 CDP 观测与 AI 视觉自检自愈 `[已封板验收]`
+- **目标**：依据 [ADR 0008](./adr/0008-native-cdp-offscreen-observer-and-two-stage-visual-self-heal.md)，在主进程落地基于单隐藏 `BrowserWindow`（纯内存临时 `Session Partition`、冷启动 `about:blank` 主帧初始化、`45s` 空闲 TTL 回收与严格 `127.0.0.1` 环回导航围栏）与原生 `webContents.debugger` 的 **CDP Engine**（`src/main/cdp/`，零 Playwright/Puppeteer 依赖），配合 **Preview Engine** `?fly_cdp=1` 纯净观测模式与独立标准逻辑视口（`desktop: 1280×800`、`tablet: 768×1024`、`mobile: 390×844`），交付三大原子能力：`1x/2x/3x` 多倍率高清整页/透明背景 PNG 与按 `Source Locator`（`data-fly-loc`）/ 选择器精准裁切（目标未命中严格返回 `NODE_NOT_FOUND`）；`cdp:inspectComputedStyles` 真实盒模型几何与计算样式采集；以及 6 类确定性故障检测 + 滚动容器/刻意省略零误报豁免。在编排层落地 `VisualAuditService`（`src/main/agent/visualAuditService.ts`）驱动的“**`vision` 审诊 → `architect` 施治**”双阶段 **Visual Self-Heal**（支持纯文本平滑降级、每次写盘前强制留存前置 **Snapshot**、复检回归自动回滚守卫及项目级运行锁），并在 **Workbench Chrome** 打通 **Artboard** 顶栏手动 **Visual Audit**、**Run Trace** 折叠明细与 `data-fly-loc` 画布高亮定位、一键自动修复及 Settings 持久化（`cdpAuditEnabled` / `cdpAuditMaxRounds: 0–3`）。
+- **验收标准（DoD）**：`npm run check` 全量门禁通过——涵盖 `typecheck`、Biome + 15 条确定性工程护栏（`109` 源码 / `25` 测试文件，含静态 `data-testid` 一致性校验）、`24` 个测试文件共 `234` 项离线单测与集成测试（`CdpHostPool` 冷启动与零泄漏、`CdpEngine` 多倍率/裁切/样式/防误报、`VisualAuditService` 双阶段自愈/降级/回归回滚/项目运行锁、渲染层 **Run Trace** 视觉自检 UI 与 Settings 契约）、生产构建，以及隔离 `FLY_UI_USER_DATA_DIR` 下实机打包 Electron 直连主进程真实 **CDP Engine** 的黑盒 E2E 验收（`tests/e2e/verify-electron.mjs` 场景 A–F：`static` + `app-runtime` `1x/2x/3x` IHDR 宽度精确对齐 `1280/2560/3840` + RGBA `colorType=6` 透明出图 + `loc` 裁切 + `NODE_NOT_FOUND` 严格拒绝；计算样式树与指定 `loc` 采集；确定性体检 100% 检出 JS/Console 异常、裂图与非滚动 2400px 溢出且对 `overflow-x: auto` 滚动区与 `truncate`/`ellipsis` 标题零误报；双阶段自动自愈、纯文本降级与恶化补丁回归回滚至前置 **Snapshot** + `WARN` 横幅；顶栏单行不折行、手动自检写入 **Run Trace**、点击 `visual-audit-issue-loc-0` 高亮画布节点、一键自动修复与 Settings 持久化；36 次实机 CDP 会话后 `attachedDebuggers === 0`、会话 JSON 零 `dataBase64`、三布局 `iframe` 零重载、0 Console Error / 0 弃用警告 / 双语零残留），并同步扩展 `scripts/verify-live-smoke.mjs` 覆盖真实模型下的自动 **Visual Audit** 无阻断观测。
 
 ### Phase 5B：全链路统一导出中心、MCP-Native Figma 打通与 Mounted Repo Diff 回写
 - **目标**：将占位导出弹窗升级为完整统一导出中心，打通高清 PNG（复用 Phase 5A CDP 引擎）、离线高保真 SVG、100% 干净可独立运行代码工程 ZIP（携带 `./assets/`、标准 `package.json` 与 0 **Source Locator** / 0 桥接脚本验证，含可选外链图片本地化）以及 **Mounted Repo** 可视化 Diff 审阅与业务源码安全回写；在主进程落地标准 **MCP Client Host**（`Streamable HTTP / SSE` + `stdio` + 凭证入 `safeStorage`），开箱集成官方 Figma 远程 MCP（系统浏览器 OAuth PKCE、`generate_figma_design` / `use_figma` 与月度配额提示引导）并支持在 MCP 管理中心自由挂载第三方/本地桥接 MCP 供 Agent Runtime 按项目启用。

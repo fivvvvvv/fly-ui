@@ -440,6 +440,19 @@ export function buildDeterministicAuditExpression(): string {
     return false;
   }
 
+  function hasScrollOrClipAncestorX(el) {
+    var cur = el ? el.parentElement : null;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      var pcs = window.getComputedStyle(cur);
+      var pox = String((pcs && (pcs.overflowX || pcs.overflow)) || 'visible').toLowerCase();
+      if (pox === 'auto' || pox === 'scroll' || pox === 'hidden' || pox === 'clip') {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   // 1) 编译 / CSS / React ErrorBoundary DOM 标记与捕获的运行时异常
   var compileNodes = document.querySelectorAll('[data-fly-compile-error="true"]');
   for (var ci = 0; ci < compileNodes.length; ci++) {
@@ -561,12 +574,12 @@ export function buildDeterministicAuditExpression(): string {
       continue;
     }
 
-    // 3) 非滚动容器横向溢出检测（> 2px 容差；豁免 overflow-x: auto|scroll|hidden|clip 与刻意省略）
+    // 3) 非滚动容器横向溢出检测（> 2px 容差；豁免 overflow-x: auto|scroll|hidden|clip 自身及其滚动后代，以及刻意省略）
     var overflowX = String((cs && (cs.overflowX || cs.overflow)) || 'visible').toLowerCase();
     var overflowY = String((cs && (cs.overflowY || cs.overflow)) || 'visible').toLowerCase();
     var isExemptOverflowX = overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'hidden' || overflowX === 'clip';
     var elOverflowX = (Number(el.scrollWidth) || 0) - (Number(el.clientWidth) || 0);
-    if (!isExemptOverflowX && !isIntentionalTextClip(el, cs)) {
+    if (!isExemptOverflowX && !isIntentionalTextClip(el, cs) && !hasScrollOrClipAncestorX(el)) {
       var rightExcess = (Number(rect.right) || 0) - viewportW;
       var effectiveOverflow = Math.max(elOverflowX, rightExcess);
       if (effectiveOverflow > 2) {

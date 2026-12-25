@@ -49,17 +49,28 @@ function createAbortError(message = 'CDP session aborted'): Error {
   return err
 }
 
+export interface ElectronCdpHostFactoryOptions {
+  loadElectron?: () => Promise<{
+    BrowserWindow?: typeof import('electron').BrowserWindow
+    session?: typeof import('electron').session
+  }>
+}
+
 /**
  * 基于 Electron 原生隐藏 BrowserWindow + 独立内存临时 Session Partition + webContents.debugger
  * 的默认宿主工厂（零 Playwright / Puppeteer 依赖）。
  */
-export function createElectronCdpHostFactory(): CdpHostFactory {
+export function createElectronCdpHostFactory(
+  options?: ElectronCdpHostFactoryOptions,
+): CdpHostFactory {
   return async ({ allowedOriginProvider, partitionName }) => {
     // 延迟加载 electron，保证离线 Node / ELECTRON_RUN_AS_NODE 单测无 GUI 时也能安全导入模块
-    const electronMod = (await import('electron')) as unknown as {
-      BrowserWindow?: typeof import('electron').BrowserWindow
-      session?: typeof import('electron').session
-    }
+    const electronMod = options?.loadElectron
+      ? await options.loadElectron()
+      : ((await import('electron')) as unknown as {
+          BrowserWindow?: typeof import('electron').BrowserWindow
+          session?: typeof import('electron').session
+        })
     const BrowserWindowCtor = electronMod.BrowserWindow
     const sessionApi = electronMod.session
     if (!BrowserWindowCtor || !sessionApi) {
@@ -104,6 +115,21 @@ export function createElectronCdpHostFactory(): CdpHostFactory {
       }
     })
     wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+    // 关键：新建未导航的隐藏 BrowserWindow 尚未初始化主帧渲染进程与 DevTools AgentHost，
+    // 直接 attach 后发 Page.enable 会永久阻塞；先预导航 about:blank 孵化主帧并在失败时销毁防泄漏。
+    try {
+      await win.loadURL('about:blank')
+    } catch (err) {
+      if (!win.isDestroyed()) {
+        try {
+          win.destroy()
+        } catch {
+          // ignore teardown error
+        }
+      }
+      throw err
+    }
 
     const listeners = new Set<CdpEventListener>()
     let attached = false
