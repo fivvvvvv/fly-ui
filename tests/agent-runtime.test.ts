@@ -4810,3 +4810,267 @@ describe('Issue #22: Observable Run Trace, Thinking Isolation, Default Single Ar
     }
   })
 })
+
+describe('Design Skill Full Prompt Injection, Auto BM25 Pre-Retrieval & 1280x800 Craft Contract', () => {
+  let tempDir: string
+  let db: AppDatabase
+  let server: StaticPreviewServer
+  let ipc: MockIpcRegistrar
+  let events: AgentStreamEvent[]
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-skill-craft-'))
+    db = new AppDatabase({ dbPath: join(tempDir, 'app.db'), defaultTheme: 'obsidian' })
+    const secretStore = new SafeStorageSecretStore(db.db, mockAsyncCipher)
+    server = new StaticPreviewServer()
+    ipc = new MockIpcRegistrar()
+    events = []
+    await server.start()
+
+    registerIpcHandlers({
+      ipcMain: ipc,
+      database: db,
+      secretStore,
+      previewServer: server,
+      platform: 'darwin',
+      userDataPath: tempDir,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: tempDir },
+      encryptionAvailable: true,
+      emitAgentEvent: (ev) => events.push(ev),
+    })
+  })
+
+  afterEach(async () => {
+    await server.stop()
+    try {
+      db.close()
+    } catch {
+      // ignore
+    }
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('auto-injects full SKILL.md (up to 8000 chars), references/*.md, zero-latency BM25 pre-retrieval, and 1280x800 desktop visual craft contract into Stage 1 and Stage 2 prompts', async () => {
+    const capturedStage1Prompts: string[] = []
+    const capturedStage2Prompts: string[] = []
+
+    const llmServer: Server = createServer(async (req: IncomingMessage, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      const sysMsg = body.messages?.find((m) => m.role === 'system')?.content ?? ''
+      const toolReplies = (body.messages ?? []).filter((m) => m.role === 'tool')
+
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (sysMsg.includes('Stage 1 Design Brief Planner')) {
+        capturedStage1Prompts.push(sysMsg)
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    title: '青禾个人记账与月度预算',
+                    titleEn: 'Sage Personal Budget Workbench',
+                    summary:
+                      '1280x800 桌面端采用 232px 左侧导航栏 + 顶栏时间维度切换与记一笔按钮 + 4 张 KPI 卡片（含深炭色月度结余主卡）+ 8:4 现金流 SVG 面积图、可筛选交易明细与右侧预算环形图',
+                    summaryEn:
+                      '1280x800 desktop sidebar cockpit with 4 KPI cards (charcoal hero balance anchor), 8:4 interactive SVG cashflow area chart + filterable ledger table, and budget donut rail',
+                    accent: '#1F6F54',
+                    paletteName: 'Warm Ledger Sage',
+                    direction: 'editorial',
+                    variantCount: 1,
+                    artifactEngine: 'app-runtime',
+                    knowledgeNotes: [
+                      'pal-warm-ledger-sage: #1F6F54 accent on #F7F5F0 warm canvas',
+                      'sty-sidebar-finance-cockpit: 232px sidebar + 4 KPI strip + 8:4 chart/budget split',
+                      'ux-inline-svg-charts: responsive gradient area chart & donut ring with tabular-nums',
+                    ],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })}\n\n`,
+        )
+      } else {
+        capturedStage2Prompts.push(sysMsg)
+        if (toolReplies.length === 0) {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_craft_ab',
+                        function: {
+                          name: 'write_artboard_files',
+                          arguments: JSON.stringify({
+                            artboards: [
+                              {
+                                title: '青禾记账工作台',
+                                titleEn: 'Sage Budget Workbench',
+                                themeMode: 'light',
+                                artifactTier: 'app-runtime',
+                                files: {
+                                  'src/App.tsx': [
+                                    "import { useState } from 'react'",
+                                    "import { Plus, Wallet, TrendingUp } from 'lucide-react'",
+                                    'export default function App() {',
+                                    "  const [period, setPeriod] = useState<'month' | 'quarter'>('month')",
+                                    '  return (',
+                                    '    <div className="min-h-screen flex bg-[var(--proj-bg)] text-[var(--proj-text)]">',
+                                    '      <aside className="w-60 border-r border-[var(--proj-border)] bg-[var(--proj-surface)] p-5"><Wallet className="w-5 h-5" /><span>Sage Ledger</span></aside>',
+                                    '      <main className="flex-1 p-6 space-y-5">',
+                                    '        <header className="flex items-center justify-between"><h1 className="text-2xl font-semibold">Monthly Budget</h1><button type="button" onClick={() => setPeriod(period === "month" ? "quarter" : "month")} className="px-4 py-2 rounded bg-[var(--proj-accent)] text-white flex items-center gap-2"><Plus className="w-4 h-4" />{period}</button></header>',
+                                    '        <section className="grid grid-cols-4 gap-4"><div className="p-5 rounded-xl bg-[#14171C] text-white"><TrendingUp className="w-4 h-4" /><strong>¥12,480</strong></div></section>',
+                                    '      </main>',
+                                    '    </div>',
+                                    '  )',
+                                    '}',
+                                  ].join('\n'),
+                                },
+                              },
+                            ],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`,
+          )
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: { content: JSON.stringify({ summary: '完成生成', summaryEn: 'Done' }) },
+                  finish_reason: 'stop',
+                },
+              ],
+            })}\n\n`,
+          )
+        }
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    await new Promise<void>((r) => llmServer.listen(0, '127.0.0.1', () => r()))
+    const addr = llmServer.address() as { port: number }
+    const stubUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    try {
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SET_SECRET, {
+        keyId: 'route:skill-craft',
+        plaintext: 'sk-skill-craft-123456',
+      })
+      await ipc.invoke(IPC_CHANNELS.SETTINGS_SAVE_MODEL_ROUTE, {
+        roleSlot: 'architect',
+        provider: 'openai',
+        label: 'Skill Craft Stub',
+        baseUrl: stubUrl,
+        modelName: 'gpt-4.1',
+        priority: 1,
+        enabled: true,
+        secretRef: 'route:skill-craft',
+      })
+
+      // Test with default `superdesign` skill on a personal budgeting prompt:
+      // verifies full SKILL.md (>3500 chars tail included), references/design-system-guide.md,
+      // AND cross-skill automatic BM25 pre-retrieval from ui-ux-pro-max CSV knowledge base!
+      const proj = await ipc.invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Skill Craft Verification',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      const s1 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_SEND_PROMPT, {
+        projectId: proj.id,
+        prompt: '帮我设计一个个人记账与月度预算应用，包含趋势图表、分类占比与快速记一笔',
+        attachmentLabels: [],
+        cdpAudit: false,
+      })
+
+      let briefEv: AgentStreamEvent | undefined
+      const d1 = Date.now() + 5000
+      while (Date.now() < d1) {
+        briefEv = events.find(
+          (e) => e.runId === s1.runId && (e.type === 'brief' || e.type === 'error'),
+        )
+        if (briefEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(briefEv?.type, briefEv?.messageEn ?? briefEv?.message).toBe('brief')
+
+      // Stage 1 system prompt assertions
+      const s1Sys = capturedStage1Prompts[0] ?? ''
+      // Full SKILL.md tail (well beyond old 3500 char cap) is present
+      expect(s1Sys).toContain('## 6. Parallel Variants & Engineering Hygiene')
+      // Auto-loaded references/design-system-guide.md is present
+      expect(s1Sys).toContain('### Reference: references/design-system-guide.md')
+      expect(s1Sys).toContain('Inline SVG Chart & List/Modal Blueprint')
+      // Auto BM25 pre-retrieval injected relevant domain palette & desktop layout
+      expect(s1Sys).toContain('Retrieved Design Knowledge (Auto BM25 Pre-Retrieval')
+      expect(s1Sys).toContain('pal-warm-ledger-sage')
+      expect(s1Sys).toContain('sty-sidebar-finance-cockpit')
+      // Zero spurious Python fallback notices emitted during auto BM25 pre-retrieval
+      expect(
+        events.some(
+          (e) =>
+            e.runId === s1.runId &&
+            e.type === 'runtime_progress' &&
+            e.runtimeProgress?.stage === 'fallback',
+        ),
+      ).toBe(false)
+
+      // Confirm brief and inspect Stage 2 system prompt
+      const s2 = await ipc.invoke<{ runId: string }>(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, {
+        briefId: briefEv!.brief!.id,
+        projectId: proj.id,
+        accent: '#1F6F54',
+        direction: 'editorial',
+        variantCount: 1,
+        fastSkip: false,
+        artifactEngine: 'app-runtime',
+      })
+
+      let completeEv: AgentStreamEvent | undefined
+      const d2 = Date.now() + 5000
+      while (Date.now() < d2) {
+        completeEv = events.find(
+          (e) => e.runId === s2.runId && (e.type === 'complete' || e.type === 'error'),
+        )
+        if (completeEv) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      expect(completeEv?.type, completeEv?.messageEn ?? completeEv?.message).toBe('complete')
+
+      const s2Sys = capturedStage2Prompts[0] ?? ''
+      // Full SKILL.md + references/*.md auto-injected in Stage 2
+      expect(s2Sys).toContain('## 6. Parallel Variants & Engineering Hygiene')
+      expect(s2Sys).toContain('### Reference: references/design-system-guide.md')
+      // Synthesized Brief + BM25 knowledge injected in Stage 2
+      expect(s2Sys).toContain('Synthesized Knowledge Notes:')
+      expect(s2Sys).toContain('pal-warm-ledger-sage')
+      expect(s2Sys).toContain('sty-sidebar-finance-cockpit')
+      // 1280x800 Desktop Viewport & Visual Craft Contract injected in Stage 2
+      expect(s2Sys).toContain('TARGET VIEWPORT & SPATIAL ARCHITECTURE (1280×800 Desktop-First)')
+      expect(s2Sys).toContain('Three-Tier Surface Materiality')
+      expect(s2Sys).toContain('Hand-Crafted Responsive Inline SVG Charts')
+      expect(s2Sys).toContain('color-mix(in srgb, var(--proj-accent) 10%, transparent)')
+      // Technical guardrails preserved
+      expect(s2Sys).toContain('tsc --noEmit')
+    } finally {
+      llmServer.closeAllConnections?.()
+      await new Promise<void>((r) => llmServer.close(() => r()))
+    }
+  })
+})

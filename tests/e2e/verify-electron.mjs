@@ -1449,6 +1449,229 @@ function launchElectron() {
   return { proc, getStdout: () => stdoutLogs, getStderr: () => stderrLogs }
 }
 
+async function assertTopBarZeroOverlap(cdp, label, opts = {}) {
+  const report = await cdp.eval(`(() => {
+    const tb = document.querySelector('[data-testid="workbench-topbar"]');
+    if (!tb) return { ok: false, reason: 'missing workbench-topbar' };
+    const tbRect = tb.getBoundingClientRect();
+    const sections = ['.topbar-left', '.topbar-center', '.topbar-right'].map(sel => {
+      const el = tb.querySelector(sel);
+      const r = el ? el.getBoundingClientRect() : null;
+      return {
+        sel,
+        found: Boolean(el),
+        rect: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null,
+        scrollWidth: el ? el.scrollWidth : 0,
+        clientWidth: el ? el.clientWidth : 0,
+      };
+    });
+    if (sections.some(s => !s.found)) {
+      return { ok: false, reason: 'missing topbar sections', sections };
+    }
+
+    const controls = [];
+    for (const sec of sections) {
+      const secEl = tb.querySelector(sec.sel);
+      const directChildren = Array.from(secEl.children).filter(el => {
+        if (
+          el.classList.contains('macos-traffic-spacer') ||
+          el.classList.contains('win-controls-spacer') ||
+          el.classList.contains('divider-v')
+        ) {
+          return false;
+        }
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      for (const el of directChildren) {
+        const r = el.getBoundingClientRect();
+        const id =
+          el.getAttribute('data-testid') ||
+          el.getAttribute('aria-label') ||
+          String(el.className || '').split(/\\s+/)[0] ||
+          el.tagName;
+        controls.push({
+          section: sec.sel,
+          id,
+          text: (el.textContent || '').replace(/\\s+/g, ' ').trim(),
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+          secLeft: sec.rect.left,
+          secRight: sec.rect.right,
+        });
+      }
+    }
+
+    const segButtonOverlaps = [];
+    for (const seg of tb.querySelectorAll('.segmented')) {
+      const segRect = seg.getBoundingClientRect();
+      const segBtns = Array.from(seg.querySelectorAll('.seg-btn'))
+        .map(b => ({
+          val: b.getAttribute('data-value') || (b.textContent || '').trim(),
+          r: b.getBoundingClientRect(),
+        }))
+        .filter(x => x.r.width > 0 && x.r.height > 0)
+        .sort((a, b) => a.r.left - b.r.left);
+      for (let i = 0; i < segBtns.length; i++) {
+        const cur = segBtns[i];
+        if (cur.r.left < segRect.left - 1 || cur.r.right > segRect.right + 1) {
+          segButtonOverlaps.push({
+            kind: 'seg-overflow',
+            val: cur.val,
+            left: Number(cur.r.left.toFixed(1)),
+            right: Number(cur.r.right.toFixed(1)),
+            segLeft: Number(segRect.left.toFixed(1)),
+            segRight: Number(segRect.right.toFixed(1)),
+          });
+        }
+        if (i > 0 && segBtns[i - 1].r.right > cur.r.left + 0.5) {
+          segButtonOverlaps.push({
+            kind: 'seg-overlap',
+            prev: segBtns[i - 1].val,
+            prevRight: Number(segBtns[i - 1].r.right.toFixed(1)),
+            cur: cur.val,
+            curLeft: Number(cur.r.left.toFixed(1)),
+          });
+        }
+      }
+    }
+
+    const sorted = [...controls].sort((a, b) => a.left - b.left);
+    const overlaps = [];
+    let minGap = Infinity;
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      const gap = cur.left - prev.right;
+      if (gap < minGap) minGap = gap;
+      if (prev.right > cur.left + 0.5) {
+        overlaps.push({
+          prev: prev.id,
+          prevRight: Number(prev.right.toFixed(1)),
+          cur: cur.id,
+          curLeft: Number(cur.left.toFixed(1)),
+          overlapPx: Number((prev.right - cur.left).toFixed(1)),
+        });
+      }
+    }
+
+    const sectionOverlaps = [];
+    for (let i = 1; i < sections.length; i++) {
+      const prev = sections[i - 1];
+      const cur = sections[i];
+      if (prev.rect.right > cur.rect.left + 0.5) {
+        sectionOverlaps.push({
+          prev: prev.sel,
+          prevRight: Number(prev.rect.right.toFixed(1)),
+          cur: cur.sel,
+          curLeft: Number(cur.rect.left.toFixed(1)),
+        });
+      }
+    }
+
+    const outOfBounds = [];
+    for (const c of controls) {
+      if (c.left < tbRect.left - 1 || c.right > tbRect.right + 1) {
+        outOfBounds.push({
+          id: c.id,
+          kind: 'topbar-bounds',
+          left: Number(c.left.toFixed(1)),
+          right: Number(c.right.toFixed(1)),
+          tbLeft: Number(tbRect.left.toFixed(1)),
+          tbRight: Number(tbRect.right.toFixed(1)),
+        });
+      }
+      if (c.left < c.secLeft - 1 || c.right > c.secRight + 1) {
+        outOfBounds.push({
+          id: c.id,
+          kind: 'section-bounds',
+          section: c.section,
+          left: Number(c.left.toFixed(1)),
+          right: Number(c.right.toFixed(1)),
+          secLeft: Number(c.secLeft.toFixed(1)),
+          secRight: Number(c.secRight.toFixed(1)),
+        });
+      }
+    }
+
+    const scrollOverflows = [];
+    if (tb.scrollWidth > tb.clientWidth + 1) {
+      scrollOverflows.push({
+        sel: '[data-testid="workbench-topbar"]',
+        scrollWidth: tb.scrollWidth,
+        clientWidth: tb.clientWidth,
+      });
+    }
+    for (const s of sections) {
+      if (s.scrollWidth > s.clientWidth + 1) {
+        scrollOverflows.push({ sel: s.sel, scrollWidth: s.scrollWidth, clientWidth: s.clientWidth });
+      }
+    }
+
+    const runPillEl = tb.querySelector('[data-testid="topbar-run-pill"]');
+    const runPillInfo = runPillEl
+      ? {
+          status: runPillEl.getAttribute('data-status'),
+          kind: runPillEl.getAttribute('data-kind'),
+          text: (runPillEl.textContent || '').replace(/\\s+/g, ' ').trim(),
+          width: Math.round(runPillEl.getBoundingClientRect().width),
+        }
+      : null;
+
+    const ok =
+      overlaps.length === 0 &&
+      sectionOverlaps.length === 0 &&
+      segButtonOverlaps.length === 0 &&
+      outOfBounds.length === 0 &&
+      scrollOverflows.length === 0;
+
+    return {
+      ok,
+      windowWidth: window.innerWidth,
+      topbarWidth: Math.round(tbRect.width),
+      scrollWidth: tb.scrollWidth,
+      clientWidth: tb.clientWidth,
+      controlCount: controls.length,
+      minGapPx: Number.isFinite(minGap) ? Number(minGap.toFixed(1)) : null,
+      sectionWidths: sections.map(s => ({
+        sel: s.sel,
+        w: Math.round(s.rect.width),
+        sw: s.scrollWidth,
+        cw: s.clientWidth,
+      })),
+      runPill: runPillInfo,
+      overlaps,
+      sectionOverlaps,
+      segButtonOverlaps,
+      outOfBounds,
+      scrollOverflows,
+    };
+  })()`)
+
+  if (opts.expectRunPillStatus) {
+    assert.equal(
+      report.runPill?.status,
+      opts.expectRunPillStatus,
+      `Expected TopBar Run Pill status="${opts.expectRunPillStatus}" in ${label}, got: ${JSON.stringify(report.runPill)}`,
+    )
+  }
+  assert.equal(
+    report.ok,
+    true,
+    `TopBar overlap/overflow detected in ${label}: ${JSON.stringify(report)}`,
+  )
+  console.log(
+    `   [TopBar Zero-Overlap OK · ${label}] win=${report.windowWidth}px tb=${report.topbarWidth}px (sw=${report.scrollWidth}/cw=${report.clientWidth}) controls=${report.controlCount} minGap=${report.minGapPx}px sections=${report.sectionWidths.map((s) => `${s.sel.replace('.topbar-', '')}:${s.w}px`).join('/')} runPill=${report.runPill ? `${report.runPill.status}:"${report.runPill.text}"(${report.runPill.width}px)` : 'none'}`,
+  )
+  return report
+}
+
 async function run() {
   console.log('1) Checking production bundle size convergence...')
   const assetDir = join(REPO_ROOT, 'out/renderer/assets')
@@ -1474,6 +1697,7 @@ async function run() {
     // ========================================================================
     // PHASE 1 REGRESSION SUITE (A–H)
     // ========================================================================
+    await assertTopBarZeroOverlap(cdp, 'Initial Chinese Canvas Dock')
     const prismCheck = await cdp.eval(`(async () => {
       const shell = document.querySelector('[data-testid="prism-shell"]');
       window.dispatchEvent(new PointerEvent('pointermove', { clientX: 250, clientY: 780, bubbles: true }));
@@ -2133,6 +2357,7 @@ async function run() {
     }
 
     await checkNoChinese('Main Workbench (with Phase 2 Flow & Brief)')
+    await assertTopBarZeroOverlap(cdp, 'English Mode (Main Workbench)')
 
     await cdp.eval(`document.querySelector('[data-testid="toggle-right-btn"]').click()`)
     await sleep(200)
@@ -3160,8 +3385,16 @@ async function run() {
 
     // Real Shift+drag blue marquee spanning <h1> and <p data-testid="dyn-metric"> inside app-runtime iframe
     const iframeScreenRect = await cdp.eval(`(() => {
-      const r = document.querySelector('[data-testid="artboard-iframe-${primaryAppId}"]').getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
+      const el = document.querySelector('[data-testid="artboard-iframe-${primaryAppId}"]');
+      const r = el.getBoundingClientRect();
+      return {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+        clientWidth: el.clientWidth,
+        clientHeight: el.clientHeight,
+      };
     })()`)
     const marqueeBoundsInIframe = await appIframeCdp.eval(`(() => {
       const r1 = document.querySelector('main h1').getBoundingClientRect();
@@ -3173,8 +3406,8 @@ async function run() {
         bottom: r2.bottom + 6,
       };
     })()`)
-    const scaleX = iframeScreenRect.width / 560
-    const scaleY = iframeScreenRect.height / 520
+    const scaleX = iframeScreenRect.width / (iframeScreenRect.clientWidth || 1280)
+    const scaleY = iframeScreenRect.height / (iframeScreenRect.clientHeight || 800)
     const dragStartX = Math.round(iframeScreenRect.left + marqueeBoundsInIframe.left * scaleX)
     const dragStartY = Math.round(iframeScreenRect.top + marqueeBoundsInIframe.top * scaleY)
     const dragEndX = Math.round(iframeScreenRect.left + marqueeBoundsInIframe.right * scaleX)
@@ -3470,6 +3703,9 @@ async function run() {
       4000,
       'TopBar Run Pill visible in running state under Canvas Dock',
     )
+    await assertTopBarZeroOverlap(cdp, 'Run Pill Running State (Canvas Dock)', {
+      expectRunPillStatus: 'running',
+    })
     await waitForCondition(
       cdp,
       `Boolean(document.querySelector('[data-testid="composer-progress-strip"]'))`,
@@ -4374,6 +4610,30 @@ async function run() {
       '1-click self-heal started independent Run Trace',
     )
     await waitAgentIdle(25000)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="topbar-run-pill"]')?.getAttribute('data-status') === 'done'`,
+      4000,
+      'Green Visual Audit Complete Run Pill visible in TopBar',
+    )
+    await assertTopBarZeroOverlap(cdp, 'Visual Audit Complete (Green Run Pill)', {
+      expectRunPillStatus: 'done',
+    })
+
+    // Also verify narrow 1024px minimum window geometry with green Run Pill visible (English mode)
+    await cdp.call('Emulation.setDeviceMetricsOverride', {
+      width: 1024,
+      height: 720,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    try {
+      await sleep(160)
+      await assertTopBarZeroOverlap(cdp, 'Narrow 1024px Minimum Window (English + Run Pill)')
+    } finally {
+      await cdp.call('Emulation.clearDeviceMetricsOverride')
+      await sleep(120)
+    }
 
     const manualSrcPath = join(p5aProj.rootPath, 'artboards', p5aManualId, 'src', 'App.tsx')
     await waitDiskContains(manualSrcPath, 'P5A_MANUAL_HEALED_OK', true, 12000)

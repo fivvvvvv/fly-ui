@@ -13,8 +13,10 @@ import {
   UpdateTokensInputSchema,
 } from '@shared/ipc/schemas'
 import type { DesignBriefDraft, SkillPresetQuickControl } from '@shared/types/domain'
+import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import {
   computeMcpQuotaStats,
+  computeNonOverlappingVariantPosition,
   mergeProjectTokens,
   normalizeCompleteHexColor,
   resolveDefaultArtifactEngine,
@@ -248,6 +250,32 @@ describe('Workbench Shortcuts & Pure UI Helpers', () => {
       ['ab-4', 2],
       ['ab-3', 0],
     ])
+  })
+
+  it('places forked Variants without overlap using standard desktop VIEWPORT_SPECS defaults (1280x800)', () => {
+    const parent = { id: 'ab-root', parentId: null, x: 64, y: 40, width: 0, height: 0 }
+    const first = computeNonOverlappingVariantPosition([parent], parent)
+    expect(first).toEqual({
+      x: 64,
+      y: 40 + VIEWPORT_SPECS.desktop.height + 96,
+    })
+
+    const existing = [
+      parent,
+      {
+        id: 'ab-child-1',
+        parentId: 'ab-root',
+        x: first.x,
+        y: first.y,
+        width: VIEWPORT_SPECS.desktop.width,
+        height: VIEWPORT_SPECS.desktop.height,
+      },
+    ]
+    const second = computeNonOverlappingVariantPosition(existing, parent)
+    expect(second).toEqual({
+      x: 64 + VIEWPORT_SPECS.desktop.width + 82,
+      y: first.y,
+    })
   })
 
   it('guards Design Brief artifactEngine selection without side-channel token mutation and adapts defaults for Mounted Repo', () => {
