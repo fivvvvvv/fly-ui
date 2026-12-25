@@ -197,7 +197,7 @@ interface CanvasState {
 }
 
 export const useCanvasStore = create<CanvasState>((set, get) => ({
-  zoom: 0.68,
+  zoom: 0.58,
   panX: 28,
   panY: 36,
   viewportPreset: 'desktop',
@@ -215,7 +215,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   sourceRevisions: {},
 
   setTransform: (zoom, panX, panY) => {
-    const clampedZoom = Math.min(2.0, Math.max(0.35, Number(zoom.toFixed(3))))
+    const clampedZoom = Math.min(2.0, Math.max(0.2, Number(zoom.toFixed(3))))
     set({ zoom: clampedZoom, panX: Math.round(panX), panY: Math.round(panY) })
   },
 
@@ -232,7 +232,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       minX = Math.min(minX, ab.x)
       minY = Math.min(minY, ab.y)
       maxX = Math.max(maxX, ab.x + presetWidth)
-      maxY = Math.max(maxY, ab.y + presetHeight + 36)
+      maxY = Math.max(maxY, ab.y + presetHeight + 38)
     }
 
     const contentW = Math.max(320, maxX - minX)
@@ -240,7 +240,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const availH = Math.max(260, viewportHeight - bottomReserve)
     const scaleW = (viewportWidth - 64) / contentW
     const scaleH = (availH - 44) / contentH
-    const scale = Math.min(0.92, Math.max(0.42, Math.min(scaleW, scaleH)))
+    const scale = Math.min(0.95, Math.max(0.22, Math.min(scaleW, scaleH)))
     const zoom = Number(scale.toFixed(2))
     const panX = Math.round((viewportWidth - contentW * zoom) / 2 - minX * zoom)
     const panY = Math.max(24, Math.round((availH - contentH * zoom) / 2 - minY * zoom))

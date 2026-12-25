@@ -5,8 +5,8 @@
 1. **离屏静默复用池与纯净观测协议**：
    - 在主进程构建基于 Electron 原生 `webContents.debugger` 的 **CDP Engine**，维护按需创建、空闲 TTL 自动销毁的单隐藏宿主复用池（`show: false`、`skipTaskbar: true`，挂接独立内存临时 `Session Partition`），仅放行本地 **Preview Engine** 环回地址（`127.0.0.1`），并在取消或退出时确保调试器与窗口句柄 100% 释放；
    - **Preview Engine** 提供只读纯净观测模式：跳过 `flyPreviewBridge` 的选中高亮与交互覆盖 UI，但保留内存插桩的 `data-fly-loc`（**Source Locator**），保证截屏零视觉干扰同时支持按节点精准裁切与缺陷定位。
-2. **独立标准逻辑视口与防误报确定性检测**：
-   - 离屏观测采用独立标准逻辑视口（`desktop: 1280×800`、`tablet: 768×1024`、`mobile: 390×844`，默认 `desktop`），与 **Canvas Stage** 并排微缩卡片尺寸（`VIEWPORT_SPECS`）严格解耦；整页截屏设安全高度封顶（直调导出 `12000px`，送入 `vision` **Model Slot** 的审查图采用 `1x` 且高度封顶 `4000px`）；
+2. **统一标准逻辑视口与防误报确定性检测**：
+   - **Canvas Stage** 预览视口（`VIEWPORT_SPECS`）现已与离屏观测（`CDP_VIEWPORT_SPECS`）统一采用 `desktop: 1280×800`、`tablet: 768×1024`、`mobile: 390×844` 标准逻辑视口（默认 `desktop`），消除画板实时预览与离屏观测间的响应式断点割裂；整页截屏设安全高度封顶（直调导出 `12000px`，送入 `vision` **Model Slot** 的审查图采用 `1x` 且高度封顶 `4000px`）；
    - 确定性采集涵盖 JS/Console/编译与 `ErrorBoundary` 异常、失败资源与裂图、非滚动容器横向溢出（`> 2px` 容差，豁免 `overflow-x: auto/scroll/hidden`）、异常截断与重叠（豁免刻意 `ellipsis` / `line-clamp`）以及白屏判定，并配 `10s` 复合就绪等待兜底。
 3. **“Vision 审诊 → Architect 施治”双阶段 Visual Self-Heal 与回归自动回滚**：
    - **Visual Audit** 联合确定性诊断 JSON 与全页截图交由 `vision` **Model Slot**（未配置或冷却时由 `ModelRouter` 回退 `architect`）产出结构化审查结论，仅存在确定性硬故障或高优先级视觉缺陷时才触发自愈；多模态不可用时平滑降级为纯确定性故障修复，绝不阻断 **Design Flow**；
@@ -15,7 +15,7 @@
 ## Considered Options
 
 - **原生 `webContents.debugger` 隐藏宿主复用池（已采纳）**：零额外安装包体积、复用应用自身 Chromium 内核与本地受控网关，跨 macOS / Windows 静默无闪烁且完全受控于内存 Partition。
-- **内置 Playwright / Puppeteer 或复用来自主窗口的可见 `iframe`（已放弃）**：外部自动化框架大幅增加打包体积与跨平台启动脆弱性；复用可见 `iframe` 会受 **Canvas Stage** 缩放、卡片 `560px` 缩略宽与用户交互干扰，无法稳定实现 `1x/2x/3x` 全页与透明背景截屏。
+- **内置 Playwright / Puppeteer 或复用来自主窗口的可见 `iframe`（已放弃）**：外部自动化框架大幅增加打包体积与跨平台启动脆弱性；复用可见 `iframe` 仍会受 **Canvas Stage** 缩放平移与用户交互干扰，无法稳定实现 `1x/2x/3x` 全页与透明背景截屏。
 - **直接由 `vision` Model Slot 一手看图并输出修改后源码（已放弃）**：用户常为 `vision` 槽位配置低成本或轻量多模态模型，其复杂 React/Tailwind 代码编辑稳定性远低于 `architect` 槽位，拆分为“审诊”与“施治”两段兼顾视觉准确度与代码可靠性。
 - **在对话流另起平行折叠胶囊呈现自检记录（已放弃）**：与 **ADR-0007** 确立的统一 **Run Trace** 载体冲突，归并至 **Run Trace** 的 `visual_audit` 阶段与折叠区块可保持单一可观测真相源。
 

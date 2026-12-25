@@ -83,47 +83,50 @@ export interface ViewportSpec {
   label: { zh: string; en: string }
 }
 
-export const VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
-  desktop: {
-    id: 'desktop',
-    width: 560,
-    height: 520,
-    label: { zh: '桌面', en: 'Desktop' },
-  },
-  tablet: {
-    id: 'tablet',
-    width: 440,
-    height: 540,
-    label: { zh: '平板', en: 'Tablet' },
-  },
-  mobile: {
-    id: 'mobile',
-    width: 340,
-    height: 580,
-    label: { zh: '手机', en: 'Mobile' },
-  },
-}
-
 /**
- * 离屏 CDP Engine 独立标准逻辑渲染视口（与 Canvas Stage 微缩卡片 VIEWPORT_SPECS 严格解耦）
+ * Canvas Stage 与离屏 CDP Engine 共用的统一标准逻辑视口（彻底消除预览与真实响应式断点的割裂）
  */
-export const CDP_VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
+export const VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
   desktop: {
     id: 'desktop',
     width: 1280,
     height: 800,
-    label: { zh: '桌面 (1280×800)', en: 'Desktop (1280×800)' },
+    label: { zh: '桌面', en: 'Desktop' },
   },
   tablet: {
     id: 'tablet',
     width: 768,
     height: 1024,
-    label: { zh: '平板 (768×1024)', en: 'Tablet (768×1024)' },
+    label: { zh: '平板', en: 'Tablet' },
   },
   mobile: {
     id: 'mobile',
     width: 390,
     height: 844,
+    label: { zh: '手机', en: 'Mobile' },
+  },
+}
+
+/**
+ * 离屏 CDP Engine 标准逻辑渲染视口（与 Canvas Stage 的 VIEWPORT_SPECS 保持完全一致）
+ */
+export const CDP_VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
+  desktop: {
+    id: 'desktop',
+    width: VIEWPORT_SPECS.desktop.width,
+    height: VIEWPORT_SPECS.desktop.height,
+    label: { zh: '桌面 (1280×800)', en: 'Desktop (1280×800)' },
+  },
+  tablet: {
+    id: 'tablet',
+    width: VIEWPORT_SPECS.tablet.width,
+    height: VIEWPORT_SPECS.tablet.height,
+    label: { zh: '平板 (768×1024)', en: 'Tablet (768×1024)' },
+  },
+  mobile: {
+    id: 'mobile',
+    width: VIEWPORT_SPECS.mobile.width,
+    height: VIEWPORT_SPECS.mobile.height,
     label: { zh: '手机 (390×844)', en: 'Mobile (390×844)' },
   },
 }

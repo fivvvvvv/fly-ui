@@ -254,7 +254,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
       const rect = vp.getBoundingClientRect()
       const factor = deltaY < 0 ? 1.07 : 0.935
-      const nextZoom = Math.min(2.0, Math.max(0.35, state.zoom * factor))
+      const nextZoom = Math.min(2.0, Math.max(0.2, state.zoom * factor))
       const relX = clientX - rect.left
       const relY = clientY - rect.top
       const worldX = (relX - state.panX) / state.zoom
@@ -611,7 +611,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   )
   const skeletonStartX =
     artboards.length > 0
-      ? Math.max(...artboards.map((a) => a.x + vpSpec.width)) + 72
+      ? Math.max(...artboards.map((a) => a.x + vpSpec.width)) + 80
       : 64
   const skeletonStartY = artboards.length > 0 ? Math.min(...artboards.map((a) => a.y)) : 40
 
@@ -874,7 +874,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               key={`skeleton-${idx}`}
               className="artboard-node artboard-skeleton-card"
               style={{
-                left: skeletonStartX + idx * (vpSpec.width + 72),
+                left: skeletonStartX + idx * (vpSpec.width + 80),
                 top: skeletonStartY,
               }}
               data-testid="canvas-generating-skeleton"

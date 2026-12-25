@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import { CanvasStage } from '../features/canvas/CanvasStage'
 import { postToAllArtboardIframes } from '../features/canvas/iframeRegistry'
 import { ExpandedPrdModal } from '../features/composer/ExpandedPrdModal'
@@ -80,9 +81,17 @@ export const App: React.FC = () => {
       const ab = useProjectStore.getState().artboards.find((a) => a.id === artboardId)
       if (!vp || !ab) return
       const rect = vp.getBoundingClientRect()
-      const zoom = 0.85
-      const panX = Math.round(rect.width / 2 - (ab.x + 280) * zoom)
-      const panY = Math.round((rect.height - 140) / 2 - (ab.y + 260) * zoom)
+      const vpSpec = VIEWPORT_SPECS[useCanvasStore.getState().viewportPreset]
+      const availW = Math.max(320, rect.width - 48)
+      const availH = Math.max(260, rect.height - 132)
+      const zoom = Number(
+        Math.min(
+          0.85,
+          Math.max(0.35, Math.min(availW / vpSpec.width, availH / (vpSpec.height + 38))),
+        ).toFixed(2),
+      )
+      const panX = Math.round(rect.width / 2 - (ab.x + vpSpec.width / 2) * zoom)
+      const panY = Math.round((rect.height - 140) / 2 - (ab.y + (vpSpec.height + 38) / 2) * zoom)
       setTransform(zoom, panX, panY)
     },
     [setActiveArtboardId, setTransform],

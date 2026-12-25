@@ -1,4 +1,4 @@
-import { DEFAULT_PROJECT_TOKENS } from '../constants/workbench'
+import { DEFAULT_PROJECT_TOKENS, VIEWPORT_SPECS } from '../constants/workbench'
 import type {
   Artboard,
   ArtifactEngineChoice,
@@ -184,9 +184,11 @@ export function computeNonOverlappingVariantPosition(
   existingArtboards: readonly Pick<Artboard, 'id' | 'parentId' | 'x' | 'y' | 'width' | 'height'>[],
   parent: Pick<Artboard, 'id' | 'x' | 'y' | 'width' | 'height'>,
 ): { x: number; y: number } {
+  const defaultWidth = VIEWPORT_SPECS.desktop.width
+  const defaultHeight = VIEWPORT_SPECS.desktop.height
   const chromeHeight = 40
-  const width = parent.width || 560
-  const height = parent.height || 520
+  const width = parent.width || defaultWidth
+  const height = parent.height || defaultHeight
   const pitchX = width + 82
   const pitchY = height + 96
   const gapX = 36
@@ -195,8 +197,8 @@ export function computeNonOverlappingVariantPosition(
   const overlapsAny = (cx: number, cy: number): boolean => {
     const ch = height + chromeHeight
     return existingArtboards.some((a) => {
-      const aw = a.width || 560
-      const ah = (a.height || 520) + chromeHeight
+      const aw = a.width || defaultWidth
+      const ah = (a.height || defaultHeight) + chromeHeight
       return cx < a.x + aw + gapX && cx + width + gapX > a.x && cy < a.y + ah + gapY && cy + ch + gapY > a.y
     })
   }
@@ -219,7 +221,7 @@ export function computeNonOverlappingVariantPosition(
   const maxY =
     existingArtboards.length === 0
       ? baseRowY
-      : Math.max(...existingArtboards.map((a) => a.y + (a.height || 520) + 96))
+      : Math.max(...existingArtboards.map((a) => a.y + (a.height || defaultHeight) + 96))
   return { x: baseColX, y: maxY }
 }
 

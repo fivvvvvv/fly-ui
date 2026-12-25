@@ -13,6 +13,7 @@ import {
   DEFAULT_PROJECT_TOKENS,
   ERROR_CODES,
   MAX_PERSISTED_THINKING_BYTES,
+  VIEWPORT_SPECS,
 } from '@shared/constants/workbench'
 import type {
   AgentRunTrace,
@@ -1209,10 +1210,13 @@ export class ProjectWorkspaceStore {
         activeArtboardId = targetAb.id
         iteratedArtboardId = targetAb.id
       } else {
+        const defaultWidth = VIEWPORT_SPECS.desktop.width
+        const defaultHeight = VIEWPORT_SPECS.desktop.height
+        const stepX = defaultWidth + 82
         const baseY =
           existingArtboards.length === 0
             ? 40
-            : Math.max(...existingArtboards.map((a) => a.y + a.height + 96))
+            : Math.max(...existingArtboards.map((a) => a.y + (a.height || defaultHeight))) + 110
 
         let primaryId: string | null = null
         const created: Artboard[] = []
@@ -1250,10 +1254,10 @@ export class ProjectWorkspaceStore {
             artifactTier: item.artifactTier ?? 'static',
             sourceFile: this.artboardSourceFile(meta.mode, newId),
             previewPath: `/artboard/${input.projectId}/${newId}/`,
-            x: 64 + idx * 642,
+            x: 64 + idx * stepX,
             y: baseY,
-            width: 560,
-            height: 520,
+            width: defaultWidth,
+            height: defaultHeight,
             snapshots: [snap],
             activeSnapshotId: snapId,
             themeMode: item.themeMode,

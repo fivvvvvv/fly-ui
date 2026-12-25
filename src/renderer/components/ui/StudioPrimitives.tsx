@@ -111,6 +111,8 @@ export interface SegmentedOption<T extends string> {
   label: string
   icon?: React.ReactNode
   title?: string
+  ariaLabel?: string
+  iconOnly?: boolean
 }
 
 export function SegmentedControl<T extends string>({
@@ -120,6 +122,8 @@ export function SegmentedControl<T extends string>({
   ariaLabel,
   disabled,
   testId,
+  className,
+  iconOnly,
 }: {
   value: T
   options: SegmentedOption<T>[]
@@ -127,31 +131,41 @@ export function SegmentedControl<T extends string>({
   ariaLabel?: string
   disabled?: boolean
   testId?: string
+  className?: string
+  iconOnly?: boolean
 }): React.ReactElement {
   return (
     <div
-      className={`segmented no-drag ${disabled ? 'is-disabled' : ''}`}
-      role="group"
+      className={`segmented no-drag ${disabled ? 'is-disabled' : ''} ${className ?? ''}`.trim()}
+      role="tablist"
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
       data-testid={testId}
     >
-      {options.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          title={opt.title}
-          disabled={disabled}
-          data-value={opt.value}
-          className={`seg-btn ${value === opt.value ? 'active' : ''}`}
-          onClick={() => {
-            if (!disabled) onChange(opt.value)
-          }}
-        >
-          {opt.icon}
-          <span>{opt.label}</span>
-        </button>
-      ))}
+      {options.map((opt) => {
+        const isActive = value === opt.value
+        const isIconOnly = Boolean(iconOnly || opt.iconOnly)
+        const accessibleLabel = opt.ariaLabel ?? opt.title ?? opt.label
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            aria-label={isIconOnly ? accessibleLabel : opt.ariaLabel}
+            title={opt.title}
+            disabled={disabled}
+            data-value={opt.value}
+            className={`seg-btn ${isIconOnly ? 'seg-btn-icon' : ''} ${isActive ? 'active' : ''}`.trim()}
+            onClick={() => {
+              if (!disabled) onChange(opt.value)
+            }}
+          >
+            {opt.icon}
+            {!isIconOnly && <span>{opt.label}</span>}
+          </button>
+        )
+      })}
     </div>
   )
 }
