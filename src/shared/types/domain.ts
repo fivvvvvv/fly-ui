@@ -412,7 +412,9 @@ export interface DesignBriefTokenPlan {
   accent: string
   paletteName: string
   fontFamily?: string
+  headingFamily?: string
   radius?: number
+  colors?: Partial<ProjectTokenColors>
 }
 
 export interface DesignBriefDraft {

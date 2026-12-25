@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   CDP_AUDIT_MAX_ROUNDS_LIMIT,
+  DEFAULT_PROJECT_TOKENS,
   ERROR_CODES,
   type ModelRoleSlot,
 } from '@shared/constants/workbench'
@@ -656,6 +657,18 @@ export class DesignFlowOrchestrator {
     }
     const skillSlug = params.skillSlug ?? project.activeSkillSlug
     const skill = this.resolveActiveSkillPackage(skillSlug)
+    const existingArtboardCount = this.deps.workspaceStore.listArtboards(params.projectId).length
+    const hasUntouchedDefaultTokens =
+      project.tokens.accent.toUpperCase() === DEFAULT_PROJECT_TOKENS.accent.toUpperCase() &&
+      project.tokens.paletteName === DEFAULT_PROJECT_TOKENS.paletteName &&
+      project.tokens.colors.background.toUpperCase() ===
+        DEFAULT_PROJECT_TOKENS.colors.background.toUpperCase()
+    const isFreshBlankProject =
+      project.mode === 'standalone' &&
+      !project.pendingTokenReset &&
+      (params.targetMode ?? 'new') === 'new' &&
+      existingArtboardCount === 0 &&
+      hasUntouchedDefaultTokens
     const tokenMode: 'inherit' | 'reset' = project.pendingTokenReset ? 'reset' : 'inherit'
     const skillDefaults = getSkillDefaultTokensPatch(skill, skillSlug)
     const effectiveAccent =
@@ -667,10 +680,22 @@ export class DesignFlowOrchestrator {
         ? (skillDefaults.paletteName ?? project.tokens.paletteName)
         : project.tokens.paletteName
 
+    const skillGuidanceBlocks = this.loadSkillGuidanceBlocks(
+      skill,
+      'Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md)',
+    )
+    const autoBm25 = this.buildAutoBm25KnowledgeContext({
+      skill,
+      prompt: params.prompt,
+    })
+    const refLoadedCount = skillGuidanceBlocks.length > 1 ? 1 : 0
+    const skillContextDetailZh = `${skillGuidanceBlocks.length > 0 ? 'SKILL.md' : '默认规则'}${refLoadedCount > 0 ? ' + references' : ''}${autoBm25.hitCount > 0 ? ` + BM25 命中 ${autoBm25.hitCount} 条` : ''}`
+    const skillContextDetailEn = `${skillGuidanceBlocks.length > 0 ? 'SKILL.md' : 'default rules'}${refLoadedCount > 0 ? ' + references' : ''}${autoBm25.hitCount > 0 ? ` + ${autoBm25.hitCount} BM25 hit(s)` : ''}`
+
     recorder.upsertStep({
       id: 'stage1-context',
-      title: `装载 Design Skill「${skill?.summary.name ?? skillSlug}」与 Project Tokens（${tokenMode === 'reset' ? '待重置新基底' : '继承当前风格'}）`,
-      titleEn: `Loaded Design Skill "${skill?.summary.name ?? skillSlug}" & Project Tokens (${tokenMode === 'reset' ? 'pending skill reset' : 'inherited'})`,
+      title: `已注入 Design Skill「${skill?.summary.name ?? skillSlug}」（${skillContextDetailZh} · ${isFreshBlankProject ? '自由定制新风格令牌' : tokenMode === 'reset' ? '待重置新基底' : '继承当前风格'}）`,
+      titleEn: `Injected Design Skill "${skill?.summary.name ?? skillSlug}" (${skillContextDetailEn} · ${isFreshBlankProject ? 'fresh bespoke tokens' : tokenMode === 'reset' ? 'pending skill reset' : 'inherited'})`,
       durationLabel: '0.1s',
       status: 'done',
       kind: 'phase',
@@ -710,8 +735,9 @@ export class DesignFlowOrchestrator {
         signal: params.signal,
       })
 
-      const tokenContextBlock =
-        tokenMode === 'reset'
+      const tokenContextBlock = isFreshBlankProject
+        ? `Token Mode: FRESH BLANK PROJECT — DO NOT blindly reuse the initial placeholder Cobalt Paper (#2563EB / #FAF9F6 / #FFFFFF). Design a distinctive, unmistakable full 6-color palette (background, surface, text, muted, border, accent), expressive headingFamily & fontFamily, and corner radius that authentically embody the active Design Skill "${skillSlug}" and the user's exact aesthetic direction (e.g. matte obsidian darkroom hardware #0B0B0E + #FF4D00, warm editorial paper #F4EFE6 + #B83A1A + serif, stark brutalist ink, studio gallery, etc.).`
+        : tokenMode === 'reset'
           ? `Token Mode: RESET TO NEW SKILL DEFAULTS (Project switched Design Skill with inheritTokens=false). Recommended default tokens: ${JSON.stringify(skillDefaults)}. Do NOT reuse old accent ${project.tokens.accent}.`
           : `Token Mode: INHERIT CURRENT PROJECT TOKENS. Current .fly-ui/tokens.json: ${JSON.stringify(project.tokens)}.`
 
@@ -719,15 +745,6 @@ export class DesignFlowOrchestrator {
         skill?.preset?.quickControls && skill.preset.quickControls.length > 0
           ? skill.preset.quickControls
           : GENERIC_FALLBACK_QUICK_CONTROLS
-
-      const skillGuidanceBlocks = this.loadSkillGuidanceBlocks(
-        skill,
-        'Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md)',
-      )
-      const autoBm25 = this.buildAutoBm25KnowledgeContext({
-        skill,
-        prompt: params.prompt,
-      })
 
       const systemPrompt = [
         `You are Fly-UI Stage 1 Design Brief Planner for Design Skill "${skillSlug}".`,
@@ -738,8 +755,8 @@ export class DesignFlowOrchestrator {
         visionSummary ? `Reference Image Visual Analysis: ${visionSummary}` : '',
         `Available Quick Controls Schema: ${JSON.stringify(quickControls)}`,
         `Target Mode: ${params.targetMode ?? 'new'}${params.targetArtboardId ? ` (artboard=${params.targetArtboardId})` : ''}${params.targetLoc ? ` (loc=${params.targetLoc})` : ''}.`,
-        'Brief Craft Requirements: Plan a cohesive, high-craft product architecture tailored to the primary 1280×800 desktop Artboard viewport (plus responsive 768px/390px adaptation). Pick a distinctive, domain-matched brand `accent` Hex and `direction` (honoring Token Mode above), write a concrete `summary` / `summaryEn` specifying desktop multi-column topology (e.g. sidebar/top bar + KPI strip with Hero anchor + 8:4 chart/list/rail split), bespoke inline SVG charts, and interactive state loops, and synthesize 3-6 actionable visual & UX directives (citing retrieved palette/style/typography/UX IDs when available) into `knowledgeNotes` for Stage 2 execution.',
-        'Return ONLY valid JSON immediately (only call tools if you need extra files or additional BM25 queries beyond the pre-retrieved knowledge above). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3 (default 1 unless user explicitly requests multiple variants), "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
+        'Brief Craft Requirements: Commit decisively to the active Design Skill aesthetic school and the authentic product form factor requested by the user at the primary 1280×800 desktop Artboard viewport (plus 768px/390px responsiveness). NEVER force a generic white SaaS dashboard when the prompt calls for a tactile hardware instrument, editorial magazine, luxury gallery, creative studio, or distinctive consumer product. Pick a domain-authentic full 6-color `colors` palette (`background`, `surface`, `text`, `muted`, `border`, `accent`), expressive `headingFamily` & `fontFamily`, intentional `radius`, and `direction` (honoring Token Mode above). Write a concrete `summary` / `summaryEn` specifying the exact spatial composition, tactile materials/surfaces, bespoke inline SVG centerpieces, and interactive state loops, and synthesize 3-6 actionable visual & UX directives into `knowledgeNotes` for Stage 2 execution.',
+        'Return ONLY valid JSON immediately (only call tools if you need extra files or additional BM25 queries beyond the pre-retrieved knowledge above). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "colors": { "background": "#RRGGBB", "surface": "#RRGGBB", "text": "#RRGGBB", "muted": "#RRGGBB", "border": "#RRGGBB", "accent": "#RRGGBB" }, "paletteName": string, "headingFamily": string, "fontFamily": string, "radius": number, "direction": string, "variantCount": 1|2|3 (default 1 unless user explicitly requests multiple variants), "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
         'Default Engine Rule: For normal web apps, dashboards, landing pages, admin consoles, tools, and interactive UI requests, set "artifactEngine": "app-runtime" (standalone React 19 + Tailwind CSS v4 + lucide-react project). ONLY set "static" when the user explicitly asks for a single-file static HTML/SVG page, or "auto" for non-web native code (SwiftUI, Flutter, Kotlin) or pure Markdown specs.',
       ]
         .filter(Boolean)
@@ -953,7 +970,13 @@ export class DesignFlowOrchestrator {
             ? rawVariantCount
             : 1
 
-      const resolvedAccent = validatedPayload.accent ?? effectiveAccent
+      const resolvedAccent = validatedPayload.accent ?? validatedPayload.colors?.accent ?? effectiveAccent
+      const resolvedColors = validatedPayload.colors
+        ? {
+            ...validatedPayload.colors,
+            accent: resolvedAccent,
+          }
+        : undefined
 
       const briefDraft: DesignBriefDraft = DesignBriefDraftSchema.parse({
         id: `brief-${randomUUID().slice(0, 8)}`,
@@ -987,7 +1010,9 @@ export class DesignFlowOrchestrator {
           accent: resolvedAccent,
           paletteName: validatedPayload.paletteName ?? effectivePaletteName,
           fontFamily: validatedPayload.fontFamily ?? project.tokens.fontFamily,
+          ...(validatedPayload.headingFamily ? { headingFamily: validatedPayload.headingFamily } : {}),
           radius: validatedPayload.radius ?? skillDefaults.radius ?? project.tokens.radius,
+          ...(resolvedColors ? { colors: resolvedColors } : {}),
         },
         ...(visionSummary ? { visionSummary } : {}),
         ...(validatedPayload.knowledgeNotes ? { knowledgeNotes: validatedPayload.knowledgeNotes } : {}),
@@ -1134,28 +1159,62 @@ export class DesignFlowOrchestrator {
     const effectiveArtifactEngine: ArtifactEngineChoice =
       params.artifactEngine ?? brief?.artifactEngine ?? controlEngine ?? 'auto'
 
+    const briefTokenPlan = brief?.tokenPlan
     const baseTokens = isReset
       ? {
           ...skillDefaults,
           sourceSkillSlug: skillSlug,
           accent: effectiveAccent,
+          ...(briefTokenPlan?.paletteName ? { paletteName: briefTokenPlan.paletteName } : {}),
+          ...(briefTokenPlan?.fontFamily ? { fontFamily: briefTokenPlan.fontFamily } : {}),
+          ...(briefTokenPlan?.radius !== undefined ? { radius: briefTokenPlan.radius } : {}),
+          ...(briefTokenPlan?.fontFamily || briefTokenPlan?.headingFamily
+            ? {
+                typography: {
+                  ...(skillDefaults.typography ?? {}),
+                  ...(briefTokenPlan.fontFamily ? { fontFamily: briefTokenPlan.fontFamily } : {}),
+                  ...(briefTokenPlan.headingFamily
+                    ? { headingFamily: briefTokenPlan.headingFamily }
+                    : {}),
+                },
+              }
+            : {}),
           colors: {
             ...(skillDefaults.colors ?? {}),
+            ...(briefTokenPlan?.colors ?? {}),
             accent: effectiveAccent,
           },
         }
       : {
           sourceSkillSlug: skillSlug,
           accent: effectiveAccent,
-          colors: { accent: effectiveAccent },
+          ...(briefTokenPlan?.paletteName ? { paletteName: briefTokenPlan.paletteName } : {}),
+          ...(briefTokenPlan?.fontFamily ? { fontFamily: briefTokenPlan.fontFamily } : {}),
+          ...(briefTokenPlan?.radius !== undefined ? { radius: briefTokenPlan.radius } : {}),
+          ...(briefTokenPlan?.fontFamily || briefTokenPlan?.headingFamily
+            ? {
+                typography: {
+                  ...(briefTokenPlan.fontFamily ? { fontFamily: briefTokenPlan.fontFamily } : {}),
+                  ...(briefTokenPlan.headingFamily
+                    ? { headingFamily: briefTokenPlan.headingFamily }
+                    : {}),
+                },
+              }
+            : {}),
+          colors: {
+            ...(briefTokenPlan?.colors ?? {}),
+            accent: effectiveAccent,
+          },
         }
 
     const effectiveProjectTokens = mergeProjectTokens(
       project.tokens,
       {
         ...baseTokens,
-        radius: isReset ? (skillDefaults.radius ?? project.tokens.radius) : project.tokens.radius,
-        fontFamily: project.tokens.fontFamily,
+        radius:
+          briefTokenPlan?.radius ??
+          (isReset ? (skillDefaults.radius ?? project.tokens.radius) : project.tokens.radius),
+        fontFamily: briefTokenPlan?.fontFamily ?? project.tokens.fontFamily,
       },
       skillSlug,
     )
@@ -1677,16 +1736,14 @@ export class DesignFlowOrchestrator {
     const desktopCraftContractBlock = isScopedIteration
       ? 'VISUAL CRAFT & TOKEN FIDELITY (SCOPED): Preserve existing Project Tokens (`var(--proj-accent)`, `var(--proj-bg)`, `var(--proj-surface)`, `var(--proj-text)`, `var(--proj-muted)`, `var(--proj-border)`), `tabular-nums`, WCAG AA contrast, and surrounding visual polish while surgically updating only the targeted region.'
       : [
-          'TARGET VIEWPORT & SPATIAL ARCHITECTURE (1280×800 Desktop-First):',
-          '- The primary Artboard presents at a **1280×800 desktop viewport** (while adapting cleanly to 768px tablet and 390px mobile with zero horizontal overflow).',
-          '- Exploit the full 1280px width with deliberate multi-column desktop information architecture (e.g. 220-248px left navigation rail or crisp 64px top command bar + 4-card KPI strip + 8:4 or 7:5 asymmetric main/secondary zones or 12-col Bento grid). NEVER collapse a desktop app into a narrow centered single-column strip or generic 3-equal-icon-card boilerplate.',
-          'VISUAL CRAFT, PROJECT TOKEN FIDELITY & INTERACTIVE CLOSURE:',
-          '- Three-Tier Surface Materiality & 60/30/10 Brand Color Discipline: Establish clear contrast between Tier 1 soft canvas backdrop (`var(--proj-bg)`), Tier 2 1px-bordered elevated cards (`var(--proj-surface)` + `var(--proj-border)` + `var(--proj-shadow-card)`), and Tier 3 focal anchor (such as one high-contrast dark charcoal `#14171C` or rich brand-accent Hero KPI card). Actively consume `var(--proj-accent)` across primary CTAs, active navigation indicators, active chart lines/bars, progress fills, and soft 8%-12% tinted icon badges via `color-mix(in srgb, var(--proj-accent) 10%, transparent)`. Reject washed-out flat white monochrome wireframes.',
-          '- Hand-Crafted Responsive Inline SVG Charts: Whenever the domain includes finance, budgeting, statistics, trends, allocations, or analytics, author bespoke responsive `<svg viewBox="...">` visualizations (smooth `<defs><linearGradient>` area trend chart, rounded comparison bars, or center-KPI donut chart) with dashed horizontal gridlines, axis ticks, `tabular-nums`, and interactive hover/click readouts—never plain text placeholders or crude flat bars.',
-          '- Authentic Domain Data & Real Interactive Loop: Populate 6-8 realistic records in the user prompt language with real `lucide-react` icons inside 36px tinted rounded containers, timestamps, category pills, and `tabular-nums` alignment. Wire real React state across timeframe/view switchers (updating KPIs & SVG charts), category filter pills + search (with empty-state reset), and a working add/create modal or drawer that genuinely appends new entries and recalculates totals & charts live.',
+          'TARGET VIEWPORT & ART-DIRECTED EXECUTION (1280×800 Desktop-First):',
+          '- The primary Artboard presents at a **1280×800 desktop viewport** (adapting cleanly to 768px tablet and 390px mobile with zero horizontal overflow). Exploit the full 1280px canvas width with an authentic composition tailored to the domain and the active Design Skill—NEVER collapse into a narrow centered single-column card and NEVER force a generic white SaaS admin sidebar/4-KPI boilerplate when the user asks for an instrument, studio hardware deck, editorial magazine, gallery, consumer showcase, or creative app.',
+          '- Obey the Active Design Skill & Full Project Tokens Worldview: Faithfully render the planned polarity (darkroom matte charcoal, tactile archival paper, brutalist ink, or calm studio light) using `var(--proj-bg)`, `var(--proj-surface)`, `var(--proj-text)`, `var(--proj-muted)`, `var(--proj-border)`, `var(--proj-font-heading)`, `var(--proj-font)`, and `var(--proj-accent)`. Let `var(--proj-accent)` visibly power signature focal elements (primary CTAs, active step/LED/tab indicators, active waveform/chart strokes & gradients, tactile rings, and `color-mix(in srgb, var(--proj-accent) 12%, transparent)` accents) so changing `--proj-accent` transforms the page live.',
+          '- Unmistakable Visual Craft & Tactile Detail: Commit to dramatic typographic scale contrast (bold oversized Display/Hero numerals or editorial headlines paired with crisp `10–11px uppercase tracking-[0.16em]` micro-labels and `tabular-nums`), physical surface depth (machined recessed panels with subtle specular top edge & inset shadows, architectural `1px` hairlines, subtle SVG `<feTurbulence>` / dot-grid micro-textures), and bespoke interactive inline `<svg viewBox="...">` centerpieces matched to the domain (e.g. rotary knobs with calibrated tick rings, animated oscilloscope/waveform displays, step-sequencer matrices, editorial illustrations, or gradient area/bar/donut charts).',
+          '- Real Interactive Loop: Every control, knob, pad, toggle, filter, preset switcher, transport play/pause loop, or modal must genuinely mutate React state and update the rendered visuals smoothly—zero dead buttons, zero generic placeholder copy.',
           ...(targetMode === 'new' && effectiveVariantCount > 1
             ? [
-                `- Multi-Variant Differentiation: Make all ${effectiveVariantCount} Variants structurally distinct explorations (varying navigation topology, light vs darkroom surface polarity, or analytical density) rather than cosmetic color swaps.`,
+                `- Multi-Variant Differentiation: Make all ${effectiveVariantCount} Variants structurally distinct explorations (varying layout topology, surface polarity, or visual density) rather than cosmetic color swaps.`,
               ]
             : []),
         ].join('\n')

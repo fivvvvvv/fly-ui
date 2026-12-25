@@ -40,11 +40,16 @@ Choose the visual school that best aligns with the domain and `aestheticPosture`
 5. **Soft Mineral SaaS** *(modern productivity, personal wealth, healthcare, collaborative workspaces)*:
    - Cool mineral mist ground (`#F4F7F8`), crisp white cards (`#FFFFFF`), refined `1px` cool borders (`#D8E2E7`), calm mineral accents (teal `#0D9488`, slate blue `#0284C7`, botanical green `#059669`), soft `8%–12%` accent-tinted icon trays, and whisper-quiet shadows.
 
-## 2. Typographic Tension & Micro-Copy Craft
+## 2. Typographic Tension, Offline Native Font Stacks & Tactile Craft
 
-- **Unmistakable Hierarchy**: Establish commanding contrast between Display / Page Titles (`40–52px` landing hero or `24–28px` app workspace, `tracking-[-0.025em]`, `leading-[1.08]`), Section Headings (`16–20px`), and Body Copy (`13.5–15px`, readable measure `55–72ch`).
-- **Editorial Eyebrows & Indices**: Introduce key sections with crisp uppercase eyebrows (`11px`, `tracking-[0.14em]`, `font-semibold`, `var(--proj-muted)`) and numbered coordinates (`01`, `02`, `03`).
-- **Tabular Numeric Alignment**: Apply `tabular-nums` (`font-variant-numeric: tabular-nums`) to every KPI figure, currency value, date, percentage, table column, and chart tick to eliminate horizontal jitter.
+- **Expressive Offline-Ready Font Stacks (Zero CDN Dependency)**: Pair distinctive native desktop typefaces so typography immediately departs from generic defaults even 100% offline:
+  - *Editorial / Luxury / Architecture*: `"Didot", "Baskerville", "Georgia", "Songti SC", "STSong", serif` for dramatic Display headlines paired with `"Avenir Next", "PingFang SC", sans-serif` body.
+  - *Precision Hardware / Audio / Terminal*: `"SF Mono", "Menlo", "JetBrains Mono", "Consolas", monospace` for calibrated telemetry, BPM/Hz readouts, step labels, and chassis silk-screen print paired with `"Avenir Next", "Inter", "PingFang SC", sans-serif`.
+  - *Swiss Poster / Brutalist*: `"Futura", "Avenir Next", "Helvetica Neue", "PingFang SC", sans-serif` with oversized tight display headings (`48–84px`, `leading-[0.94]`, `tracking-[-0.04em]`).
+- **Tactile Surface Materiality**: Build physical presence through machined recessed darkroom decks (`box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), inset 0 2px 10px rgba(0,0,0,0.45)`), calibrated rotary SVG knob tick rings, glowing status LEDs, backlit step-sequencer pads with press-depth highlights, architectural `1px` grid seams, or fine inline SVG `<feTurbulence>` archival paper grain—never flat unstyled white divs.
+- **Unmistakable Hierarchy**: Establish commanding contrast between Display / Page Titles (`42–72px` flagship/editorial hero or `24–32px` instrument header, `tracking-[-0.03em]`, `leading-[1.02]`), Section Headings (`15–18px`), and Body Copy (`13.5–15px`, readable measure `55–72ch`).
+- **Editorial Eyebrows & Indices**: Introduce key sections with crisp uppercase eyebrows (`10–11px`, `tracking-[0.16em]`, `font-semibold`, `var(--proj-muted)`) and numbered coordinates (`01`, `02`, `03` or `CH-A`, `OSC-1`).
+- **Tabular Numeric Alignment**: Apply `tabular-nums` (`font-variant-numeric: tabular-nums`) to every KPI figure, BPM/Hz readout, currency value, date, percentage, table column, and chart tick to eliminate horizontal jitter.
 
 ## 3. Spatial Tension & `1280×800` Desktop Composition
 
