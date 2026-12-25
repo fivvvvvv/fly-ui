@@ -5,12 +5,14 @@ import { ERROR_CODES, type ModelRoleSlot } from '@shared/constants/workbench'
 import type {
   AgentRunStage,
   AgentStreamEvent,
+  Artboard,
   ArtifactEngineChoice,
   ArtifactTier,
   DesignBriefDraft,
   ProjectMeta,
   PromptAttachmentInput,
   RegionSelectionSummary,
+  VisualAuditSummary,
 } from '@shared/types/domain'
 import { mergeProjectTokens, resolveDefaultArtifactEngine } from '@shared/utils/workbenchMath'
 import {
@@ -21,6 +23,7 @@ import {
   validateArtboardSourceSyntax,
 } from '../ast/scopedSourcePatcher'
 import { resolveConfinedArtboardSourceFile } from '../ast/sourceContextReader'
+import type { CdpEngine } from '../cdp/cdpEngine'
 import {
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_TOTAL_TIMEOUT_MS,
@@ -61,6 +64,7 @@ import {
   Stage1BriefPayloadSchema,
   Stage2OutputSchema,
 } from './schemas'
+import { VisualAuditService } from './visualAuditService'
 
 export interface DesignFlowOrchestratorDeps {
   database: AppDatabase
@@ -68,6 +72,7 @@ export interface DesignFlowOrchestratorDeps {
   previewServer: StaticPreviewServer
   modelRouter: ModelRouter
   approvalManager: SandboxApprovalManager
+  cdpEngine?: CdpEngine
   userDataPath: string
   bundledSkillsDir?: string
   env?: NodeJS.ProcessEnv
@@ -102,6 +107,7 @@ export interface Stage2RunParams {
   accent?: string
   direction?: string
   variantCount?: 1 | 2 | 3
+  cdpAudit?: boolean
   artifactEngine?: ArtifactEngineChoice
   controlValues?: Record<string, unknown>
   targetMode?: 'new' | 'iterate'
@@ -165,7 +171,20 @@ function extractRawFilesFromWriteArgs(args: Record<string, unknown>): Record<str
 }
 
 export class DesignFlowOrchestrator {
-  constructor(private readonly deps: DesignFlowOrchestratorDeps) {}
+  private readonly visualAuditService: VisualAuditService | null
+
+  constructor(private readonly deps: DesignFlowOrchestratorDeps) {
+    this.visualAuditService = deps.cdpEngine
+      ? new VisualAuditService({
+          cdpEngine: deps.cdpEngine,
+          modelRouter: deps.modelRouter,
+          workspaceStore: deps.workspaceStore,
+          previewServer: deps.previewServer,
+          streamIdleTimeoutMs: deps.streamIdleTimeoutMs,
+          streamTotalTimeoutMs: deps.streamTotalTimeoutMs,
+        })
+      : null
+  }
 
   resolveActiveSkillPackage(skillSlug: string): LoadedSkillPackage | null {
     const packages = loadInstalledSkillPackages({
@@ -1810,6 +1829,10 @@ export class DesignFlowOrchestrator {
         finalItems = [finalItems[0]]
       }
 
+      const existingIdsBeforeCommit = new Set(
+        this.deps.workspaceStore.listArtboards(params.projectId).map((e) => e.artboard.id),
+      )
+
       const committed = this.deps.workspaceStore.commitGeneratedArtboards({
         projectId: params.projectId,
         targetMode,
@@ -1829,23 +1852,20 @@ export class DesignFlowOrchestrator {
         )
       }
 
-      const doneMessage =
-        partialNotice?.message ??
-        summaryZh ??
-        (targetMode === 'iterate'
-          ? '已完成 Artboard 定点迭代，并自动留存前置 Snapshot'
-          : `已生成 ${finalItems.length} 个 Artboard 产物并同步本地隔离预览`)
-      const doneMessageEn =
-        partialNotice?.messageEn ??
-        summaryEn ??
-        (targetMode === 'iterate'
-          ? 'Completed Artboard iteration with immutable pre-edit Snapshot'
-          : `Generated ${finalItems.length} Artboard(s) & synced local preview`)
-
       recorder.upsertStep({
         id: 'stage2-gen',
-        title: doneMessage,
-        titleEn: doneMessageEn,
+        title:
+          partialNotice?.message ??
+          summaryZh ??
+          (targetMode === 'iterate'
+            ? '已完成 Artboard 定点迭代，并自动留存前置 Snapshot'
+            : `已生成 ${finalItems.length} 个 Artboard 产物并同步本地隔离预览`),
+        titleEn:
+          partialNotice?.messageEn ??
+          summaryEn ??
+          (targetMode === 'iterate'
+            ? 'Completed Artboard iteration with immutable pre-edit Snapshot'
+            : `Generated ${finalItems.length} Artboard(s) & synced local preview`),
         durationLabel: `${reactResult.stepsExecuted} step(s)`,
         status: isPartialSuccess ? 'warn' : 'done',
         kind: 'phase',
@@ -1858,6 +1878,102 @@ export class DesignFlowOrchestrator {
         status: 'done',
         kind: 'phase',
       })
+
+      // Auto Visual Audit & Visual Self-Heal after Stage 2 persistence (skips Scoped Iteration & source-tree)
+      const prefs = this.deps.database.getPreferences()
+      const shouldRunAutoVisualAudit =
+        Boolean(this.visualAuditService) &&
+        !isScopedIteration &&
+        prefs.cdpAuditEnabled !== false &&
+        params.cdpAudit !== false
+
+      const collectedAudits: VisualAuditSummary[] = []
+      if (shouldRunAutoVisualAudit && this.visualAuditService) {
+        const candidateArtboards: Artboard[] =
+          targetMode === 'iterate' && committed.iteratedArtboardId
+            ? committed.artboards.filter((a) => a.id === committed.iteratedArtboardId)
+            : committed.artboards.filter((a) => !existingIdsBeforeCommit.has(a.id))
+
+        const eligibleArtboards = candidateArtboards.filter((ab) => {
+          const tier = ab.artifactTier ?? 'static'
+          return (
+            (tier === 'static' || tier === 'app-runtime') &&
+            ab.previewPath.startsWith('/artboard/')
+          )
+        })
+
+        if (eligibleArtboards.length > 0) {
+          recorder.setStage('visual_audit')
+          recorder.emitTraceUpdate(
+            `已进入 Visual Audit 阶段，正在逐张检测 ${eligibleArtboards.length} 份 Artboard...`,
+            `Entered Visual Audit stage: inspecting ${eligibleArtboards.length} Artboard(s) sequentially...`,
+          )
+
+          for (const targetAb of eligibleArtboards) {
+            if (params.signal.aborted) {
+              throw new ModelAdapterError('Visual Audit aborted by caller', {
+                kind: 'aborted',
+                retryable: false,
+                tripsCircuitBreaker: false,
+              })
+            }
+
+            const auditRes = await this.visualAuditService.auditAndHealArtboard({
+              runId: params.runId,
+              projectId: params.projectId,
+              artboardId: targetAb.id,
+              mode: 'auto',
+              maxRounds: prefs.cdpAuditMaxRounds,
+              recorder,
+              signal: params.signal,
+            })
+
+            if (auditRes.skippedReason === 'cdp_unavailable') {
+              break
+            }
+
+            collectedAudits.push(auditRes.summary)
+            recorder.upsertVisualAudit(auditRes.summary)
+            recorder.emitTraceUpdate(auditRes.summary.summary, auditRes.summary.summaryEn)
+          }
+        }
+      }
+
+      const latestArtboards =
+        collectedAudits.length > 0
+          ? this.deps.workspaceStore.listArtboards(params.projectId).map((e) => e.artboard)
+          : committed.artboards
+
+      const hasVisualAuditWarn = collectedAudits.some(
+        (a) => a.status === 'warn' || a.status === 'failed' || a.rolledBack,
+      )
+      const isWarnOutcome = isPartialSuccess || hasVisualAuditWarn
+      const healedAuditCount = collectedAudits.filter((a) => a.status === 'healed').length
+      const rollbackAuditCount = collectedAudits.filter((a) => a.rolledBack).length
+
+      let doneMessage =
+        partialNotice?.message ??
+        summaryZh ??
+        (targetMode === 'iterate'
+          ? '已完成 Artboard 定点迭代，并自动留存前置 Snapshot'
+          : `已生成 ${finalItems.length} 个 Artboard 产物并同步本地隔离预览`)
+      let doneMessageEn =
+        partialNotice?.messageEn ??
+        summaryEn ??
+        (targetMode === 'iterate'
+          ? 'Completed Artboard iteration with immutable pre-edit Snapshot'
+          : `Generated ${finalItems.length} Artboard(s) & synced local preview`)
+
+      if (rollbackAuditCount > 0) {
+        doneMessage = `${doneMessage}（Visual Self-Heal 检测到 ${rollbackAuditCount} 张 Artboard 回归并已自动回滚至前置 Snapshot）`
+        doneMessageEn = `${doneMessageEn} (Visual Self-Heal detected regression on ${rollbackAuditCount} Artboard(s) and rolled back to pre-heal Snapshot)`
+      } else if (hasVisualAuditWarn) {
+        doneMessage = `${doneMessage}（Visual Audit 检出待修复视觉/渲染问题，可在 Run Trace 中查看详情或一键修复）`
+        doneMessageEn = `${doneMessageEn} (Visual Audit found remaining visual/rendering issues; review details or trigger self-heal in Run Trace)`
+      } else if (healedAuditCount > 0) {
+        doneMessage = `${doneMessage}（Visual Self-Heal 已自动修复 ${healedAuditCount} 张 Artboard 并通过复检）`
+        doneMessageEn = `${doneMessageEn} (Visual Self-Heal automatically fixed ${healedAuditCount} Artboard(s) and passed verification)`
+      }
 
       const confirmedBrief: DesignBriefDraft | null = brief
         ? {
@@ -1874,11 +1990,12 @@ export class DesignFlowOrchestrator {
           }
         : null
 
-      const finalTrace = recorder.snapshot(isPartialSuccess ? 'warn' : 'complete', {
+      const finalTrace = recorder.snapshot(isWarnOutcome ? 'warn' : 'complete', {
         brief: confirmedBrief ?? undefined,
         finished: true,
       })
-      const finalBadge = isPartialSuccess ? 'WARN' : 'DONE'
+      const finalBadge = isWarnOutcome ? 'WARN' : 'DONE'
+      const primaryVisualAudit = collectedAudits[0]
 
       this.deps.workspaceStore.updateSession(params.projectId, (current) => ({
         ...current,
@@ -1894,12 +2011,14 @@ export class DesignFlowOrchestrator {
         badge: finalBadge,
         brief: confirmedBrief ?? undefined,
         runTrace: finalTrace,
+        ...(primaryVisualAudit ? { visualAudit: primaryVisualAudit } : {}),
+        ...(collectedAudits.length > 0 ? { visualAudits: collectedAudits } : {}),
       })
 
       this.deps.emitEvent({
         runId: params.runId,
         type: 'complete',
-        stage: stageKind,
+        stage: collectedAudits.length > 0 ? 'visual_audit' : stageKind,
         routeMeta: recorder.getRouteMeta(),
         message: doneMessage,
         messageEn: doneMessageEn,
@@ -1908,11 +2027,13 @@ export class DesignFlowOrchestrator {
         progress: recorder.getProgress(),
         trace: finalTrace,
         brief: confirmedBrief ?? undefined,
-        artboards: committed.artboards,
+        artboards: latestArtboards,
         activeArtboardId: committed.activeArtboardId,
         iteratedArtboardId: committed.iteratedArtboardId,
         tokens: committed.meta.tokens,
         pendingTokenReset: Boolean(committed.meta.pendingTokenReset),
+        ...(primaryVisualAudit ? { visualAudit: primaryVisualAudit } : {}),
+        ...(collectedAudits.length > 0 ? { visualAudits: collectedAudits } : {}),
         ...(partialNotice ? { notice: partialNotice } : {}),
       })
     } catch (err) {

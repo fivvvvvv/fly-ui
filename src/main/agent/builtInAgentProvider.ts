@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { ERROR_CODES, PROVIDER_PRESETS, type ModelRoleSlot } from '@shared/constants/workbench'
+import {
+  CDP_AUDIT_MAX_ROUNDS_LIMIT,
+  ERROR_CODES,
+  type ModelRoleSlot,
+  PROVIDER_PRESETS,
+} from '@shared/constants/workbench'
 import type {
   AgentRunRetryPayload,
   AgentRunStage,
   AgentStreamEvent,
   DesignBriefDraft,
 } from '@shared/types/domain'
+import type { CdpEngine } from '../cdp/cdpEngine'
 import { ModelAdapterError } from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { StaticPreviewServer } from '../preview/staticPreviewServer'
@@ -26,11 +32,23 @@ import type {
   AgentProviderCapabilities,
   AgentRetryRunParams,
   AgentRunResult,
+  AgentRunVisualAuditParams,
+  AgentRunVisualSelfHealParams,
   AgentScopedEditParams,
   AgentSendPromptParams,
   AgentStartBriefParams,
   IAgentExecutionProvider,
 } from './types'
+import { VisualAuditService } from './visualAuditService'
+
+export const PROJECT_RUN_CONFLICT_CODE = 'RUN_IN_PROGRESS'
+
+type ActiveRunKind =
+  | 'brief'
+  | 'design_flow'
+  | 'scoped_iteration'
+  | 'visual_audit'
+  | 'visual_self_heal'
 
 export interface BuiltInAgentProviderDeps {
   database: AppDatabase
@@ -39,6 +57,7 @@ export interface BuiltInAgentProviderDeps {
   previewServer: StaticPreviewServer
   modelRouter: ModelRouter
   approvalManager: SandboxApprovalManager
+  cdpEngine?: CdpEngine
   userDataPath: string
   bundledSkillsDir?: string
   env?: NodeJS.ProcessEnv
@@ -70,8 +89,12 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
   }
 
   private readonly activeControllers = new Map<string, AbortController>()
+  private readonly activeProjectRuns = new Map<string, { runId: string; kind: ActiveRunKind }>()
+  private readonly runProjectIds = new Map<string, string>()
   private readonly runRetryPayloads = new Map<string, AgentRunRetryPayload>()
+  private readonly briefCdpAuditOverrides = new Map<string, boolean>()
   private readonly orchestrator: DesignFlowOrchestrator
+  private readonly visualAuditService: VisualAuditService | null
 
   constructor(private readonly deps: BuiltInAgentProviderDeps) {
     this.orchestrator = new DesignFlowOrchestrator({
@@ -80,6 +103,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       previewServer: deps.previewServer,
       modelRouter: deps.modelRouter,
       approvalManager: deps.approvalManager,
+      cdpEngine: deps.cdpEngine,
       userDataPath: deps.userDataPath,
       bundledSkillsDir: deps.bundledSkillsDir,
       env: deps.env,
@@ -87,10 +111,63 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       streamTotalTimeoutMs: deps.streamTotalTimeoutMs,
       emitEvent: (ev) => this.emit(ev),
     })
+    this.visualAuditService = deps.cdpEngine
+      ? new VisualAuditService({
+          cdpEngine: deps.cdpEngine,
+          modelRouter: deps.modelRouter,
+          workspaceStore: deps.workspaceStore,
+          previewServer: deps.previewServer,
+          streamIdleTimeoutMs: deps.streamIdleTimeoutMs,
+          streamTotalTimeoutMs: deps.streamTotalTimeoutMs,
+        })
+      : null
   }
 
   private emit(event: AgentStreamEvent): void {
     this.deps.emitEvent?.(event)
+  }
+
+  private tryAcquireProjectLock(
+    projectId: string,
+    runId: string,
+    kind: ActiveRunKind,
+  ): { ok: true } | { ok: false; activeRunId: string; activeKind: ActiveRunKind } {
+    const existing = this.activeProjectRuns.get(projectId)
+    if (existing) {
+      return { ok: false, activeRunId: existing.runId, activeKind: existing.kind }
+    }
+    this.activeProjectRuns.set(projectId, { runId, kind })
+    this.runProjectIds.set(runId, projectId)
+    return { ok: true }
+  }
+
+  private releaseProjectLock(projectId: string, runId: string): void {
+    const existing = this.activeProjectRuns.get(projectId)
+    if (existing?.runId === runId) {
+      this.activeProjectRuns.delete(projectId)
+    }
+    this.runProjectIds.delete(runId)
+  }
+
+  private rejectProjectBusy(
+    runId: string,
+    activeRunId: string,
+    activeKind: ActiveRunKind,
+  ): AgentRunResult {
+    const message = `当前项目已有正在执行的任务（${activeKind}: ${activeRunId}），请等待完成或先取消后再发起新操作。`
+    const messageEn = `Project already has an active run (${activeKind}: ${activeRunId}); wait for completion or cancel it first.`
+    this.emit({
+      runId,
+      type: 'error',
+      errorCode: PROJECT_RUN_CONFLICT_CODE,
+      badge: 'BUSY',
+      message,
+      messageEn,
+    })
+    return {
+      runId,
+      code: PROJECT_RUN_CONFLICT_CODE,
+    }
   }
 
   private async collectKnownSecrets(): Promise<string[]> {
@@ -149,8 +226,16 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       this.deps.modelRouter.resetCooldown()
     }
     const runId = `run-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'brief')
+    if (!lock.ok) {
+      throw new Error(
+        `${PROJECT_RUN_CONFLICT_CODE}: Project ${params.projectId} already has an active run (${lock.activeRunId})`,
+      )
+    }
+
     const ready = await this.ensureModelConfigured('architect', runId)
     if (!ready) {
+      this.releaseProjectLock(params.projectId, runId)
       throw new Error(
         `${ERROR_CODES.MODEL_NOT_CONFIGURED}: No active Model Route configured or required API Key missing.`,
       )
@@ -192,6 +277,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       throw err
     } finally {
       this.activeControllers.delete(runId)
+      this.releaseProjectLock(params.projectId, runId)
     }
   }
 
@@ -201,19 +287,21 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     initialStage: AgentRunStage
     errorPrefixZh: string
     errorPrefixEn: string
-    retryPayload: AgentRunRetryPayload
+    retryPayload?: AgentRunRetryPayload
     task: (signal: AbortSignal, recorder: RunTraceRecorder) => Promise<void>
   }): AgentRunResult {
     const { runId, projectId, initialStage, errorPrefixZh, errorPrefixEn, retryPayload, task } = options
     const controller = new AbortController()
     this.activeControllers.set(runId, controller)
-    this.runRetryPayloads.set(runId, retryPayload)
-    if (this.runRetryPayloads.size > MAX_IN_MEMORY_RETRY_PAYLOADS) {
-      const oldestKey = this.runRetryPayloads.keys().next().value
-      if (oldestKey) this.runRetryPayloads.delete(oldestKey)
+    if (retryPayload) {
+      this.runRetryPayloads.set(runId, retryPayload)
+      if (this.runRetryPayloads.size > MAX_IN_MEMORY_RETRY_PAYLOADS) {
+        const oldestKey = this.runRetryPayloads.keys().next().value
+        if (oldestKey) this.runRetryPayloads.delete(oldestKey)
+      }
     }
     this.deps.onRunProjectBound?.(runId, projectId)
-    const lightweightRetryPayload = stripHeavyAttachmentData(retryPayload)
+    const lightweightRetryPayload = retryPayload ? stripHeavyAttachmentData(retryPayload) : undefined
 
     const recorder = new RunTraceRecorder({
       runId,
@@ -226,10 +314,19 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       try {
         await task(controller.signal, recorder)
       } catch (err) {
-        if (controller.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof ModelAdapterError && err.kind === 'aborted') ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
           return
         }
-        const secrets = await this.collectKnownSecrets()
+        let secrets: string[] = []
+        try {
+          secrets = await this.collectKnownSecrets()
+        } catch {
+          // ignore teardown errors reading secrets
+        }
         const diagnostics = buildStructuredDiagnostics({
           error: err,
           stage: recorder.getStage(),
@@ -247,7 +344,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
                 ...err.trace,
                 status: 'error' as const,
                 diagnostics,
-                retryPayload: lightweightRetryPayload,
+                ...(lightweightRetryPayload ? { retryPayload: lightweightRetryPayload } : {}),
                 thinking: sanitizeDiagnosticText(err.trace.thinking, secrets, 32_768),
               }
             : recorder.snapshot('error', { diagnostics, finished: true })
@@ -274,20 +371,23 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
           ]
         }
 
-        this.deps.workspaceStore.upsertRunTraceMessage(projectId, {
-          id: `trace-${runId}`,
-          runId,
-          role: 'phase',
-          text: msgZh,
-          textEn: msgEn,
-          steps: baseTrace.steps,
-          badge: 'ERROR',
-          errorCode: diagnostics.errorCode,
-          diagnostics,
-          runTrace: baseTrace,
-        })
-
-        logSanitizedBoundaryError('agent-runtime', diagnostics, this.deps.database)
+        try {
+          this.deps.workspaceStore.upsertRunTraceMessage(projectId, {
+            id: `trace-${runId}`,
+            runId,
+            role: 'phase',
+            text: msgZh,
+            textEn: msgEn,
+            steps: baseTrace.steps,
+            badge: 'ERROR',
+            errorCode: diagnostics.errorCode,
+            diagnostics,
+            runTrace: baseTrace,
+          })
+          logSanitizedBoundaryError('agent-runtime', diagnostics, this.deps.database)
+        } catch {
+          // ignore storage write errors if runtime is shutting down
+        }
 
         this.emit({
           runId,
@@ -305,6 +405,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
         })
       } finally {
         this.activeControllers.delete(runId)
+        this.releaseProjectLock(projectId, runId)
       }
     })()
 
@@ -316,8 +417,13 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       this.deps.modelRouter.resetCooldown()
     }
     const runId = `run-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'design_flow')
+    if (!lock.ok) {
+      return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
+    }
     const ready = await this.ensureModelConfigured('architect', runId)
     if (!ready) {
+      this.releaseProjectLock(params.projectId, runId)
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
 
@@ -374,6 +480,7 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
             projectId: params.projectId,
             brief: { ...brief, confirmed: true, fastSkip: true },
             prompt: params.prompt,
+            cdpAudit: params.cdpAudit,
             artifactEngine: params.artifactEngine ?? brief.artifactEngine,
             targetMode: params.targetMode,
             targetArtboardId: params.targetArtboardId,
@@ -381,6 +488,8 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
             recorder,
             signal,
           })
+        } else if (params.cdpAudit === false) {
+          this.briefCdpAuditOverrides.set(brief.id, false)
         }
       },
     })
@@ -391,8 +500,13 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       this.deps.modelRouter.resetCooldown()
     }
     const runId = `run-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'design_flow')
+    if (!lock.ok) {
+      return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
+    }
     const ready = await this.ensureModelConfigured('architect', runId)
     if (!ready) {
+      this.releaseProjectLock(params.projectId, runId)
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
 
@@ -427,12 +541,15 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       errorPrefixEn: 'Stage 2 generation failed',
       retryPayload,
       task: async (signal, recorder) => {
+        const cdpAuditOverride = this.briefCdpAuditOverrides.get(params.briefId)
+        this.briefCdpAuditOverrides.delete(params.briefId)
         await this.orchestrator.runStage2Generation({
           runId,
           projectId: params.projectId,
           accent: params.accent,
           direction: params.direction,
           variantCount: params.variantCount,
+          cdpAudit: cdpAuditOverride,
           artifactEngine: params.artifactEngine,
           controlValues: params.controlValues,
           targetMode: params.targetMode,
@@ -450,8 +567,13 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
       this.deps.modelRouter.resetCooldown()
     }
     const runId = `run-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'scoped_iteration')
+    if (!lock.ok) {
+      return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
+    }
     const ready = await this.ensureModelConfigured('fast', runId)
     if (!ready) {
+      this.releaseProjectLock(params.projectId, runId)
       return { runId, code: ERROR_CODES.MODEL_NOT_CONFIGURED }
     }
 
@@ -585,13 +707,207 @@ export class BuiltInAgentProvider implements IAgentExecutionProvider {
     return { ...result, cooldownCleared: true }
   }
 
+  private assertProjectArtboardExists(projectId: string, artboardId: string) {
+    const project = this.deps.workspaceStore.getProjectMeta(projectId)
+    if (!project) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
+    }
+    const entry = this.deps.workspaceStore
+      .listArtboards(projectId)
+      .find((item) => item.artboard.id === artboardId)
+    if (!entry) {
+      throw new Error(
+        `${ERROR_CODES.NOT_FOUND}: Artboard ${artboardId} not found in project ${projectId}`,
+      )
+    }
+    return entry
+  }
+
+  async runVisualAudit(params: AgentRunVisualAuditParams): Promise<AgentRunResult> {
+    const entry = this.assertProjectArtboardExists(params.projectId, params.artboardId)
+    if (!this.visualAuditService) {
+      throw new Error(`${ERROR_CODES.CDP_UNAVAILABLE}: CDP Engine is not available`)
+    }
+
+    const runId = `run-va-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'visual_audit')
+    if (!lock.ok) {
+      return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
+    }
+
+    const service = this.visualAuditService
+    return this.launchBackgroundRun({
+      runId,
+      projectId: params.projectId,
+      initialStage: 'visual_audit',
+      errorPrefixZh: 'Visual Audit 执行失败',
+      errorPrefixEn: 'Visual Audit failed',
+      task: async (signal, recorder) => {
+        recorder.emitPhase(
+          `正在对「${entry.artboard.title}」执行手动只读 Visual Audit...`,
+          `Running manual read-only Visual Audit on "${entry.artboard.titleEn}"...`,
+        )
+
+        const auditRes = await service.auditAndHealArtboard({
+          runId,
+          projectId: params.projectId,
+          artboardId: params.artboardId,
+          mode: 'manual_audit',
+          maxRounds: 0,
+          viewportPreset: params.viewportPreset ?? 'desktop',
+          recorder,
+          signal,
+        })
+
+        if (signal.aborted) {
+          return
+        }
+
+        const isWarn =
+          auditRes.summary.status === 'warn' ||
+          auditRes.summary.status === 'failed' ||
+          auditRes.summary.rolledBack
+        const finalBadge = isWarn ? 'WARN' : 'DONE'
+        const finalTrace = recorder.snapshot(isWarn ? 'warn' : 'complete', { finished: true })
+        const latestArtboards = this.deps.workspaceStore
+          .listArtboards(params.projectId)
+          .map((item) => item.artboard)
+
+        this.deps.workspaceStore.upsertRunTraceMessage(params.projectId, {
+          id: `phase-${runId}`,
+          runId,
+          role: 'phase',
+          text: auditRes.summary.summary,
+          textEn: auditRes.summary.summaryEn,
+          steps: finalTrace.steps,
+          badge: finalBadge,
+          runTrace: finalTrace,
+          visualAudit: auditRes.summary,
+          visualAudits: [auditRes.summary],
+        })
+
+        this.emit({
+          runId,
+          type: 'complete',
+          stage: 'visual_audit',
+          routeMeta: recorder.getRouteMeta(),
+          message: auditRes.summary.summary,
+          messageEn: auditRes.summary.summaryEn,
+          badge: finalBadge,
+          steps: finalTrace.steps,
+          progress: recorder.getProgress(),
+          trace: finalTrace,
+          artboards: latestArtboards,
+          activeArtboardId: params.artboardId,
+          visualAudit: auditRes.summary,
+          visualAudits: [auditRes.summary],
+        })
+      },
+    })
+  }
+
+  async runVisualSelfHeal(params: AgentRunVisualSelfHealParams): Promise<AgentRunResult> {
+    const entry = this.assertProjectArtboardExists(params.projectId, params.artboardId)
+    if (!this.visualAuditService) {
+      throw new Error(`${ERROR_CODES.CDP_UNAVAILABLE}: CDP Engine is not available`)
+    }
+
+    const runId = `run-vsh-${randomUUID().slice(0, 8)}`
+    const lock = this.tryAcquireProjectLock(params.projectId, runId, 'visual_self_heal')
+    if (!lock.ok) {
+      return this.rejectProjectBusy(runId, lock.activeRunId, lock.activeKind)
+    }
+
+    const prefRounds = this.deps.database.getPreferences().cdpAuditMaxRounds
+    const effectiveMaxRounds = Math.min(
+      CDP_AUDIT_MAX_ROUNDS_LIMIT,
+      Math.max(1, params.maxRounds ?? (prefRounds > 0 ? prefRounds : 1)),
+    )
+
+    const service = this.visualAuditService
+    return this.launchBackgroundRun({
+      runId,
+      projectId: params.projectId,
+      initialStage: 'visual_audit',
+      errorPrefixZh: 'Visual Self-Heal 执行失败',
+      errorPrefixEn: 'Visual Self-Heal failed',
+      task: async (signal, recorder) => {
+        recorder.emitPhase(
+          `正在复核「${entry.artboard.title}」最新磁盘源码并准备 Visual Self-Heal...`,
+          `Verifying latest source on disk for "${entry.artboard.titleEn}" before Visual Self-Heal...`,
+        )
+
+        const healRes = await service.auditAndHealArtboard({
+          runId,
+          projectId: params.projectId,
+          artboardId: params.artboardId,
+          mode: 'manual_self_heal',
+          maxRounds: effectiveMaxRounds,
+          viewportPreset: params.viewportPreset ?? 'desktop',
+          verifyLatestFirst: true,
+          recorder,
+          signal,
+        })
+
+        if (signal.aborted) {
+          return
+        }
+
+        const isWarn =
+          healRes.summary.status === 'warn' ||
+          healRes.summary.status === 'failed' ||
+          healRes.summary.rolledBack
+        const finalBadge = isWarn ? 'WARN' : 'DONE'
+        const finalTrace = recorder.snapshot(isWarn ? 'warn' : 'complete', { finished: true })
+        const latestArtboards = this.deps.workspaceStore
+          .listArtboards(params.projectId)
+          .map((item) => item.artboard)
+
+        this.deps.workspaceStore.upsertRunTraceMessage(params.projectId, {
+          id: `phase-${runId}`,
+          runId,
+          role: 'phase',
+          text: healRes.summary.summary,
+          textEn: healRes.summary.summaryEn,
+          steps: finalTrace.steps,
+          badge: finalBadge,
+          runTrace: finalTrace,
+          visualAudit: healRes.summary,
+          visualAudits: [healRes.summary],
+        })
+
+        this.emit({
+          runId,
+          type: 'complete',
+          stage: 'visual_audit',
+          routeMeta: recorder.getRouteMeta(),
+          message: healRes.summary.summary,
+          messageEn: healRes.summary.summaryEn,
+          badge: finalBadge,
+          steps: finalTrace.steps,
+          progress: recorder.getProgress(),
+          trace: finalTrace,
+          artboards: latestArtboards,
+          activeArtboardId: params.artboardId,
+          ...(healRes.healed && !healRes.rolledBack ? { iteratedArtboardId: params.artboardId } : {}),
+          visualAudit: healRes.summary,
+          visualAudits: [healRes.summary],
+        })
+      },
+    })
+  }
+
   cancelRun(runId: string): boolean {
     const cancelledPerms = this.deps.approvalManager.cancelRunPermissions(runId)
     const ctrl = this.activeControllers.get(runId)
-    if (!ctrl && cancelledPerms === 0) return false
+    const boundProjectId = this.runProjectIds.get(runId)
+    if (!ctrl && cancelledPerms === 0 && !boundProjectId) return false
     if (ctrl) {
       ctrl.abort()
       this.activeControllers.delete(runId)
+    }
+    if (boundProjectId) {
+      this.releaseProjectLock(boundProjectId, runId)
     }
     this.emit({
       runId,

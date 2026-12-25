@@ -1,4 +1,3 @@
-import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
   AgentRunVisualAuditInputSchema,
@@ -20,7 +19,7 @@ import { sanitizeDiagnosticText } from '../utils/diagnosticSanitizer'
 import { type AgentRunController, type ResolvedIpcDependencies, parseOrThrow } from './shared'
 
 export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunController {
-  const { ipcMain, workspaceStore, database, secretStore, previewServer } = deps
+  const { ipcMain, workspaceStore, database, secretStore, previewServer, cdpEngine } = deps
   const runProjectMap = new Map<string, string>()
   let currentActiveRunId: string | undefined
 
@@ -95,6 +94,7 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     previewServer,
     modelRouter,
     approvalManager,
+    cdpEngine,
     userDataPath: deps.userDataPath,
     bundledSkillsDir: deps.bundledSkillsDir,
     env: deps.env,
@@ -193,19 +193,7 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   ipcMain.handle(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, async (_e, raw) => {
     try {
       const input = parseOrThrow(AgentRunVisualAuditInputSchema, raw)
-      if (typeof provider.runVisualAudit === 'function') {
-        return await provider.runVisualAudit(input)
-      }
-      const artboards = workspaceStore.listArtboards(input.projectId)
-      if (!artboards.some((item) => item.artboard.id === input.artboardId)) {
-        throw new Error(
-          `${ERROR_CODES.NOT_FOUND}: Artboard ${input.artboardId} not found in project ${input.projectId}`,
-        )
-      }
-      return {
-        runId: `visual-audit-pending-${input.artboardId}`,
-        code: ERROR_CODES.PHASE_NOT_IMPLEMENTED,
-      }
+      return await provider.runVisualAudit(input)
     } catch (err) {
       logIpcFailure(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, err)
       throw err
@@ -215,19 +203,7 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   ipcMain.handle(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, async (_e, raw) => {
     try {
       const input = parseOrThrow(AgentRunVisualSelfHealInputSchema, raw)
-      if (typeof provider.runVisualSelfHeal === 'function') {
-        return await provider.runVisualSelfHeal(input)
-      }
-      const artboards = workspaceStore.listArtboards(input.projectId)
-      if (!artboards.some((item) => item.artboard.id === input.artboardId)) {
-        throw new Error(
-          `${ERROR_CODES.NOT_FOUND}: Artboard ${input.artboardId} not found in project ${input.projectId}`,
-        )
-      }
-      return {
-        runId: `visual-self-heal-pending-${input.artboardId}`,
-        code: ERROR_CODES.PHASE_NOT_IMPLEMENTED,
-      }
+      return await provider.runVisualSelfHeal(input)
     } catch (err) {
       logIpcFailure(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, err)
       throw err
