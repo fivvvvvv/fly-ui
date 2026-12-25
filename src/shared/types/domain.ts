@@ -438,12 +438,132 @@ export interface DesignBriefDraft {
   targetLoc?: string | null
 }
 
+export type AgentPhaseStepStatus = 'pending' | 'running' | 'done' | 'warn' | 'error'
+
+export type AgentPhaseStepKind = 'phase' | 'tool' | 'preflight' | 'retry' | 'system'
+
 export interface AgentPhaseStep {
   id: string
   title: string
   titleEn?: string
   durationLabel: string
-  status: 'pending' | 'running' | 'done' | 'warn'
+  status: AgentPhaseStepStatus
+  kind?: AgentPhaseStepKind
+  detail?: string
+  detailEn?: string
+  startedAt?: string
+  finishedAt?: string
+}
+
+export type AgentRunStage =
+  | 'idle'
+  | 'stage1_brief'
+  | 'stage2_generate'
+  | 'scoped_iteration'
+  | 'vision_analysis'
+  | 'preflight'
+  | 'committing'
+
+export interface AgentRunRouteMeta {
+  routeId?: string
+  roleSlot?: ModelRoleSlot
+  provider?: ModelProviderId
+  label?: string
+  modelName?: string
+}
+
+export interface AgentRunProgressMetrics {
+  step?: number
+  textBytes: number
+  toolBytes: number
+  thinkingBytes: number
+  activeFiles?: string[]
+  preflightRetries?: number
+  stagedCount?: number
+  requestedCount?: number
+}
+
+export type AgentRunFinishReason =
+  | 'stop'
+  | 'tool_calls'
+  | 'length'
+  | 'safety'
+  | 'content_filter'
+  | 'unknown'
+
+export interface AgentRunDiagnostics {
+  provider?: ModelProviderId
+  modelName?: string
+  routeId?: string
+  routeLabel?: string
+  roleSlot?: ModelRoleSlot
+  stage: AgentRunStage
+  errorCode?: string
+  errorKind?: string
+  httpStatus?: number
+  finishReason?: AgentRunFinishReason
+  stepsExecuted?: number
+  toolCalls?: string[]
+  rawExcerpt?: string
+  summary: string
+  summaryEn: string
+  retryable?: boolean
+  cooldownCleared?: boolean
+  occurredAt: string
+}
+
+export interface AgentRunRetryPayload {
+  kind: 'send_prompt' | 'confirm_brief' | 'scoped_edit'
+  projectId: string
+  prompt?: string
+  attachmentLabels?: string[]
+  attachments?: PromptAttachmentInput[]
+  cdpAudit?: boolean
+  fastSkip?: boolean
+  artifactEngine?: ArtifactEngineChoice
+  targetMode?: 'new' | 'iterate'
+  targetArtboardId?: string
+  targetLoc?: string
+  briefId?: string
+  accent?: string
+  direction?: string
+  variantCount?: 1 | 2 | 3
+  controlValues?: Record<string, unknown>
+  artboardId?: string
+  loc?: string
+  locs?: string[]
+  regionSummary?: RegionSelectionSummary
+  instruction?: string
+}
+
+export type AgentRunTraceStatus =
+  | 'running'
+  | 'awaiting_brief'
+  | 'awaiting_permission'
+  | 'complete'
+  | 'warn'
+  | 'error'
+  | 'cancelled'
+
+export interface AgentRunTrace {
+  runId: string
+  status: AgentRunTraceStatus
+  stage: AgentRunStage
+  routeMeta?: AgentRunRouteMeta
+  thinking: string
+  thinkingTruncated?: boolean
+  thinkingBytes: number
+  thinkingStartedAt?: string
+  thinkingFinishedAt?: string
+  hasNativeThinking?: boolean
+  steps: AgentPhaseStep[]
+  progress?: AgentRunProgressMetrics
+  startedAt: string
+  finishedAt?: string
+  durationMs?: number
+  diagnostics?: AgentRunDiagnostics
+  brief?: DesignBriefDraft
+  retryPayload?: AgentRunRetryPayload
 }
 
 export interface AgentStreamFailoverMeta {
@@ -491,6 +611,7 @@ export interface PythonRuntimeProgress {
 
 export interface AgentSessionMessage {
   id: string
+  runId?: string
   role: 'user' | 'phase' | 'system' | 'failover' | 'permission' | 'missing_key'
   text: string
   textEn?: string
@@ -506,6 +627,9 @@ export interface AgentSessionMessage {
     decision?: PermissionDecision
   }
   errorCode?: string
+  diagnostics?: AgentRunDiagnostics
+  runTrace?: AgentRunTrace
+  brief?: DesignBriefDraft
   createdAt: string
 }
 
@@ -522,6 +646,8 @@ export interface AgentStreamEvent {
   runId: string
   type:
     | 'phase'
+    | 'thinking_delta'
+    | 'trace_update'
     | 'brief'
     | 'complete'
     | 'error'
@@ -530,6 +656,13 @@ export interface AgentStreamEvent {
     | 'permission_request'
     | 'runtime_progress'
     | 'missing_key'
+  stage?: AgentRunStage
+  routeMeta?: AgentRunRouteMeta
+  thinkingDelta?: string
+  thinkingBytes?: number
+  progress?: AgentRunProgressMetrics
+  trace?: AgentRunTrace
+  diagnostics?: AgentRunDiagnostics
   message: string
   messageEn?: string
   errorCode?: string
@@ -585,6 +718,7 @@ export interface AppPreferences {
   companionSpecies: CompanionSpecies
   cdpAuditEnabled: boolean
   trustMode: boolean
+  fastSkip?: boolean
   pythonMirrorUrl?: string
 }
 
@@ -645,6 +779,25 @@ export type ParentToIframeMessage =
   | { type: 'FLY_CLEAR_SELECTION' }
   | { type: 'FLY_SELECT_LOC'; loc: string }
 
+export type PreviewRuntimeErrorKind =
+  | 'compile'
+  | 'css'
+  | 'react'
+  | 'runtime'
+  | 'unhandledrejection'
+
+export interface PreviewRuntimeErrorPayload {
+  artboardId: string
+  kind: PreviewRuntimeErrorKind
+  message: string
+  stack?: string
+  componentStack?: string
+  sourceFile?: string
+  line?: number
+  column?: number
+  timestamp: number
+}
+
 export type IframeToParentMessage =
   | { type: 'FLY_IFRAME_READY'; artboardId: string; loadedAt: number }
   | { type: 'FLY_ELEMENT_SELECTED'; element: SelectedElementInfo }
@@ -677,3 +830,6 @@ export type IframeToParentMessage =
       shiftKey: boolean
     }
   | { type: 'FLY_SPACE_KEY'; pressed: boolean }
+  | { type: 'FLY_RUNTIME_ERROR'; error: PreviewRuntimeErrorPayload }
+  | { type: 'FLY_FIX_RUNTIME_ERROR'; error: PreviewRuntimeErrorPayload }
+  | { type: 'FLY_RETRY_PREVIEW'; artboardId: string }

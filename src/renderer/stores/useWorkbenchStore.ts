@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import type { CompanionMood, WorkbenchLayout } from '@shared/constants/workbench'
 
 export type InspectorTab = 'style' | 'tokens' | 'code'
+export type FlowAlertTone = 'none' | 'info' | 'warn' | 'error'
+export type FlowFocusTarget = 'latest' | 'brief' | 'permission'
 
 interface WorkbenchState {
   layout: WorkbenchLayout
@@ -22,11 +24,24 @@ interface WorkbenchState {
   companionMood: CompanionMood
   companionBubble: string
   skipNextAutoFit: boolean
+  flowScrollRequestSeq: number
+  focusedRunId: string | null
+  flowFocusTarget: FlowFocusTarget
+  hasUnreadFlowAlert: boolean
+  unreadAlertTone: FlowAlertTone
 
   setLayout: (layout: WorkbenchLayout, opts?: { skipAutoFit?: boolean }) => void
   consumeSkipNextAutoFit: () => boolean
   toggleLeftPanel: () => void
   setLeftDrawerOpen: (open: boolean) => void
+  setSplitLeftOpen: (open: boolean) => void
+  revealFlowPanel: (opts?: {
+    focusRunId?: string | null
+    focusTarget?: FlowFocusTarget
+    alertTone?: FlowAlertTone
+  }) => void
+  markFlowAlert: (tone: FlowAlertTone) => void
+  clearFlowAlert: () => void
   setRightInspectorOpen: (open: boolean) => void
   setInspectorTab: (tab: InspectorTab) => void
   setSplitLeftWidth: (width: number) => void
@@ -65,6 +80,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   companionMood: 'idle',
   companionBubble: '',
   skipNextAutoFit: false,
+  flowScrollRequestSeq: 0,
+  focusedRunId: null,
+  flowFocusTarget: 'latest',
+  hasUnreadFlowAlert: false,
+  unreadAlertTone: 'none',
 
   setLayout: (layout, opts) => {
     set({
@@ -85,13 +105,58 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   toggleLeftPanel: () => {
     const { layout, leftDrawerOpen, splitLeftOpen } = get()
     if (layout === 'dock') {
-      set({ leftDrawerOpen: !leftDrawerOpen })
+      const next = !leftDrawerOpen
+      set({
+        leftDrawerOpen: next,
+        ...(next ? { hasUnreadFlowAlert: false, unreadAlertTone: 'none' as const } : {}),
+      })
     } else if (layout === 'split') {
-      set({ splitLeftOpen: !splitLeftOpen })
+      const next = !splitLeftOpen
+      set({
+        splitLeftOpen: next,
+        ...(next ? { hasUnreadFlowAlert: false, unreadAlertTone: 'none' as const } : {}),
+      })
     }
   },
 
-  setLeftDrawerOpen: (open) => set({ leftDrawerOpen: open }),
+  setLeftDrawerOpen: (open) =>
+    set({
+      leftDrawerOpen: open,
+      ...(open ? { hasUnreadFlowAlert: false, unreadAlertTone: 'none' as const } : {}),
+    }),
+
+  setSplitLeftOpen: (open) =>
+    set({
+      splitLeftOpen: open,
+      ...(open ? { hasUnreadFlowAlert: false, unreadAlertTone: 'none' as const } : {}),
+    }),
+
+  revealFlowPanel: (opts) =>
+    set((s) => ({
+      leftDrawerOpen: s.layout === 'dock' ? true : s.leftDrawerOpen,
+      splitLeftOpen: s.layout === 'split' ? true : s.splitLeftOpen,
+      flowScrollRequestSeq: s.flowScrollRequestSeq + 1,
+      focusedRunId: opts?.focusRunId ?? null,
+      flowFocusTarget: opts?.focusTarget ?? 'latest',
+      hasUnreadFlowAlert: false,
+      unreadAlertTone: 'none',
+    })),
+
+  markFlowAlert: (tone) =>
+    set((s) => {
+      const panelVisible =
+        s.layout === 'focus' ||
+        (s.layout === 'dock' && s.leftDrawerOpen) ||
+        (s.layout === 'split' && s.splitLeftOpen)
+      if (panelVisible || tone === 'none') return s
+      return {
+        hasUnreadFlowAlert: true,
+        unreadAlertTone: tone,
+      }
+    }),
+
+  clearFlowAlert: () => set({ hasUnreadFlowAlert: false, unreadAlertTone: 'none' }),
+
   setRightInspectorOpen: (open) => set({ rightInspectorOpen: open }),
   setInspectorTab: (tab) => set({ inspectorTab: tab }),
 

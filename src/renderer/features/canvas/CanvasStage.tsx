@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
+import { AlertTriangle, Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
-import type { Artboard, IframeToParentMessage } from '@shared/types/domain'
+import type { Artboard, IframeToParentMessage, PreviewRuntimeErrorPayload } from '@shared/types/domain'
 import { summarizeSelectedLocs } from '@shared/utils/marqueeSelection'
 import { buildApplyTokensPayload } from '@shared/utils/workbenchMath'
+import {
+  computeExpectedSkeletonCount,
+  deriveComposerProgressText,
+} from '../../utils/runObservability'
 import type { ShortcutKeyLike } from '../../utils/shortcuts'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useCanvasStore } from '../../stores/useCanvasStore'
@@ -20,6 +24,7 @@ import {
   postToArtboardIframe,
   registerArtboardIframe,
 } from './iframeRegistry'
+import { dispatchRuntimeErrorFix } from './runtimeErrorFix'
 import { buildVariantTreeLinks } from './variantTreeGeometry'
 
 interface ArtboardCardShellProps {
@@ -144,6 +149,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const reloadRepoDevPreview = useProjectStore((s) => s.reloadRepoDevPreview)
 
   const zoom = useCanvasStore((s) => s.zoom)
+  const isGenerating = useAgentStore((s) => s.isGenerating)
+  const activeRunTrace = useAgentStore((s) => s.activeRunTrace)
+  const activeTargetMode = useAgentStore((s) => s.activeTargetMode)
+  const expectedVariantCount = useAgentStore((s) => s.expectedVariantCount)
+  const liveStatusMessage = useAgentStore((s) => s.liveStatusMessage)
+  const liveStatusMessageEn = useAgentStore((s) => s.liveStatusMessageEn)
+  const briefDraft = useAgentStore((s) => s.briefDraft)
   const panX = useCanvasStore((s) => s.panX)
   const panY = useCanvasStore((s) => s.panY)
   const viewportPreset = useCanvasStore((s) => s.viewportPreset)
@@ -182,6 +194,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [inlinePrompt, setInlinePrompt] = useState('')
   const [marqueePrompt, setMarqueePrompt] = useState('')
   const [hoveredArtboardId, setHoveredArtboardId] = useState<string | null>(null)
+  const [runtimeErrors, setRuntimeErrors] = useState<Record<string, PreviewRuntimeErrorPayload>>({})
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
   const dragArtboardRef = useRef<{
     id: string
@@ -256,6 +269,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => vp.removeEventListener('wheel', onNativeWheel)
   }, [processWheelGesture, stageViewportRef])
 
+  const handleFixRuntimeError = useCallback(
+    async (artboardId: string, errorPayload: PreviewRuntimeErrorPayload) => {
+      const projState = useProjectStore.getState()
+      const proj = projState.currentProject
+      if (!proj) return
+      const targetAb = projState.artboards.find((a) => a.id === artboardId)
+      const res = await dispatchRuntimeErrorFix({
+        projectId: proj.id,
+        artboardId,
+        artifactTier: targetAb?.artifactTier,
+        error: errorPayload,
+      })
+      if (!res.code) {
+        setRuntimeErrors((prev) => {
+          if (!(artboardId in prev)) return prev
+          const next = { ...prev }
+          delete next[artboardId]
+          return next
+        })
+        showToast(
+          isZh
+            ? '已携带错误栈启动 AI 定点修复（自动留存前置 Snapshot）'
+            : 'Started AI scoped fix with captured error stack (pre-edit Snapshot preserved)',
+        )
+      }
+    },
+    [isZh, showToast],
+  )
+
   // Listen for postMessage events ONLY from registered isolated Artboard iframes
   useEffect(() => {
     const onMessage = (ev: MessageEvent<IframeToParentMessage>) => {
@@ -268,6 +310,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (!data || typeof data !== 'object' || !('type' in data)) return
 
       if (data.type === 'FLY_IFRAME_READY') {
+        setRuntimeErrors((prev) => {
+          if (!(matchedArtboardId in prev)) return prev
+          const next = { ...prev }
+          delete next[matchedArtboardId]
+          return next
+        })
         const proj = useProjectStore.getState().currentProject
         if (proj) {
           postToArtboardIframe(matchedArtboardId, {
@@ -339,6 +387,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         setSpacePressed(data.pressed)
       } else if (data.type === 'FLY_SHORTCUT') {
         onShortcutFromIframe(data)
+      } else if (data.type === 'FLY_RUNTIME_ERROR') {
+        const normalizedErr: PreviewRuntimeErrorPayload = {
+          ...data.error,
+          artboardId: matchedArtboardId,
+        }
+        setRuntimeErrors((prev) => ({ ...prev, [matchedArtboardId]: normalizedErr }))
+        const briefMsg = normalizedErr.message.replace(/\s+/g, ' ').slice(0, 100)
+        showToast(
+          isZh ? `预览捕获报错：${briefMsg}` : `Preview error captured: ${briefMsg}`,
+        )
+      } else if (data.type === 'FLY_FIX_RUNTIME_ERROR') {
+        void handleFixRuntimeError(matchedArtboardId, {
+          ...data.error,
+          artboardId: matchedArtboardId,
+        })
+      } else if (data.type === 'FLY_RETRY_PREVIEW') {
+        setRuntimeErrors((prev) => {
+          if (!(matchedArtboardId in prev)) return prev
+          const next = { ...prev }
+          delete next[matchedArtboardId]
+          return next
+        })
       }
     }
 
@@ -346,6 +416,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => window.removeEventListener('message', onMessage)
   }, [
     exitInteractMode,
+    handleFixRuntimeError,
+    isZh,
     onShortcutFromIframe,
     processWheelGesture,
     setActiveArtboardId,
@@ -514,6 +586,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
   }
 
+  const skeletonCount = computeExpectedSkeletonCount({
+    isGenerating,
+    activeTargetMode,
+    expectedVariantCount,
+    activeRunTrace,
+    briefDraft,
+  })
+  const skeletonProgressText = deriveComposerProgressText(
+    activeRunTrace,
+    isZh ? liveStatusMessage : liveStatusMessageEn || liveStatusMessage,
+    i18n.language,
+  )
+  const skeletonStartX =
+    artboards.length > 0
+      ? Math.max(...artboards.map((a) => a.x + vpSpec.width)) + 72
+      : 64
+  const skeletonStartY = artboards.length > 0 ? Math.min(...artboards.map((a) => a.y)) : 40
+
   return (
     <main
       ref={stageViewportRef as React.RefObject<HTMLElement>}
@@ -545,7 +635,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
       )}
 
-      {artboards.length === 0 && !repoBaselineRunning && (
+      {artboards.length === 0 && !repoBaselineRunning && skeletonCount === 0 && (
         <div className="stage-empty-state" data-testid="canvas-empty-state">
           <div className="stage-empty-card">
             <Sparkles size={16} style={{ color: 'var(--text-muted)' }} />
@@ -659,12 +749,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               }
               toolbarButtons={
                 <>
-                  {tier === 'app-runtime' && (
+                  {runtimeErrors[ab.id] && (
+                    <button
+                      type="button"
+                      className="ab-btn"
+                      style={{ color: 'var(--status-danger)', borderColor: 'var(--status-danger)' }}
+                      title={runtimeErrors[ab.id].message}
+                      onClick={() => {
+                        void handleFixRuntimeError(ab.id, runtimeErrors[ab.id])
+                      }}
+                      data-testid={`fix-runtime-error-btn-${ab.id}`}
+                    >
+                      <AlertTriangle size={10} />
+                      <span>{t('btn_fix_with_ai')}</span>
+                    </button>
+                  )}
+                  {(tier === 'app-runtime' || Boolean(runtimeErrors[ab.id])) && (
                     <button
                       type="button"
                       className="ab-btn"
                       title={t('title_reload_preview')}
                       onClick={() => {
+                        setRuntimeErrors((prev) => {
+                          if (!(ab.id in prev)) return prev
+                          const next = { ...prev }
+                          delete next[ab.id]
+                          return next
+                        })
                         reloadArtboardPreview(ab.id)
                         showToast(t('toast_preview_reloaded', { name: abTitle }))
                       }}
@@ -727,6 +838,47 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             />
           )
         })}
+
+        {skeletonCount > 0 &&
+          Array.from({ length: skeletonCount }).map((_, idx) => (
+            <section
+              key={`skeleton-${idx}`}
+              className="artboard-node artboard-skeleton-card"
+              style={{
+                left: skeletonStartX + idx * (vpSpec.width + 72),
+                top: skeletonStartY,
+              }}
+              data-testid="canvas-generating-skeleton"
+              data-skeleton-index={idx}
+            >
+              <div className="artboard-chrome">
+                <div className="artboard-meta">
+                  <span style={{ color: 'var(--accent)' }}>
+                    {t('canvas_skeleton_title', { index: idx + 1 })}
+                  </span>
+                  <span className="artboard-tier-badge">LIVE</span>
+                  <span className="artboard-dim tabular">
+                    {vpSpec.width} × {vpSpec.height}
+                  </span>
+                </div>
+              </div>
+              <div
+                className="artboard-frame artboard-skeleton-frame"
+                style={{ width: vpSpec.width, height: vpSpec.height }}
+              >
+                <div className="skeleton-pulse-bar wide" />
+                <div className="skeleton-pulse-bar medium" />
+                <div className="skeleton-pulse-grid">
+                  <div className="skeleton-pulse-block" />
+                  <div className="skeleton-pulse-block" />
+                </div>
+                <div className="skeleton-pulse-status">
+                  <Sparkles size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  <span>{skeletonProgressText || t('canvas_skeleton_subtitle')}</span>
+                </div>
+              </div>
+            </section>
+          ))}
 
         {repoBaselineRunning && repoDevStatus?.proxyPath && (
           <ArtboardCardShell
@@ -852,7 +1004,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault()
-                      handleRunInlineAi().catch(() => {})
+                      void handleRunInlineAi()
                     } else if (e.key === 'Escape') {
                       e.preventDefault()
                       e.stopPropagation()
@@ -865,7 +1017,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   className="accent-btn"
                   data-testid="inline-ai-run-btn"
                   style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                  onClick={() => handleRunInlineAi().catch(() => {})}
+                  onClick={() => {
+                    void handleRunInlineAi()
+                  }}
                 >
                   {t('btn_run')}
                 </button>
@@ -918,7 +1072,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault()
-                    handleRunMarqueeAi().catch(() => {})
+                    void handleRunMarqueeAi()
                   } else if (e.key === 'Escape') {
                     e.preventDefault()
                     handleCancelMarquee()
@@ -930,7 +1084,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 type="button"
                 className="accent-btn"
                 style={{ height: 24, padding: '0 9px', fontSize: 11, flexShrink: 0 }}
-                onClick={() => handleRunMarqueeAi().catch(() => {})}
+                onClick={() => {
+                  void handleRunMarqueeAi()
+                }}
                 data-testid="marquee-ai-run-btn"
               >
                 {t('btn_run')}

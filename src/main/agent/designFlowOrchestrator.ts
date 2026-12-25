@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ERROR_CODES, type ModelRoleSlot } from '@shared/constants/workbench'
 import type {
-  AgentPhaseStep,
+  AgentRunStage,
   AgentStreamEvent,
   ArtifactEngineChoice,
   ArtifactTier,
@@ -21,7 +21,11 @@ import {
   validateArtboardSourceSyntax,
 } from '../ast/scopedSourcePatcher'
 import { resolveConfinedArtboardSourceFile } from '../ast/sourceContextReader'
-import { ModelAdapterError } from '../model/llmAdapter'
+import {
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  DEFAULT_STREAM_TOTAL_TIMEOUT_MS,
+  ModelAdapterError,
+} from '../model/llmAdapter'
 import type { ModelRouter } from '../model/modelRouter'
 import type { LlmContentPart } from '../model/types'
 import { syncPreviewForProject } from '../preview/previewSync'
@@ -44,6 +48,12 @@ import {
 import { sanitizeSelfContainedHtml, sanitizeSourceAssetReferences } from './htmlSanitizer'
 import { type ReActToolHandler, runBoundedReActLoop } from './reactLoop'
 import {
+  AgentStageError,
+  buildStructuredDiagnostics,
+  sanitizeDiagnosticText,
+} from './runDiagnostics'
+import { RunTraceRecorder } from './runTraceRecorder'
+import {
   DesignBriefDraftSchema,
   extractJsonFromLlmText,
   GENERIC_FALLBACK_QUICK_CONTROLS,
@@ -61,6 +71,8 @@ export interface DesignFlowOrchestratorDeps {
   userDataPath: string
   bundledSkillsDir?: string
   env?: NodeJS.ProcessEnv
+  streamIdleTimeoutMs?: number
+  streamTotalTimeoutMs?: number
   emitEvent: (event: AgentStreamEvent) => void
 }
 
@@ -78,6 +90,7 @@ export interface Stage1RunParams {
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
+  recorder?: RunTraceRecorder
   signal: AbortSignal
 }
 
@@ -96,6 +109,7 @@ export interface Stage2RunParams {
   targetLoc?: string
   targetLocs?: string[]
   regionSummary?: RegionSelectionSummary
+  recorder?: RunTraceRecorder
   signal: AbortSignal
 }
 
@@ -440,6 +454,15 @@ export class DesignFlowOrchestrator {
   }
 
   async runStage1Brief(params: Stage1RunParams): Promise<DesignBriefDraft> {
+    const recorder =
+      params.recorder ??
+      new RunTraceRecorder({
+        runId: params.runId,
+        stage: 'stage1_brief',
+        emit: this.deps.emitEvent,
+      })
+    recorder.setStage('stage1_brief')
+
     const project = this.deps.workspaceStore.getProjectMeta(params.projectId)
     if (!project) {
       throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${params.projectId} not found`)
@@ -457,203 +480,405 @@ export class DesignFlowOrchestrator {
         ? (skillDefaults.paletteName ?? project.tokens.paletteName)
         : project.tokens.paletteName
 
-    const steps: AgentPhaseStep[] = [
-      {
-        id: 'stage1-context',
-        title: `装载 Design Skill「${skill?.summary.name ?? skillSlug}」与 Project Tokens（${tokenMode === 'reset' ? '待重置新基底' : '继承当前风格'}）`,
-        titleEn: `Loaded Design Skill "${skill?.summary.name ?? skillSlug}" & Project Tokens (${tokenMode === 'reset' ? 'pending skill reset' : 'inherited'})`,
-        durationLabel: '0.1s',
-        status: 'done',
-      },
-      {
-        id: 'stage1-plan',
-        title: '正在执行有界 ReAct 工具检索并规划 Design Brief...',
-        titleEn: 'Running bounded ReAct tool lookup & drafting Design Brief...',
-        durationLabel: '...',
-        status: 'running',
-      },
-    ]
-
-    this.deps.emitEvent({
-      runId: params.runId,
-      type: 'phase',
-      message: '阶段一：正在结合 Design Skill 知识库规划 Design Brief...',
-      messageEn: 'Stage 1: Planning Design Brief with active Design Skill knowledge...',
-      steps,
+    recorder.upsertStep({
+      id: 'stage1-context',
+      title: `装载 Design Skill「${skill?.summary.name ?? skillSlug}」与 Project Tokens（${tokenMode === 'reset' ? '待重置新基底' : '继承当前风格'}）`,
+      titleEn: `Loaded Design Skill "${skill?.summary.name ?? skillSlug}" & Project Tokens (${tokenMode === 'reset' ? 'pending skill reset' : 'inherited'})`,
+      durationLabel: '0.1s',
+      status: 'done',
+      kind: 'phase',
+    })
+    recorder.upsertStep({
+      id: 'stage1-plan',
+      title: '正在执行有界 ReAct 工具检索并规划 Design Brief...',
+      titleEn: 'Running bounded ReAct tool lookup & drafting Design Brief...',
+      durationLabel: '...',
+      status: 'running',
+      kind: 'phase',
     })
 
-    const visionSummary = await this.analyzeReferenceImages({
-      runId: params.runId,
-      prompt: params.prompt,
-      attachments: params.attachments,
-      signal: params.signal,
-    })
+    recorder.emitPhase(
+      '阶段一：正在结合 Design Skill 知识库规划 Design Brief...',
+      'Stage 1: Planning Design Brief with active Design Skill knowledge...',
+    )
 
-    const tools = this.createReadAndSearchTools({
-      runId: params.runId,
-      project,
-      skill,
-      signal: params.signal,
-    })
+    let stage1StepsExecuted: number | undefined
+    let stage1ToolCalls: string[] = []
+    let stage1FinishReason: 'stop' | 'tool_calls' | 'length' | 'safety' | 'content_filter' | 'unknown' =
+      'unknown'
+    let stage1RawExcerpt: string | undefined
 
-    const tokenContextBlock =
-      tokenMode === 'reset'
-        ? `Token Mode: RESET TO NEW SKILL DEFAULTS (Project switched Design Skill with inheritTokens=false). Recommended default tokens: ${JSON.stringify(skillDefaults)}. Do NOT reuse old accent ${project.tokens.accent}.`
-        : `Token Mode: INHERIT CURRENT PROJECT TOKENS. Current .fly-ui/tokens.json: ${JSON.stringify(project.tokens)}.`
+    try {
+      const visionSummary = await this.analyzeReferenceImages({
+        runId: params.runId,
+        prompt: params.prompt,
+        attachments: params.attachments,
+        signal: params.signal,
+      })
 
-    const quickControls =
-      skill?.preset?.quickControls && skill.preset.quickControls.length > 0
-        ? skill.preset.quickControls
-        : GENERIC_FALLBACK_QUICK_CONTROLS
+      const tools = this.createReadAndSearchTools({
+        runId: params.runId,
+        project,
+        skill,
+        signal: params.signal,
+      })
 
-    const inlineSkillExcerpt = skill?.document.body
-      ? `Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md):\n${skill.document.body.slice(0, 3500)}`
-      : ''
+      const tokenContextBlock =
+        tokenMode === 'reset'
+          ? `Token Mode: RESET TO NEW SKILL DEFAULTS (Project switched Design Skill with inheritTokens=false). Recommended default tokens: ${JSON.stringify(skillDefaults)}. Do NOT reuse old accent ${project.tokens.accent}.`
+          : `Token Mode: INHERIT CURRENT PROJECT TOKENS. Current .fly-ui/tokens.json: ${JSON.stringify(project.tokens)}.`
 
-    const systemPrompt = [
-      `You are Fly-UI Stage 1 Design Brief Planner for Design Skill "${skillSlug}".`,
-      skill ? `Skill Description: ${skill.document.frontmatter.description}` : '',
-      inlineSkillExcerpt,
-      tokenContextBlock,
-      visionSummary ? `Reference Image Visual Analysis: ${visionSummary}` : '',
-      `Available Quick Controls Schema: ${JSON.stringify(quickControls)}`,
-      `Target Mode: ${params.targetMode ?? 'new'}${params.targetArtboardId ? ` (artboard=${params.targetArtboardId})` : ''}${params.targetLoc ? ` (loc=${params.targetLoc})` : ''}.`,
-      'Return ONLY valid JSON immediately (only call tools if you need extra reference files or CSV knowledge lookup). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3, "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
-      'Default Engine Rule: For normal web apps, dashboards, landing pages, admin consoles, tools, and interactive UI requests, set "artifactEngine": "app-runtime" (standalone React 19 + Tailwind CSS v4 + lucide-react project). ONLY set "static" when the user explicitly asks for a single-file static HTML/SVG page, or "auto" for non-web native code (SwiftUI, Flutter, Kotlin) or pure Markdown specs.',
-    ]
-      .filter(Boolean)
-      .join('\n')
+      const quickControls =
+        skill?.preset?.quickControls && skill.preset.quickControls.length > 0
+          ? skill.preset.quickControls
+          : GENERIC_FALLBACK_QUICK_CONTROLS
 
-    const textAttachments = (params.attachments ?? [])
-      .filter((a) => a.kind !== 'image' && a.content)
-      .map((a) => `[Attachment: ${a.label}]\n${a.content}`)
-      .join('\n\n')
-    const userPrompt = [params.prompt, textAttachments].filter(Boolean).join('\n\n')
+      const inlineSkillExcerpt = skill?.document.body
+        ? `Active SKILL.md Guidance (already loaded — no need to re-read SKILL.md):\n${skill.document.body.slice(0, 3500)}`
+        : ''
 
-    const reactResult = await runBoundedReActLoop({
-      modelRouter: this.deps.modelRouter,
-      roleSlot: 'architect',
-      systemPrompt,
-      initialMessages: [{ role: 'user', content: userPrompt }],
-      tools,
-      maxSteps: 6,
-      stepTimeoutMs: 60_000,
-      signal: params.signal,
-    })
+      const systemPrompt = [
+        `You are Fly-UI Stage 1 Design Brief Planner for Design Skill "${skillSlug}".`,
+        skill ? `Skill Description: ${skill.document.frontmatter.description}` : '',
+        inlineSkillExcerpt,
+        tokenContextBlock,
+        visionSummary ? `Reference Image Visual Analysis: ${visionSummary}` : '',
+        `Available Quick Controls Schema: ${JSON.stringify(quickControls)}`,
+        `Target Mode: ${params.targetMode ?? 'new'}${params.targetArtboardId ? ` (artboard=${params.targetArtboardId})` : ''}${params.targetLoc ? ` (loc=${params.targetLoc})` : ''}.`,
+        'Return ONLY valid JSON immediately (only call tools if you need extra reference files or CSV knowledge lookup). JSON shape: { "title": string, "titleEn": string, "summary": string, "summaryEn": string, "accent": "#RRGGBB", "paletteName": string, "direction": string, "variantCount": 1|2|3 (default 1 unless user explicitly requests multiple variants), "artifactEngine": "app-runtime"|"static"|"auto", "controlValues": object, "knowledgeNotes": string[] }.',
+        'Default Engine Rule: For normal web apps, dashboards, landing pages, admin consoles, tools, and interactive UI requests, set "artifactEngine": "app-runtime" (standalone React 19 + Tailwind CSS v4 + lucide-react project). ONLY set "static" when the user explicitly asks for a single-file static HTML/SVG page, or "auto" for non-web native code (SwiftUI, Flutter, Kotlin) or pure Markdown specs.',
+      ]
+        .filter(Boolean)
+        .join('\n')
 
-    const parsedJson = extractJsonFromLlmText(reactResult.text)
-    const validatedPayload = Stage1BriefPayloadSchema.parse(parsedJson)
+      const textAttachments = (params.attachments ?? [])
+        .filter((a) => a.kind !== 'image' && a.content)
+        .map((a) => `[Attachment: ${a.label}]\n${a.content}`)
+        .join('\n\n')
+      const userPrompt = [params.prompt, textAttachments].filter(Boolean).join('\n\n')
 
-    const defaultControlValues: Record<string, unknown> = {}
-    for (const ctrl of quickControls) {
-      defaultControlValues[ctrl.key] = ctrl.defaultValue
-    }
-    const mergedControlValues = {
-      ...defaultControlValues,
-      ...(validatedPayload.controlValues ?? {}),
-    }
+      let lastStage1ProgressMs = 0
+      const idleTimeoutMs = this.deps.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
+      const totalTimeoutMs = this.deps.streamTotalTimeoutMs ?? DEFAULT_STREAM_TOTAL_TIMEOUT_MS
 
-    let defaultEngine: ArtifactEngineChoice = params.artifactEngine ?? 'auto'
-    if (defaultEngine === 'auto' && project.mode === 'repo') {
-      try {
-        const repoInfo = inspectLocalRepo(project.rootPath)
-        defaultEngine = resolveDefaultArtifactEngine(project.mode, repoInfo.framework)
-      } catch {
-        // fallback to auto if repo directory is temporarily unavailable
+      const reactResult = await runBoundedReActLoop({
+        modelRouter: this.deps.modelRouter,
+        roleSlot: 'architect',
+        systemPrompt,
+        initialMessages: [{ role: 'user', content: userPrompt }],
+        tools,
+        maxSteps: 6,
+        idleTimeoutMs,
+        totalTimeoutMs,
+        signal: params.signal,
+        onRouteSelected: (meta) => {
+          recorder.setRouteMeta(meta)
+        },
+        onThinkingDelta: (delta, native) => {
+          recorder.appendThinking(delta, native)
+        },
+        onStep: (stepIndex, toolCalls) => {
+          const names = toolCalls.map((t) => t.name).join(', ')
+          recorder.upsertStep({
+            id: `stage1-step-${stepIndex}`,
+            title: `阶段一 · 第 ${stepIndex} 步调用 ${names}`,
+            titleEn: `Stage 1 · Step ${stepIndex} calling ${names}`,
+            durationLabel: '...',
+            status: 'running',
+            kind: 'tool',
+          })
+          recorder.emitTraceUpdate(
+            `阶段一：第 ${stepIndex} 步调用 ${names}...`,
+            `Stage 1: Step ${stepIndex} calling ${names}...`,
+          )
+        },
+        onToolResult: ({ step, toolCall, ok, error, durationMs }) => {
+          const durLabel = durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${durationMs}ms`
+          recorder.upsertStep({
+            id: `stage1-tool-${step}-${toolCall.id}`,
+            title: ok
+              ? `工具 ${toolCall.name} 执行完成`
+              : `工具 ${toolCall.name} 执行告警：${sanitizeDiagnosticText(error, undefined, 140)}`,
+            titleEn: ok
+              ? `Tool ${toolCall.name} completed`
+              : `Tool ${toolCall.name} warning: ${sanitizeDiagnosticText(error, undefined, 140)}`,
+            durationLabel: durLabel,
+            status: ok ? 'done' : 'warn',
+            kind: 'tool',
+          })
+          recorder.upsertStep({
+            id: `stage1-step-${step}`,
+            title: `阶段一 · 第 ${step} 步工具调用完成`,
+            titleEn: `Stage 1 · Step ${step} tool call completed`,
+            durationLabel: durLabel,
+            status: ok ? 'done' : 'warn',
+            kind: 'tool',
+          })
+          recorder.emitTraceUpdate(
+            ok ? `阶段一：工具 ${toolCall.name} 完成` : `阶段一：工具 ${toolCall.name} 出现告警`,
+            ok ? `Stage 1: Tool ${toolCall.name} finished` : `Stage 1: Tool ${toolCall.name} warning`,
+          )
+        },
+        onProgress: ({ step, textBytes, toolBytes, thinkingBytes, activeFiles }) => {
+          recorder.updateProgress({ step, textBytes, toolBytes, thinkingBytes, activeFiles })
+          const now = Date.now()
+          const total = textBytes + toolBytes
+          if (total > 0 && (lastStage1ProgressMs === 0 || now - lastStage1ProgressMs >= 800)) {
+            lastStage1ProgressMs = now
+            const kb = (total / 1024).toFixed(1)
+            recorder.emitTraceUpdate(
+              `阶段一：正在接收 Design Brief 规划（${kb} KB）...`,
+              `Stage 1: Receiving Design Brief plan (${kb} KB)...`,
+            )
+          }
+        },
+      })
+
+      stage1StepsExecuted = reactResult.stepsExecuted
+      stage1ToolCalls = reactResult.toolNamesCalled
+      stage1FinishReason = reactResult.finishReason
+      stage1RawExcerpt = sanitizeDiagnosticText(reactResult.text, undefined, 600)
+
+      if (!reactResult.text.trim()) {
+        if (reactResult.toolArgsParseError) {
+          const isTrunc = reactResult.toolArgsParseError.finishReason === 'length'
+          const diagnostics = buildStructuredDiagnostics({
+            error: new Error(reactResult.toolArgsParseError.parseError),
+            stage: 'stage1_brief',
+            routeMeta: recorder.getRouteMeta() ?? reactResult.routeMeta,
+            finishReason: reactResult.toolArgsParseError.finishReason,
+            stepsExecuted: reactResult.stepsExecuted,
+            toolCalls: reactResult.toolNamesCalled,
+            rawExcerpt: reactResult.toolArgsParseError.rawExcerpt,
+            errorCodeOverride: isTrunc ? ERROR_CODES.TOOL_ARGS_TRUNCATED : ERROR_CODES.TOOL_ARGS_INVALID,
+          })
+          recorder.upsertStep({
+            id: 'stage1-plan',
+            title: 'Design Brief 规划失败：工具参数解析异常',
+            titleEn: 'Design Brief planning failed: invalid tool arguments',
+            durationLabel: 'ERR',
+            status: 'error',
+            kind: 'phase',
+          })
+          throw new AgentStageError(diagnostics.summaryEn, {
+            diagnostics,
+            trace: recorder.snapshot('error', { diagnostics }),
+          })
+        }
+        const diagnostics = buildStructuredDiagnostics({
+          error: new Error('Empty LLM response in Stage 1 Design Brief planner'),
+          stage: 'stage1_brief',
+          routeMeta: recorder.getRouteMeta() ?? reactResult.routeMeta,
+          finishReason: reactResult.finishReason,
+          stepsExecuted: reactResult.stepsExecuted,
+          toolCalls: reactResult.toolNamesCalled,
+          rawExcerpt: '',
+          errorCodeOverride: ERROR_CODES.EMPTY_RESPONSE,
+        })
+        recorder.upsertStep({
+          id: 'stage1-plan',
+          title: 'Design Brief 规划失败：模型返回空响应',
+          titleEn: 'Design Brief planning failed: empty model response',
+          durationLabel: 'ERR',
+          status: 'error',
+          kind: 'phase',
+        })
+        throw new AgentStageError(diagnostics.summaryEn, {
+          diagnostics,
+          trace: recorder.snapshot('error', { diagnostics }),
+        })
       }
-    }
-    const resolvedArtifactEngine: ArtifactEngineChoice =
-      params.artifactEngine ??
-      validatedPayload.artifactEngine ??
-      (mergedControlValues.artifactEngine === 'static' ||
-      mergedControlValues.artifactEngine === 'app-runtime' ||
-      mergedControlValues.artifactEngine === 'auto'
-        ? mergedControlValues.artifactEngine
-        : defaultEngine)
 
-    const rawVariantCount =
-      validatedPayload.variantCount ??
-      (typeof mergedControlValues.variantCount === 'number'
-        ? mergedControlValues.variantCount
-        : undefined)
-    const variantCount: 1 | 2 | 3 =
-      params.targetMode === 'iterate'
-        ? 1
-        : rawVariantCount === 1 || rawVariantCount === 2 || rawVariantCount === 3
-          ? rawVariantCount
-          : 2
+      let parsedJson: unknown
+      let validatedPayload: ReturnType<typeof Stage1BriefPayloadSchema.parse>
+      try {
+        parsedJson = extractJsonFromLlmText(reactResult.text)
+        validatedPayload = Stage1BriefPayloadSchema.parse(parsedJson)
+      } catch (parseErr) {
+        const diagnostics = buildStructuredDiagnostics({
+          error: parseErr,
+          stage: 'stage1_brief',
+          routeMeta: recorder.getRouteMeta() ?? reactResult.routeMeta,
+          finishReason: reactResult.finishReason,
+          stepsExecuted: reactResult.stepsExecuted,
+          toolCalls: reactResult.toolNamesCalled,
+          rawExcerpt: stage1RawExcerpt,
+          errorCodeOverride: ERROR_CODES.INVALID_FORMAT,
+        })
+        recorder.upsertStep({
+          id: 'stage1-plan',
+          title: 'Design Brief 规划失败：结构化 JSON 格式非法',
+          titleEn: 'Design Brief planning failed: invalid structured JSON format',
+          durationLabel: 'ERR',
+          status: 'error',
+          kind: 'phase',
+        })
+        throw new AgentStageError(diagnostics.summaryEn, {
+          diagnostics,
+          trace: recorder.snapshot('error', { diagnostics }),
+          cause: parseErr,
+        })
+      }
 
-    const resolvedAccent = validatedPayload.accent ?? effectiveAccent
+      const defaultControlValues: Record<string, unknown> = {}
+      for (const ctrl of quickControls) {
+        defaultControlValues[ctrl.key] = ctrl.defaultValue
+      }
+      const mergedControlValues = {
+        ...defaultControlValues,
+        ...(validatedPayload.controlValues ?? {}),
+      }
 
-    const briefDraft: DesignBriefDraft = DesignBriefDraftSchema.parse({
-      id: `brief-${randomUUID().slice(0, 8)}`,
-      skillSlug,
-      prompt: params.prompt,
-      title: validatedPayload.title ?? `${skill?.summary.name ?? skillSlug} 设计简报`,
-      titleEn: validatedPayload.titleEn ?? `${skill?.summary.name ?? skillSlug} Design Brief`,
-      summary: validatedPayload.summary,
-      summaryEn: validatedPayload.summaryEn,
-      accent: resolvedAccent,
-      direction:
-        validatedPayload.direction ??
-        String(
-          mergedControlValues.aestheticDirection ??
-            mergedControlValues.styleDirection ??
-            mergedControlValues.aestheticPosture ??
-            'editorial',
-        ),
-      variantCount,
-      fastSkip: Boolean(params.fastSkip),
-      confirmed: Boolean(params.fastSkip),
-      artifactEngine: resolvedArtifactEngine,
-      quickControls,
-      controlValues: {
-        ...mergedControlValues,
-        artifactEngine: resolvedArtifactEngine,
-      },
-      tokenPlan: {
-        mode: tokenMode,
-        sourceSkillSlug: skillSlug,
+      let defaultEngine: ArtifactEngineChoice = params.artifactEngine ?? 'auto'
+      if (defaultEngine === 'auto' && project.mode === 'repo') {
+        try {
+          const repoInfo = inspectLocalRepo(project.rootPath)
+          defaultEngine = resolveDefaultArtifactEngine(project.mode, repoInfo.framework)
+        } catch {
+          // fallback to auto if repo directory is temporarily unavailable
+        }
+      }
+      const resolvedArtifactEngine: ArtifactEngineChoice =
+        params.artifactEngine ??
+        validatedPayload.artifactEngine ??
+        (mergedControlValues.artifactEngine === 'static' ||
+        mergedControlValues.artifactEngine === 'app-runtime' ||
+        mergedControlValues.artifactEngine === 'auto'
+          ? mergedControlValues.artifactEngine
+          : defaultEngine)
+
+      const rawVariantCount =
+        validatedPayload.variantCount ??
+        (typeof mergedControlValues.variantCount === 'number'
+          ? mergedControlValues.variantCount
+          : undefined)
+      const variantCount: 1 | 2 | 3 =
+        params.targetMode === 'iterate'
+          ? 1
+          : rawVariantCount === 1 || rawVariantCount === 2 || rawVariantCount === 3
+            ? rawVariantCount
+            : 1
+
+      const resolvedAccent = validatedPayload.accent ?? effectiveAccent
+
+      const briefDraft: DesignBriefDraft = DesignBriefDraftSchema.parse({
+        id: `brief-${randomUUID().slice(0, 8)}`,
+        skillSlug,
+        prompt: params.prompt,
+        title: validatedPayload.title ?? `${skill?.summary.name ?? skillSlug} 设计简报`,
+        titleEn: validatedPayload.titleEn ?? `${skill?.summary.name ?? skillSlug} Design Brief`,
+        summary: validatedPayload.summary,
+        summaryEn: validatedPayload.summaryEn,
         accent: resolvedAccent,
-        paletteName: validatedPayload.paletteName ?? effectivePaletteName,
-        fontFamily: validatedPayload.fontFamily ?? project.tokens.fontFamily,
-        radius: validatedPayload.radius ?? skillDefaults.radius ?? project.tokens.radius,
-      },
-      ...(visionSummary ? { visionSummary } : {}),
-      ...(validatedPayload.knowledgeNotes ? { knowledgeNotes: validatedPayload.knowledgeNotes } : {}),
-      targetMode: params.targetMode ?? 'new',
-      targetArtboardId: params.targetArtboardId ?? null,
-      targetLoc: params.targetLoc ?? null,
-    })
+        direction:
+          validatedPayload.direction ??
+          String(
+            mergedControlValues.aestheticDirection ??
+              mergedControlValues.styleDirection ??
+              mergedControlValues.aestheticPosture ??
+              'editorial',
+          ),
+        variantCount,
+        fastSkip: Boolean(params.fastSkip),
+        confirmed: Boolean(params.fastSkip),
+        artifactEngine: resolvedArtifactEngine,
+        quickControls,
+        controlValues: {
+          ...mergedControlValues,
+          artifactEngine: resolvedArtifactEngine,
+        },
+        tokenPlan: {
+          mode: tokenMode,
+          sourceSkillSlug: skillSlug,
+          accent: resolvedAccent,
+          paletteName: validatedPayload.paletteName ?? effectivePaletteName,
+          fontFamily: validatedPayload.fontFamily ?? project.tokens.fontFamily,
+          radius: validatedPayload.radius ?? skillDefaults.radius ?? project.tokens.radius,
+        },
+        ...(visionSummary ? { visionSummary } : {}),
+        ...(validatedPayload.knowledgeNotes ? { knowledgeNotes: validatedPayload.knowledgeNotes } : {}),
+        targetMode: params.targetMode ?? 'new',
+        targetArtboardId: params.targetArtboardId ?? null,
+        targetLoc: params.targetLoc ?? null,
+      })
 
-    const completedSteps: AgentPhaseStep[] = [
-      steps[0],
-      {
+      recorder.upsertStep({
         id: 'stage1-plan',
         title: `已完成 Design Brief 规划（调用工具 ${reactResult.toolNamesCalled.length} 次）`,
         titleEn: `Drafted Design Brief (${reactResult.toolNamesCalled.length} tool call(s))`,
         durationLabel: `${reactResult.stepsExecuted} step(s)`,
         status: 'done',
-      },
-    ]
+        kind: 'phase',
+      })
 
-    this.deps.workspaceStore.updateSession(params.projectId, (current) => ({
-      ...current,
-      briefDraft,
-    }))
+      this.deps.workspaceStore.updateSession(params.projectId, (current) => ({
+        ...current,
+        briefDraft,
+      }))
 
-    if (params.emitBriefEvent !== false) {
-      this.deps.emitEvent({
-        runId: params.runId,
-        type: 'brief',
-        message: '已生成动态 Design Brief 草案，请确认后进入页面生成',
-        messageEn: 'Dynamic Design Brief ready — review and confirm to generate Artboards',
-        brief: briefDraft,
-        steps: completedSteps,
+      if (params.emitBriefEvent !== false) {
+        const briefTrace = recorder.snapshot('awaiting_brief', {
+          brief: briefDraft,
+          finished: true,
+        })
+        const briefMsgZh = '已生成动态 Design Brief 草案，请确认后进入页面生成'
+        const briefMsgEn = 'Dynamic Design Brief ready — review and confirm to generate Artboards'
+        this.deps.workspaceStore.upsertRunTraceMessage(params.projectId, {
+          id: `brief-phase-${params.runId}`,
+          runId: params.runId,
+          role: 'phase',
+          text: briefMsgZh,
+          textEn: briefMsgEn,
+          steps: briefTrace.steps,
+          badge: 'BRIEF',
+          brief: briefDraft,
+          runTrace: briefTrace,
+        })
+        this.deps.emitEvent({
+          runId: params.runId,
+          type: 'brief',
+          stage: 'stage1_brief',
+          routeMeta: recorder.getRouteMeta(),
+          message: briefMsgZh,
+          messageEn: briefMsgEn,
+          brief: briefDraft,
+          steps: briefTrace.steps,
+          progress: recorder.getProgress(),
+          trace: briefTrace,
+        })
+      }
+
+      return briefDraft
+    } catch (err) {
+      if (params.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
+        throw err
+      }
+      if (err instanceof AgentStageError) {
+        throw err
+      }
+      const diagnostics = buildStructuredDiagnostics({
+        error: err,
+        stage: 'stage1_brief',
+        routeMeta: recorder.getRouteMeta(),
+        finishReason: stage1FinishReason,
+        stepsExecuted: stage1StepsExecuted,
+        toolCalls: stage1ToolCalls,
+        rawExcerpt: stage1RawExcerpt,
+      })
+      recorder.upsertStep({
+        id: 'stage1-plan',
+        title: `Design Brief 规划失败：${diagnostics.summary}`,
+        titleEn: `Design Brief planning failed: ${diagnostics.summaryEn}`,
+        durationLabel: 'ERR',
+        status: 'error',
+        kind: 'phase',
+      })
+      throw new AgentStageError(err instanceof Error ? err.message : diagnostics.summaryEn, {
+        diagnostics,
+        trace: recorder.snapshot('error', { diagnostics }),
+        cause: err,
       })
     }
-
-    return briefDraft
   }
 
   async runStage2Generation(params: Stage2RunParams): Promise<void> {
@@ -687,8 +912,21 @@ export class DesignFlowOrchestrator {
     const effectiveVariantCount: 1 | 2 | 3 =
       targetMode === 'iterate'
         ? 1
-        : params.variantCount ?? brief?.variantCount ?? 2
+        : params.variantCount ?? brief?.variantCount ?? 1
     const effectiveControlValues = params.controlValues ?? brief?.controlValues ?? {}
+    const stageKind: AgentRunStage = isScopedIteration ? 'scoped_iteration' : 'stage2_generate'
+    const recorder =
+      params.recorder ??
+      new RunTraceRecorder({
+        runId: params.runId,
+        stage: stageKind,
+        emit: this.deps.emitEvent,
+      })
+    recorder.setStage(stageKind)
+    recorder.updateProgress({
+      requestedCount: targetMode === 'iterate' ? 1 : effectiveVariantCount,
+      stagedCount: 0,
+    })
     const controlEngine =
       effectiveControlValues.artifactEngine === 'auto' ||
       effectiveControlValues.artifactEngine === 'static' ||
@@ -739,30 +977,24 @@ export class DesignFlowOrchestrator {
           ? `Stage 2: Generating ${effectiveVariantCount} React + Tailwind multi-file Artboard(s)...`
           : `Stage 2: Generating ${effectiveVariantCount} Artboard artifact(s)...`
 
-    const runningSteps: AgentPhaseStep[] = [
-      {
-        id: 'stage2-prep',
-        title: `应用 Design Skill「${skill?.summary.name ?? skillSlug}」与 Project Tokens`,
-        titleEn: `Applied Design Skill "${skill?.summary.name ?? skillSlug}" & Project Tokens`,
-        durationLabel: '0.1s',
-        status: 'done',
-      },
-      {
-        id: 'stage2-gen',
-        title: phaseMessage,
-        titleEn: phaseMessageEn,
-        durationLabel: '...',
-        status: 'running',
-      },
-    ]
-
-    this.deps.emitEvent({
-      runId: params.runId,
-      type: 'phase',
-      message: phaseMessage,
-      messageEn: phaseMessageEn,
-      steps: runningSteps,
+    recorder.upsertStep({
+      id: 'stage2-prep',
+      title: `应用 Design Skill「${skill?.summary.name ?? skillSlug}」与 Project Tokens`,
+      titleEn: `Applied Design Skill "${skill?.summary.name ?? skillSlug}" & Project Tokens`,
+      durationLabel: '0.1s',
+      status: 'done',
+      kind: 'phase',
     })
+    recorder.upsertStep({
+      id: 'stage2-gen',
+      title: phaseMessage,
+      titleEn: phaseMessageEn,
+      durationLabel: '...',
+      status: 'running',
+      kind: 'phase',
+    })
+
+    recorder.emitPhase(phaseMessage, phaseMessageEn)
 
     const stagedFiles: StagedArtboardItem[] = []
     let lastSecurityOrValidationError: Error | null = null
@@ -790,6 +1022,9 @@ export class DesignFlowOrchestrator {
           targetEntry.artboard.id,
         )
         for (const [rel, buf] of Object.entries(diskFiles)) {
+          if (/^public\/assets\/.+\.(?:png|jpe?g|webp|gif|ico|bmp|avif)$/i.test(rel)) {
+            continue
+          }
           existingDiskTextFiles[rel] = buf.toString('utf8')
         }
         if (Object.keys(existingDiskTextFiles).length === 0 && targetEntry.html) {
@@ -905,6 +1140,23 @@ export class DesignFlowOrchestrator {
             artboardDir: targetAbDir || undefined,
             allowedRelPaths: allowedScopedRelPaths,
           })
+          if (targetTierResolved === 'app-runtime') {
+            const qualityIssue = validateArtboardPreflight(
+              {
+                title: targetEntry?.artboard.title ?? 'Scoped Artboard',
+                titleEn: targetEntry?.artboard.titleEn ?? 'Scoped Artboard',
+                themeMode: targetEntry?.artboard.themeMode ?? 'light',
+                artifactTier: 'app-runtime',
+                html: result.nextFiles['index.html'] ?? targetEntry?.html ?? '',
+                files: result.nextFiles,
+              },
+              'iterate',
+              { toolName: 'patch_artboard_source' },
+            )
+            if (qualityIssue) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
+            }
+          }
           if (typeof args.summary === 'string') summaryFromPatchToolZh = args.summary
           if (typeof args.summaryEn === 'string') summaryFromPatchToolEn = args.summaryEn
           stageScopedMergedFiles(result.nextFiles, result.touchedPaths)
@@ -1042,27 +1294,92 @@ export class DesignFlowOrchestrator {
           const parsedItems = parseWriteArtboardFilesToolArgs(args, effectiveProjectTokens, {
             requestedEngine: effectiveArtifactEngine,
           })
+          const validBatchItems: StagedArtboardItem[] = []
+          const rejectedIssues: string[] = []
           for (const item of parsedItems) {
             const qualityIssue = validateArtboardPreflight(item, targetMode)
             if (qualityIssue) {
-              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
+              rejectedIssues.push(`${item.titleEn || item.title}: ${qualityIssue}`)
+            } else {
+              validBatchItems.push(item)
             }
           }
+
+          if (validBatchItems.length === 0 && rejectedIssues.length > 0) {
+            throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${rejectedIssues[0]}`)
+          }
+
           if (
-            parsedItems.length === 1 &&
+            validBatchItems.length === 1 &&
             stagedFiles.length > 0 &&
             stagedFiles.length < effectiveVariantCount
           ) {
-            stagedFiles.push(parsedItems[0])
-          } else {
-            stagedFiles.length = 0
-            stagedFiles.push(...parsedItems.slice(0, 3))
+            stagedFiles.push(validBatchItems[0])
+          } else if (validBatchItems.length > 0) {
+            if (rejectedIssues.length === 0) {
+              stagedFiles.length = 0
+              stagedFiles.push(...validBatchItems.slice(0, 3))
+            } else {
+              for (const validItem of validBatchItems) {
+                if (stagedFiles.length < effectiveVariantCount) {
+                  stagedFiles.push(validItem)
+                }
+              }
+            }
           }
+
+          const stagedPaths = stagedFiles.flatMap((item) => Object.keys(item.files ?? {}))
+          recorder.updateProgress({
+            stagedCount: stagedFiles.length,
+            requestedCount: targetMode === 'iterate' ? 1 : effectiveVariantCount,
+            activeFiles: stagedPaths.slice(0, 20),
+          })
+
+          if (rejectedIssues.length > 0) {
+            const partialErr = new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${rejectedIssues.join('; ')}`)
+            lastSecurityOrValidationError = partialErr
+            const retryNum = recorder.incrementPreflightRetries()
+            recorder.upsertStep({
+              id: `preflight-retry-${retryNum}`,
+              title: `预检自愈第 ${retryNum} 轮：部分 Variant 未通过预检（已暂存 ${stagedFiles.length}/${effectiveVariantCount}）`,
+              titleEn: `Preflight self-heal #${retryNum}: variant rejected (${stagedFiles.length}/${effectiveVariantCount} staged)`,
+              durationLabel: 'RETRY',
+              status: 'warn',
+              kind: 'preflight',
+              detail: sanitizeDiagnosticText(rejectedIssues.join('; '), undefined, 240),
+            })
+            recorder.emitTraceUpdate(
+              `阶段二：预检拦截异常方案，正在自愈补齐剩余 Variant（第 ${retryNum} 轮）...`,
+              `Stage 2: Preflight rejected invalid variant; self-healing retry #${retryNum}...`,
+            )
+            const remainingAfterPartial = Math.max(0, effectiveVariantCount - stagedFiles.length)
+            return JSON.stringify({
+              ok: false,
+              error: partialErr.message,
+              stagedCount: stagedFiles.length,
+              requiredCount: targetMode === 'iterate' ? 1 : effectiveVariantCount,
+              remainingCount: remainingAfterPartial,
+              nextHint: `Retained ${stagedFiles.length} valid Artboard(s). Fix the preflight issue and generate ${remainingAfterPartial} remaining Variant(s).`,
+            })
+          }
+
           lastSecurityOrValidationError = null
           const remainingCount =
             targetMode === 'iterate'
               ? 0
               : Math.max(0, effectiveVariantCount - stagedFiles.length)
+          recorder.upsertStep({
+            id: `preflight-ok-${stagedFiles.length}`,
+            title: `预检通过 · 已暂存 ${stagedFiles.length}/${targetMode === 'iterate' ? 1 : effectiveVariantCount} 份 Artboard`,
+            titleEn: `Preflight passed · staged ${stagedFiles.length}/${targetMode === 'iterate' ? 1 : effectiveVariantCount} Artboard(s)`,
+            durationLabel: 'OK',
+            status: 'done',
+            kind: 'preflight',
+          })
+          recorder.emitTraceUpdate(
+            `阶段二：预检通过，已暂存 ${stagedFiles.length} 份 Artboard`,
+            `Stage 2: Preflight passed (${stagedFiles.length} Artboard(s) staged)`,
+          )
           return JSON.stringify({
             ok: true,
             stagedCount: stagedFiles.length,
@@ -1081,6 +1398,20 @@ export class DesignFlowOrchestrator {
           if (errorObj.message.includes(ERROR_CODES.SECURITY_VIOLATION)) {
             stagedFiles.length = 0
           }
+          const retryNum = recorder.incrementPreflightRetries()
+          const safeIssue = sanitizeDiagnosticText(errorObj.message, undefined, 220)
+          recorder.upsertStep({
+            id: `preflight-retry-${retryNum}`,
+            title: `预检自愈第 ${retryNum} 轮：${safeIssue}`,
+            titleEn: `Preflight self-heal #${retryNum}: ${safeIssue}`,
+            durationLabel: 'RETRY',
+            status: 'warn',
+            kind: 'preflight',
+          })
+          recorder.emitTraceUpdate(
+            `阶段二：预检未通过，正在进行第 ${retryNum} 轮自愈重试...`,
+            `Stage 2: Preflight failed, running self-heal retry #${retryNum}...`,
+          )
           return JSON.stringify({
             ok: false,
             error: errorObj.message,
@@ -1104,6 +1435,7 @@ export class DesignFlowOrchestrator {
             '- Call `write_artboard_files` with `{ artboards: [{ title, titleEn, variantLabel, themeMode, artifactTier: "app-runtime", files: { "src/App.tsx": "..." } }] }`.',
             '- Fly-UI automatically scaffolds `package.json` (with dev/build/preview/typecheck scripts), `vite.config.ts`, `tsconfig.json`, `index.html`, `src/main.tsx`, and `src/index.css` (with `@import "tailwindcss" source("../");` and Project Tokens `--proj-*`). You only need to write `src/App.tsx` (and optional small helper files if needed) — implement the full multi-section layout, realistic domain content, working interactive React state (filters, tabs, view toggles, forms/modals), and rich Tailwind styling. Never emit a minimal stub or single-heading placeholder.',
             '- `src/App.tsx` MUST export a default component (`export default function App() { ... }`).',
+            '- All TypeScript / TSX code MUST pass strict `tsc --noEmit` (`npm run typecheck`, with `strict: true`): explicitly type function/callback parameters, React state, and props with zero implicit `any` or mismatched types.',
             '- Strictly import ONLY `react`, `react-dom`, and `lucide-react` (real exported Lucide icon names only — do NOT invent icon names or import third-party packages like recharts/framer-motion/clsx/axios). Do NOT reference external http(s) scripts, CDNs, or external image URLs.',
             '- Write clean standard React + Tailwind JSX without manual `data-fly-loc` or `.editable-text` wrapper spans (Fly-UI instruments preview locators automatically in memory).',
           ].join('\n')
@@ -1117,7 +1449,7 @@ export class DesignFlowOrchestrator {
             ].join('\n')
           : [
               'ARTIFACT ENGINE: auto (prefer runnable React app by default):',
-              '- DEFAULT to `artifactTier: "app-runtime"` (React 19 + Tailwind CSS v4 + lucide-react) for all normal web apps, dashboards, landing pages, tools, and UI requests. Provide complete working React state (`useState`/`useMemo`), `export default function App()`, and import ONLY `react`, `react-dom`, and real `lucide-react` icon names.',
+              '- DEFAULT to `artifactTier: "app-runtime"` (React 19 + Tailwind CSS v4 + lucide-react) for all normal web apps, dashboards, landing pages, tools, and UI requests. Provide complete working React state (`useState`/`useMemo`), `export default function App()`, strict TypeScript passing `tsc --noEmit`, and import ONLY `react`, `react-dom`, and real `lucide-react` icon names.',
               '- ONLY use `artifactTier: "static"` with self-contained HTML when the user explicitly requests a single-file static HTML/SVG prototype.',
               '- Use `artifactTier: "source-tree"` with multi-file `files` map for non-web native UI (SwiftUI `.swift`, Flutter `.dart`, Kotlin `.kt`) or spec docs (`.md`).',
               '- Never emit external http(s) scripts/images or traversal/absolute file paths.',
@@ -1168,218 +1500,450 @@ export class DesignFlowOrchestrator {
       ? [patchArtboardSourceTool, writeArtboardTool, ...baseTools]
       : [writeArtboardTool, ...baseTools]
     let lastProgressEmitMs = 0
-    const reactResult = await runBoundedReActLoop({
-      modelRouter: this.deps.modelRouter,
-      roleSlot: stage2RoleSlot,
-      systemPrompt: stage2SystemPrompt,
-      initialMessages: [{ role: 'user', content: userPrompt }],
-      tools: stage2Tools,
-      maxSteps: effectiveVariantCount > 1 ? Math.max(6, effectiveVariantCount + 4) : 6,
-      stepTimeoutMs: 120_000,
-      maxTokens: 16_384,
-      signal: params.signal,
-      shouldFinalize: () =>
-        targetMode === 'iterate'
-          ? stagedFiles.length >= 1
-          : stagedFiles.length >= effectiveVariantCount,
-      emptyResponseNudge:
-        'Your previous turn produced empty output without calling write_artboard_files. Call write_artboard_files immediately with the complete Artboard(s).',
-      onStep: (stepIndex, toolCalls) => {
-        const names = toolCalls.map((t) => t.name).join(', ')
-        this.deps.emitEvent({
-          runId: params.runId,
-          type: 'phase',
-          message: `阶段二：第 ${stepIndex} 步执行 ${names}（已暂存 ${stagedFiles.length} 份 Artboard）...`,
-          messageEn: `Stage 2: step ${stepIndex} calling ${names} (${stagedFiles.length} Artboard(s) staged)...`,
+    let lastActiveFileCount = 0
+    const idleTimeoutMs = this.deps.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
+    const totalTimeoutMs = this.deps.streamTotalTimeoutMs ?? DEFAULT_STREAM_TOTAL_TIMEOUT_MS
+
+    let stage2StepsExecuted: number | undefined
+    let stage2ToolCalls: string[] = []
+    let stage2FinishReason: 'stop' | 'tool_calls' | 'length' | 'safety' | 'content_filter' | 'unknown' =
+      'unknown'
+    let stage2RawExcerpt: string | undefined
+
+    try {
+      const reactResult = await runBoundedReActLoop({
+        modelRouter: this.deps.modelRouter,
+        roleSlot: stage2RoleSlot,
+        systemPrompt: stage2SystemPrompt,
+        initialMessages: [{ role: 'user', content: userPrompt }],
+        tools: stage2Tools,
+        maxSteps: effectiveVariantCount > 1 ? Math.max(6, effectiveVariantCount + 4) : 6,
+        idleTimeoutMs,
+        totalTimeoutMs,
+        signal: params.signal,
+        shouldFinalize: () =>
+          targetMode === 'iterate'
+            ? stagedFiles.length >= 1
+            : stagedFiles.length >= effectiveVariantCount,
+        emptyResponseNudge:
+          'Your previous turn produced empty output without calling write_artboard_files. Call write_artboard_files immediately with the complete Artboard(s).',
+        onRouteSelected: (meta) => {
+          recorder.setRouteMeta(meta)
+        },
+        onThinkingDelta: (delta, native) => {
+          recorder.appendThinking(delta, native)
+        },
+        onStep: (stepIndex, toolCalls) => {
+          const names = toolCalls.map((t) => t.name).join(', ')
+          recorder.upsertStep({
+            id: `stage2-step-${stepIndex}`,
+            title: `阶段二 · 第 ${stepIndex} 步执行 ${names}`,
+            titleEn: `Stage 2 · Step ${stepIndex} calling ${names}`,
+            durationLabel: '...',
+            status: 'running',
+            kind: 'tool',
+          })
+          recorder.emitPhase(
+            `阶段二：第 ${stepIndex} 步执行 ${names}（已暂存 ${stagedFiles.length} 份 Artboard）...`,
+            `Stage 2: step ${stepIndex} calling ${names} (${stagedFiles.length} Artboard(s) staged)...`,
+          )
+        },
+        onToolResult: ({ step, toolCall, ok, error, durationMs }) => {
+          const durLabel = durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${durationMs}ms`
+          recorder.upsertStep({
+            id: `stage2-step-${step}`,
+            title: ok
+              ? `阶段二 · 第 ${step} 步 ${toolCall.name} 完成`
+              : `阶段二 · 第 ${step} 步 ${toolCall.name} 告警：${sanitizeDiagnosticText(error, undefined, 160)}`,
+            titleEn: ok
+              ? `Stage 2 · Step ${step} ${toolCall.name} completed`
+              : `Stage 2 · Step ${step} ${toolCall.name} warning: ${sanitizeDiagnosticText(error, undefined, 160)}`,
+            durationLabel: durLabel,
+            status: ok ? 'done' : 'warn',
+            kind: 'tool',
+          })
+          recorder.emitTraceUpdate(
+            ok
+              ? `阶段二：${toolCall.name} 执行完成`
+              : `阶段二：${toolCall.name} 需要重试（${sanitizeDiagnosticText(error, undefined, 120)}）`,
+            ok
+              ? `Stage 2: ${toolCall.name} completed`
+              : `Stage 2: ${toolCall.name} retry needed (${sanitizeDiagnosticText(error, undefined, 120)})`,
+          )
+        },
+        onProgress: ({ step, textBytes, toolBytes, thinkingBytes, activeFiles }) => {
+          recorder.updateProgress({ step, textBytes, toolBytes, thinkingBytes, activeFiles })
+          const now = Date.now()
+          const total = textBytes + toolBytes
+          const filesGrew = activeFiles.length > lastActiveFileCount
+          if (
+            (total > 0 && (lastProgressEmitMs === 0 || now - lastProgressEmitMs >= 800)) ||
+            filesGrew
+          ) {
+            lastProgressEmitMs = now
+            lastActiveFileCount = activeFiles.length
+            const kb = (total / 1024).toFixed(1)
+            const fileSuffixZh =
+              activeFiles.length > 0 ? ` · 正在写入 ${activeFiles[activeFiles.length - 1]}` : ''
+            const fileSuffixEn =
+              activeFiles.length > 0 ? ` · writing ${activeFiles[activeFiles.length - 1]}` : ''
+            recorder.emitTraceUpdate(
+              `阶段二：正在生成源码（已接收 ${kb} KB${fileSuffixZh}）...`,
+              `Stage 2: streaming artifact code (${kb} KB received${fileSuffixEn})...`,
+            )
+          }
+        },
+      })
+
+      stage2StepsExecuted = reactResult.stepsExecuted
+      stage2ToolCalls = reactResult.toolNamesCalled
+      stage2FinishReason = reactResult.finishReason
+      stage2RawExcerpt = sanitizeDiagnosticText(
+        reactResult.toolArgsParseError?.rawExcerpt || reactResult.text,
+        undefined,
+        600,
+      )
+
+      if (params.signal.aborted) {
+        throw new ModelAdapterError('Stage 2 aborted by caller', {
+          kind: 'aborted',
+          retryable: false,
+          tripsCircuitBreaker: false,
         })
-      },
-      onProgress: ({ textBytes, toolBytes }) => {
-        const now = Date.now()
-        const total = textBytes + toolBytes
-        if (total > 0 && now - lastProgressEmitMs >= 2500) {
-          lastProgressEmitMs = now
-          const kb = (total / 1024).toFixed(1)
-          this.deps.emitEvent({
-            runId: params.runId,
-            type: 'phase',
-            message: `阶段二：正在生成源码（已接收 ${kb} KB）...`,
-            messageEn: `Stage 2: streaming artifact code (${kb} KB received)...`,
+      }
+
+      let finalItems: StagedArtboardItem[] = [...stagedFiles]
+      let summaryZh: string | undefined = summaryFromPatchToolZh
+      let summaryEn: string | undefined = summaryFromPatchToolEn
+
+      if (reactResult.text.trim()) {
+        try {
+          const parsed = extractJsonFromLlmText(reactResult.text) as Record<string, unknown>
+          if (typeof parsed.summary === 'string') summaryZh = parsed.summary
+          if (typeof parsed.summaryEn === 'string') summaryEn = parsed.summaryEn
+          if (finalItems.length === 0) {
+            if (isScopedIteration && lastSecurityOrValidationError) {
+              throw lastSecurityOrValidationError
+            }
+            const validated = Stage2OutputSchema.parse(parsed)
+            const assembledItems = validated.artboards
+              .slice(0, effectiveVariantCount)
+              .map((ab, idx) =>
+                assembleArtboardItem(ab, idx, effectiveProjectTokens, {
+                  requestedEngine: effectiveArtifactEngine,
+                }),
+              )
+            const validAssembled: StagedArtboardItem[] = []
+            const preflightErrors: string[] = []
+            for (const item of assembledItems) {
+              const qualityIssue = validateArtboardPreflight(item, targetMode)
+              if (qualityIssue) {
+                preflightErrors.push(`${item.titleEn || item.title}: ${qualityIssue}`)
+              } else {
+                validAssembled.push(item)
+              }
+            }
+            if (validAssembled.length === 0 && preflightErrors.length > 0) {
+              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${preflightErrors[0]}`)
+            }
+            if (preflightErrors.length > 0) {
+              lastSecurityOrValidationError = new Error(
+                `${ERROR_CODES.INVALID_PAYLOAD}: ${preflightErrors.join('; ')}`,
+              )
+            }
+            finalItems = validAssembled
+          }
+        } catch (err) {
+          if (finalItems.length === 0) {
+            if (lastSecurityOrValidationError) {
+              throw lastSecurityOrValidationError
+            }
+            const msg = err instanceof Error ? err.message : String(err)
+            if (msg.includes(ERROR_CODES.SECURITY_VIOLATION) || msg.includes(ERROR_CODES.INVALID_PAYLOAD)) {
+              throw err
+            }
+            const diagnostics = buildStructuredDiagnostics({
+              error: new Error(
+                `Stage 2 did not produce valid Artboard output via tool or JSON output (steps=${reactResult.stepsExecuted}, tools=[${reactResult.toolNamesCalled.join(',')}], textLen=${reactResult.text.length})`,
+              ),
+              stage: stageKind,
+              routeMeta: recorder.getRouteMeta() ?? reactResult.routeMeta,
+              finishReason: reactResult.finishReason,
+              stepsExecuted: reactResult.stepsExecuted,
+              toolCalls: reactResult.toolNamesCalled,
+              rawExcerpt: stage2RawExcerpt,
+              errorCodeOverride: ERROR_CODES.INVALID_FORMAT,
+            })
+            recorder.upsertStep({
+              id: 'stage2-gen',
+              title: 'Stage 2 输出格式无效',
+              titleEn: 'Stage 2 produced invalid output format',
+              durationLabel: 'ERR',
+              status: 'error',
+              kind: 'phase',
+            })
+            throw new AgentStageError(diagnostics.summaryEn, {
+              diagnostics,
+              trace: recorder.snapshot('error', { diagnostics }),
+              cause: err,
+            })
+          }
+        }
+      }
+
+      if (finalItems.length === 0) {
+        if (lastSecurityOrValidationError?.message.includes(ERROR_CODES.SECURITY_VIOLATION)) {
+          throw lastSecurityOrValidationError
+        }
+        if (reactResult.toolArgsParseError) {
+          const isTrunc = reactResult.toolArgsParseError.finishReason === 'length'
+          const diagnostics = buildStructuredDiagnostics({
+            error: new Error(
+              isTrunc
+                ? `Tool "${reactResult.toolArgsParseError.toolName}" arguments truncated (finishReason=length): ${reactResult.toolArgsParseError.parseError}`
+                : `Tool "${reactResult.toolArgsParseError.toolName}" arguments JSON parse failed: ${reactResult.toolArgsParseError.parseError}`,
+            ),
+            stage: stageKind,
+            routeMeta: recorder.getRouteMeta() ?? reactResult.routeMeta,
+            finishReason: reactResult.toolArgsParseError.finishReason,
+            stepsExecuted: reactResult.stepsExecuted,
+            toolCalls: reactResult.toolNamesCalled,
+            rawExcerpt: reactResult.toolArgsParseError.rawExcerpt,
+            errorCodeOverride: isTrunc ? ERROR_CODES.TOOL_ARGS_TRUNCATED : ERROR_CODES.TOOL_ARGS_INVALID,
+          })
+          recorder.upsertStep({
+            id: 'stage2-gen',
+            title: isTrunc ? '工具参数达到输出上限被截断' : '工具参数 JSON 解析失败',
+            titleEn: isTrunc ? 'Tool arguments truncated by length limit' : 'Tool arguments JSON invalid',
+            durationLabel: 'ERR',
+            status: 'error',
+            kind: 'phase',
+          })
+          throw new AgentStageError(diagnostics.summaryEn, {
+            diagnostics,
+            trace: recorder.snapshot('error', { diagnostics }),
           })
         }
-      },
-    })
+        if (lastSecurityOrValidationError) {
+          throw lastSecurityOrValidationError
+        }
+        const diagnostics = buildStructuredDiagnostics({
+          error: new Error(
+            `Stage 2 produced zero Artboards (steps=${reactResult.stepsExecuted}, tools=[${reactResult.toolNamesCalled.join(',')}], textLen=${reactResult.text.length})`,
+          ),
+          stage: stageKind,
+          routeMeta: recorder.getRouteMeta() ?? reactResult.routeMeta,
+          finishReason: reactResult.finishReason,
+          stepsExecuted: reactResult.stepsExecuted,
+          toolCalls: reactResult.toolNamesCalled,
+          rawExcerpt: stage2RawExcerpt,
+          errorCodeOverride: ERROR_CODES.EMPTY_RESPONSE,
+        })
+        recorder.upsertStep({
+          id: 'stage2-gen',
+          title: 'Stage 2 未产出有效 Artboard（模型返回空结果）',
+          titleEn: 'Stage 2 produced zero Artboards (empty response)',
+          durationLabel: 'ERR',
+          status: 'error',
+          kind: 'phase',
+        })
+        throw new AgentStageError(diagnostics.summaryEn, {
+          diagnostics,
+          trace: recorder.snapshot('error', { diagnostics }),
+        })
+      }
 
-    if (params.signal.aborted) {
-      throw new ModelAdapterError('Stage 2 aborted by caller', {
-        kind: 'aborted',
-        retryable: false,
-        tripsCircuitBreaker: false,
+      const validatedFinalItems: StagedArtboardItem[] = []
+      let finalValidationReason: string | undefined
+      for (const item of finalItems) {
+        const qualityIssue = validateArtboardPreflight(item, targetMode)
+        if (qualityIssue) {
+          finalValidationReason = qualityIssue
+        } else {
+          validatedFinalItems.push(item)
+        }
+      }
+      if (validatedFinalItems.length === 0) {
+        throw new Error(
+          `${ERROR_CODES.INVALID_PAYLOAD}: ${finalValidationReason ?? 'No valid Artboard passed preflight'}`,
+        )
+      }
+      finalItems = validatedFinalItems
+
+      const isPartialSuccess =
+        targetMode === 'new' && effectiveVariantCount > 1 && finalItems.length < effectiveVariantCount
+      let partialNotice: { kind: string; message: string; messageEn: string } | undefined
+      if (isPartialSuccess) {
+        const missingCount = effectiveVariantCount - finalItems.length
+        const reasonDetail = sanitizeDiagnosticText(
+          lastSecurityOrValidationError?.message ??
+            finalValidationReason ??
+            reactResult.toolArgsParseError?.parseError ??
+            '模型未能在剩余步数内完成其余 Variant',
+          undefined,
+          200,
+        )
+        const reasonDetailEn = sanitizeDiagnosticText(
+          lastSecurityOrValidationError?.message ??
+            finalValidationReason ??
+            reactResult.toolArgsParseError?.parseError ??
+            'Model stopped before generating the remaining Variant(s)',
+          undefined,
+          200,
+        )
+        partialNotice = {
+          kind: 'partial_variants',
+          message: `已保留 ${finalItems.length}/${effectiveVariantCount} 份达标 Artboard，缺失 ${missingCount} 份（原因：${reasonDetail}）`,
+          messageEn: `Kept ${finalItems.length}/${effectiveVariantCount} valid Artboard(s); ${missingCount} missing (reason: ${reasonDetailEn})`,
+        }
+        recorder.upsertStep({
+          id: 'stage2-partial',
+          title: partialNotice.message,
+          titleEn: partialNotice.messageEn,
+          durationLabel: 'WARN',
+          status: 'warn',
+          kind: 'preflight',
+        })
+      }
+
+      if (targetMode === 'iterate') {
+        finalItems = [finalItems[0]]
+      }
+
+      const committed = this.deps.workspaceStore.commitGeneratedArtboards({
+        projectId: params.projectId,
+        targetMode,
+        targetArtboardId,
+        tokensPatch: baseTokens,
+        clearPendingTokenReset: isReset,
+        items: finalItems,
+        signal: params.signal,
       })
-    }
 
-    let finalItems: StagedArtboardItem[] = [...stagedFiles]
-    let summaryZh: string | undefined = summaryFromPatchToolZh
-    let summaryEn: string | undefined = summaryFromPatchToolEn
-
-    if (reactResult.text.trim()) {
-      try {
-        const parsed = extractJsonFromLlmText(reactResult.text) as Record<string, unknown>
-        if (typeof parsed.summary === 'string') summaryZh = parsed.summary
-        if (typeof parsed.summaryEn === 'string') summaryEn = parsed.summaryEn
-        if (finalItems.length === 0) {
-          if (isScopedIteration && lastSecurityOrValidationError) {
-            throw lastSecurityOrValidationError
-          }
-          const validated = Stage2OutputSchema.parse(parsed)
-          const assembledItems = validated.artboards
-            .slice(0, effectiveVariantCount)
-            .map((ab, idx) =>
-              assembleArtboardItem(ab, idx, effectiveProjectTokens, {
-                requestedEngine: effectiveArtifactEngine,
-              }),
-            )
-          for (const item of assembledItems) {
-            const qualityIssue = validateArtboardPreflight(item, targetMode)
-            if (qualityIssue) {
-              throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
-            }
-          }
-          finalItems = assembledItems
-        }
-      } catch (err) {
-        if (finalItems.length === 0) {
-          if (lastSecurityOrValidationError) {
-            throw lastSecurityOrValidationError
-          }
-          const msg = err instanceof Error ? err.message : String(err)
-          if (msg.includes(ERROR_CODES.SECURITY_VIOLATION) || msg.includes(ERROR_CODES.INVALID_PAYLOAD)) {
-            throw err
-          }
-          throw new Error(
-            `Stage 2 did not produce valid Artboard output via tool or JSON output (steps=${reactResult.stepsExecuted}, tools=[${reactResult.toolNamesCalled.join(',')}], textLen=${reactResult.text.length})`,
-          )
-        }
+      syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
+      if (committed.iteratedArtboardId) {
+        this.deps.previewServer.invalidateArtboardFiles?.(
+          params.projectId,
+          committed.iteratedArtboardId,
+          touchedRelPathsForInvalidate.size > 0 ? [...touchedRelPathsForInvalidate] : undefined,
+        )
       }
-    }
 
-    if (finalItems.length === 0) {
-      if (lastSecurityOrValidationError) {
-        throw lastSecurityOrValidationError
-      }
-      throw new Error(
-        `Stage 2 produced zero Artboards (steps=${reactResult.stepsExecuted}, tools=[${reactResult.toolNamesCalled.join(',')}], textLen=${reactResult.text.length})`,
-      )
-    }
+      const doneMessage =
+        partialNotice?.message ??
+        summaryZh ??
+        (targetMode === 'iterate'
+          ? '已完成 Artboard 定点迭代，并自动留存前置 Snapshot'
+          : `已生成 ${finalItems.length} 个 Artboard 产物并同步本地隔离预览`)
+      const doneMessageEn =
+        partialNotice?.messageEn ??
+        summaryEn ??
+        (targetMode === 'iterate'
+          ? 'Completed Artboard iteration with immutable pre-edit Snapshot'
+          : `Generated ${finalItems.length} Artboard(s) & synced local preview`)
 
-    for (const item of finalItems) {
-      const qualityIssue = validateArtboardPreflight(item, targetMode)
-      if (qualityIssue) {
-        throw new Error(`${ERROR_CODES.INVALID_PAYLOAD}: ${qualityIssue}`)
-      }
-    }
-    if (targetMode === 'new' && finalItems.length < effectiveVariantCount) {
-      throw new Error(
-        `${ERROR_CODES.INVALID_PAYLOAD}: Stage 2 generated ${finalItems.length} of ${effectiveVariantCount} requested Artboard(s)`,
-      )
-    }
-
-    if (targetMode === 'iterate') {
-      finalItems = [finalItems[0]]
-    }
-
-    const committed = this.deps.workspaceStore.commitGeneratedArtboards({
-      projectId: params.projectId,
-      targetMode,
-      targetArtboardId,
-      tokensPatch: baseTokens,
-      clearPendingTokenReset: isReset,
-      items: finalItems,
-      signal: params.signal,
-    })
-
-    syncPreviewForProject(this.deps.workspaceStore, this.deps.previewServer, params.projectId)
-    if (committed.iteratedArtboardId) {
-      this.deps.previewServer.invalidateArtboardFiles?.(
-        params.projectId,
-        committed.iteratedArtboardId,
-        touchedRelPathsForInvalidate.size > 0 ? [...touchedRelPathsForInvalidate] : undefined,
-      )
-    }
-
-    const doneMessage =
-      summaryZh ??
-      (targetMode === 'iterate'
-        ? '已完成 Artboard 定点迭代，并自动留存前置 Snapshot'
-        : `已生成 ${finalItems.length} 个 Artboard 产物并同步本地隔离预览`)
-    const doneMessageEn =
-      summaryEn ??
-      (targetMode === 'iterate'
-        ? 'Completed Artboard iteration with immutable pre-edit Snapshot'
-        : `Generated ${finalItems.length} Artboard(s) & synced local preview`)
-
-    const completedSteps: AgentPhaseStep[] = [
-      runningSteps[0],
-      {
+      recorder.upsertStep({
         id: 'stage2-gen',
         title: doneMessage,
         titleEn: doneMessageEn,
         durationLabel: `${reactResult.stepsExecuted} step(s)`,
-        status: 'done',
-      },
-      {
+        status: isPartialSuccess ? 'warn' : 'done',
+        kind: 'phase',
+      })
+      recorder.upsertStep({
         id: 'stage2-preview',
         title: `已落盘 .fly-ui/ 并更新本地受控预览（共 ${committed.artboards.length} 张 Artboard）`,
         titleEn: `Persisted to .fly-ui/ & updated local preview (${committed.artboards.length} Artboard(s) total)`,
         durationLabel: 'SYNCED',
         status: 'done',
-      },
-    ]
+        kind: 'phase',
+      })
 
-    const confirmedBrief: DesignBriefDraft | null = brief
-      ? {
-          ...brief,
-          accent: effectiveAccent,
-          direction: effectiveDirection,
-          variantCount: effectiveVariantCount,
-          artifactEngine: effectiveArtifactEngine,
-          controlValues: {
-            ...effectiveControlValues,
+      const confirmedBrief: DesignBriefDraft | null = brief
+        ? {
+            ...brief,
+            accent: effectiveAccent,
+            direction: effectiveDirection,
+            variantCount: effectiveVariantCount,
             artifactEngine: effectiveArtifactEngine,
-          },
-          confirmed: true,
-        }
-      : null
+            controlValues: {
+              ...effectiveControlValues,
+              artifactEngine: effectiveArtifactEngine,
+            },
+            confirmed: true,
+          }
+        : null
 
-    this.deps.workspaceStore.updateSession(params.projectId, (current) => ({
-      ...current,
-      briefDraft: confirmedBrief,
-      messages: [
-        ...current.messages,
-        {
-          id: `phase-${params.runId}`,
-          role: 'phase',
-          text: doneMessage,
-          textEn: doneMessageEn,
-          steps: completedSteps,
-          badge: 'DONE',
-          createdAt: new Date().toISOString(),
-        },
-      ],
-    }))
+      const finalTrace = recorder.snapshot(isPartialSuccess ? 'warn' : 'complete', {
+        brief: confirmedBrief ?? undefined,
+        finished: true,
+      })
+      const finalBadge = isPartialSuccess ? 'WARN' : 'DONE'
 
-    this.deps.emitEvent({
-      runId: params.runId,
-      type: 'complete',
-      message: doneMessage,
-      messageEn: doneMessageEn,
-      badge: 'DONE',
-      steps: completedSteps,
-      brief: confirmedBrief ?? undefined,
-      artboards: committed.artboards,
-      activeArtboardId: committed.activeArtboardId,
-      iteratedArtboardId: committed.iteratedArtboardId,
-      tokens: committed.meta.tokens,
-      pendingTokenReset: Boolean(committed.meta.pendingTokenReset),
-    })
+      this.deps.workspaceStore.updateSession(params.projectId, (current) => ({
+        ...current,
+        briefDraft: confirmedBrief,
+      }))
+      this.deps.workspaceStore.upsertRunTraceMessage(params.projectId, {
+        id: `phase-${params.runId}`,
+        runId: params.runId,
+        role: 'phase',
+        text: doneMessage,
+        textEn: doneMessageEn,
+        steps: finalTrace.steps,
+        badge: finalBadge,
+        brief: confirmedBrief ?? undefined,
+        runTrace: finalTrace,
+      })
+
+      this.deps.emitEvent({
+        runId: params.runId,
+        type: 'complete',
+        stage: stageKind,
+        routeMeta: recorder.getRouteMeta(),
+        message: doneMessage,
+        messageEn: doneMessageEn,
+        badge: finalBadge,
+        steps: finalTrace.steps,
+        progress: recorder.getProgress(),
+        trace: finalTrace,
+        brief: confirmedBrief ?? undefined,
+        artboards: committed.artboards,
+        activeArtboardId: committed.activeArtboardId,
+        iteratedArtboardId: committed.iteratedArtboardId,
+        tokens: committed.meta.tokens,
+        pendingTokenReset: Boolean(committed.meta.pendingTokenReset),
+        ...(partialNotice ? { notice: partialNotice } : {}),
+      })
+    } catch (err) {
+      if (params.signal.aborted || (err instanceof ModelAdapterError && err.kind === 'aborted')) {
+        throw err
+      }
+      if (err instanceof AgentStageError) {
+        throw err
+      }
+      const diagnostics = buildStructuredDiagnostics({
+        error: err,
+        stage: stageKind,
+        routeMeta: recorder.getRouteMeta(),
+        finishReason: stage2FinishReason,
+        stepsExecuted: stage2StepsExecuted,
+        toolCalls: stage2ToolCalls,
+        rawExcerpt: stage2RawExcerpt,
+      })
+      recorder.upsertStep({
+        id: 'stage2-gen',
+        title: `生成失败：${diagnostics.summary}`,
+        titleEn: `Generation failed: ${diagnostics.summaryEn}`,
+        durationLabel: 'ERR',
+        status: 'error',
+        kind: 'phase',
+      })
+      throw new AgentStageError(err instanceof Error ? err.message : diagnostics.summaryEn, {
+        diagnostics,
+        trace: recorder.snapshot('error', { diagnostics }),
+        cause: err,
+      })
+    }
   }
 }

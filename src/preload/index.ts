@@ -35,6 +35,7 @@ const flyApi: FlyApi = {
     startBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_START_BRIEF, input),
     confirmBrief: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CONFIRM_BRIEF, input),
     sendPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_SEND_PROMPT, input),
+    retryRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RETRY_RUN, input),
     cancelRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CANCEL_RUN, input),
     resolvePermission: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, input),
     getSession: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_GET_SESSION, input),

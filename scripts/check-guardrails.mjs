@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import ts from 'typescript'
@@ -82,7 +83,7 @@ for (const file of srcFiles) {
 
 // 3) GLOSSARY.md _Avoid_ term detector across src/ and tests/
 const glossaryBanPattern =
-  /变体|画布|输入坞|Input Dock|桌宠|挂件|聊天框|toggle-pet|cmdk_toggle_pet|局部重绘|区域重生成|内联聊天|行号标签|热补丁|动态锁定/
+  /变体|画布|输入坞|Input Dock|桌宠|挂件|聊天框|toggle-pet|cmdk_toggle_pet|局部重绘|区域重生成|内联聊天|行号标签|热补丁|动态锁定|日志卡|气泡记录|生成日志|推理原文|思考日志|思维链文本|状态徽章|进度弹窗|加载条/
 scanLines([...srcFiles, ...testFiles], (file, lineNo, text) => {
   const m = glossaryBanPattern.exec(text)
   if (m) {
@@ -419,6 +420,46 @@ scanLines(testFiles, (file, lineNo, text) => {
         `REQUIRED_SCAFFOLD_FILES (${standaloneList.join(', ')}) differs from PREVIEW_RUNTIME_TEMPLATE_FILES (${baseList.join(', ')}).`,
       )
     }
+  }
+}
+
+// 14) Ban tracked node_modules entries (e.g. accidental mode 120000 worktree symlinks)
+try {
+  const trackedNodeModules = execFileSync('git', ['ls-files', '--', 'node_modules', '**/node_modules'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim()
+  if (trackedNodeModules) {
+    addViolation(
+      join(REPO_ROOT, '.gitignore'),
+      1,
+      'no-tracked-node-modules',
+      `Tracked node_modules entry detected in git index (${trackedNodeModules}); remove with "git rm --cached" and keep "node_modules" ignored.`,
+    )
+  }
+} catch {
+  // Outside a git checkout (e.g. source archive): skip git index check
+}
+
+// 15) Require detaching NTFS junctions/symlinks before recursive rmSync in scripts/ and tests/
+const scriptFiles = walkFiles(join(REPO_ROOT, 'scripts'), ['.mjs', '.js', '.ts'])
+for (const file of [...scriptFiles, ...testFiles]) {
+  if (toPosixRel(file) === 'scripts/check-guardrails.mjs') continue
+  const content = readFileSync(file, 'utf8')
+  const createsJunction =
+    /\bsymlinkSync\s*\([\s\S]{0,240}['"]junction['"]/.test(content) &&
+    /\brmSync\s*\([\s\S]{0,160}recursive\s*:\s*true/.test(content)
+  if (!createsJunction) continue
+  const detachesSafely =
+    /\blstatSync\s*\(/.test(content) && (/\bunlinkSync\s*\(/.test(content) || /\brmdirSync\s*\(/.test(content))
+  if (!detachesSafely) {
+    addViolation(
+      file,
+      1,
+      'detach-junction-before-rm',
+      'Detach symlink/junction via lstatSync() + unlinkSync()/rmdirSync() before recursive rmSync() so Windows never traverses a junction into host node_modules.',
+    )
   }
 }
 

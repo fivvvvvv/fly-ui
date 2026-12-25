@@ -1,10 +1,14 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  AlertCircle,
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Columns3,
   FolderPlus,
   LayoutPanelTop,
+  Loader2,
   MessageSquareText,
   MousePointer2,
   Palette,
@@ -25,10 +29,12 @@ import {
 } from '@shared/constants/workbench'
 import type { CanvasToolMode } from '@shared/types/domain'
 import { SegmentedControl, StudioPopover } from '../../components/ui/StudioPrimitives'
+import { useAgentStore } from '../../stores/useAgentStore'
 import { useCanvasStore } from '../../stores/useCanvasStore'
 import { useProjectStore } from '../../stores/useProjectStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore'
+import { deriveRunPillSummary } from '../../utils/runObservability'
 import { formatShortcut, isMacPlatform } from '../../utils/shortcuts'
 
 interface TopBarProps {
@@ -36,9 +42,10 @@ interface TopBarProps {
 }
 
 export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
-  const { t } = useTranslation()
-  const [themePopoverOpen, setThemePopoverOpen] = React.useState(false)
-  const [projectPopoverOpen, setProjectPopoverOpen] = React.useState(false)
+  const { t, i18n } = useTranslation()
+  const [themePopoverOpen, setThemePopoverOpen] = useState(false)
+  const [projectPopoverOpen, setProjectPopoverOpen] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const currentProject = useProjectStore((s) => s.currentProject)
   const recentProjects = useProjectStore((s) => s.recentProjects)
   const openProject = useProjectStore((s) => s.openProject)
@@ -46,12 +53,22 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const startRepoDev = useProjectStore((s) => s.startRepoDev)
   const stopRepoDev = useProjectStore((s) => s.stopRepoDev)
 
+  const isGenerating = useAgentStore((s) => s.isGenerating)
+  const activeRunTrace = useAgentStore((s) => s.activeRunTrace)
+  const liveStatusMessage = useAgentStore((s) => s.liveStatusMessage)
+  const liveStatusMessageEn = useAgentStore((s) => s.liveStatusMessageEn)
+  const messages = useAgentStore((s) => s.messages)
+  const briefDraft = useAgentStore((s) => s.briefDraft)
+  const pendingPermissions = useAgentStore((s) => s.pendingPermissions)
+  const lastCompletedAt = useAgentStore((s) => s.lastCompletedAt)
+
   const layout = useWorkbenchStore((s) => s.layout)
   const leftDrawerOpen = useWorkbenchStore((s) => s.leftDrawerOpen)
   const splitLeftOpen = useWorkbenchStore((s) => s.splitLeftOpen)
   const rightInspectorOpen = useWorkbenchStore((s) => s.rightInspectorOpen)
   const setLayout = useWorkbenchStore((s) => s.setLayout)
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel)
+  const revealFlowPanel = useWorkbenchStore((s) => s.revealFlowPanel)
   const setRightInspectorOpen = useWorkbenchStore((s) => s.setRightInspectorOpen)
   const setCmdkOpen = useWorkbenchStore((s) => s.setCmdkOpen)
   const setNewProjectModalOpen = useWorkbenchStore((s) => s.setNewProjectModalOpen)
@@ -73,6 +90,40 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
   const leftActive =
     layout === 'dock' ? leftDrawerOpen : layout === 'split' ? splitLeftOpen : true
   const isMac = isMacPlatform(platform)
+
+  useEffect(() => {
+    if (isGenerating) {
+      setNowMs(Date.now())
+      const timer = setInterval(() => {
+        setNowMs(Date.now())
+      }, 1000)
+      return () => clearInterval(timer)
+    }
+    if (lastCompletedAt) {
+      const now = Date.now()
+      const remainingMs = lastCompletedAt + 12_500 - now
+      if (remainingMs <= 0) return
+      setNowMs(now)
+      const timer = setTimeout(() => {
+        setNowMs(Date.now())
+      }, remainingMs)
+      return () => clearTimeout(timer)
+    }
+    return undefined
+  }, [isGenerating, lastCompletedAt])
+
+  const runPill = deriveRunPillSummary({
+    isGenerating,
+    activeRunTrace,
+    liveStatusMessage,
+    liveStatusMessageEn,
+    messages,
+    briefDraft,
+    pendingPermissions,
+    locale: i18n.language,
+    nowMs,
+    lastCompletedAt,
+  })
 
   return (
     <header className="topbar" data-testid="workbench-topbar">
@@ -269,6 +320,38 @@ export const TopBar: React.FC<TopBarProps> = ({ onFitStage }) => {
       </div>
 
       <div className="topbar-right">
+        {runPill && (
+          <button
+            type="button"
+            className={`topbar-run-pill tone-${runPill.tone} no-drag`}
+            aria-label={t('run_pill_aria')}
+            title={t('run_pill_tooltip')}
+            onClick={() =>
+              revealFlowPanel({
+                focusRunId: runPill.focusRunId ?? null,
+                focusTarget: runPill.focusTarget,
+              })
+            }
+            data-testid="topbar-run-pill"
+            data-status={runPill.tone}
+            data-kind={runPill.kind}
+          >
+            {runPill.tone === 'running' ? (
+              <Loader2 size={12} className="run-spin" style={{ flexShrink: 0 }} />
+            ) : runPill.tone === 'error' ? (
+              <AlertCircle size={12} style={{ flexShrink: 0 }} />
+            ) : runPill.tone === 'warn' ? (
+              <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+            ) : (
+              <CheckCircle2 size={12} style={{ flexShrink: 0 }} />
+            )}
+            <span className="topbar-run-pill-label">{runPill.label}</span>
+            {runPill.elapsedLabel && (
+              <span className="topbar-run-pill-time tabular">{runPill.elapsedLabel}</span>
+            )}
+          </button>
+        )}
+
         {currentProject?.mode === 'repo' && (
           <div className="repo-dev-pill no-drag" data-testid="repo-dev-controls">
             <span

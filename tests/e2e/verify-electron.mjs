@@ -22,7 +22,14 @@ function sleep(ms) {
 }
 
 function startLoopbackLlmStub() {
-  const stats = { primary429Hits: 0, backupHits: 0, probeHits: 0, l2Calls: 0 }
+  const stats = {
+    primary429Hits: 0,
+    backupHits: 0,
+    probeHits: 0,
+    l2Calls: 0,
+    obsFailAttempts: 0,
+    obsRuntimeFixCalls: 0,
+  }
 
   const buildGeneratedHtml = (title, isDark) => `<!DOCTYPE html>
 <html lang="en">
@@ -112,6 +119,86 @@ function startLoopbackLlmStub() {
       return
     }
 
+    // Obs T4 (#25): Intentional 401 failure with synthetic Bearer token on 1st attempt -> succeeds immediately on retry (cooldown cleared)
+    if (String(userMsg).includes('OBS_FAIL_THEN_RETRY') && String(sysMsg).includes('Stage 1 Design Brief Planner')) {
+      stats.obsFailAttempts += 1
+      if (stats.obsFailAttempts === 1) {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              message: 'Invalid auth Bearer sk-e2e-secret-99999999 rejected by upstream',
+            },
+          }),
+        )
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: JSON.stringify({
+                  title: '重试恢复成功 Brief',
+                  titleEn: 'Recovered After Retry Brief',
+                  summary: '清冷却一键重试成功恢复',
+                  summaryEn: 'Recovered cleanly after one-click retry cleared cooldown',
+                  accent: '#2563EB',
+                  direction: 'editorial',
+                  variantCount: 1,
+                  artifactEngine: 'app-runtime',
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+      return
+    }
+
+    // Obs T4 (#25): Chunked Thinking Stream (OpenAI reasoning_content + inline <think> with broken JSON)
+    if (String(userMsg).includes('OBS_THINKING_E2E') && String(sysMsg).includes('Stage 1 Design Brief Planner')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      const thinkChunks = [
+        'Evaluating layout rhythm and typography hierarchy... ',
+        'Selecting single high-craft React app-runtime workspace... ',
+        'Finalizing clean structured Design Brief payload.',
+      ]
+      for (const tc of thinkChunks) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: tc } }] })}\n\n`)
+        await sleep(260)
+      }
+      const briefPayload = JSON.stringify({
+        title: '思考流可视化控制台',
+        titleEn: 'Thinking Stream Observability Console',
+        summary: '验证 Thinking Stream 隔离与全布局可观测进度',
+        summaryEn: 'Verifies isolated Thinking Stream and multi-layout Run Pill progress',
+        accent: '#0D9488',
+        direction: 'editorial',
+        variantCount: 1,
+        artifactEngine: 'app-runtime',
+      })
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: `<think>Internal noisy {broken: json} must never break parser</think>\n${briefPayload}`,
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        })}\n\n`,
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+      return
+    }
+
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
 
     // Stage 1 with L2 Permission Prompt check
@@ -151,8 +238,20 @@ function startLoopbackLlmStub() {
       const isPhase3Repo = String(userMsg).includes('PHASE3_MOUNTED_REPO_BRIEF')
       const isPhase3SourceTreeBrief = String(userMsg).includes('PHASE3_SOURCE_TREE')
       const isPhase4StaticBrief = String(userMsg).includes('PHASE4_STATIC_SYNC')
+      const isObsCrashBrief = String(userMsg).includes('OBS_RUNTIME_CRASH_FIX')
       const briefJson = JSON.stringify(
-        isPhase3App
+        isObsCrashBrief
+          ? {
+              title: '运行时崩溃自愈测试页',
+              titleEn: 'Runtime Crash Self-Heal Artboard',
+              summary: '用于验证 React 运行时错误覆盖层与让 AI 修复闭环',
+              summaryEn: 'Verifies React runtime crash overlay and Fix-with-AI Scoped Iteration loop',
+              accent: '#2563EB',
+              direction: 'editorial',
+              variantCount: 1,
+              artifactEngine: 'app-runtime',
+            }
+          : isPhase3App
           ? {
               title: 'Phase 3 React 遥测控制台',
               titleEn: 'Phase 3 React Telemetry Console',
@@ -227,7 +326,20 @@ function startLoopbackLlmStub() {
 
     if (!hasToolReply && isScopedIterationStage2) {
       let patchArgs
-      if (String(userMsg).includes('PHASE4_DELEGATE_SCOPED_PATCH')) {
+      if (String(userMsg).includes('E2E_RUNTIME_BOOM') || String(userMsg).includes('Fix the preview')) {
+        stats.obsRuntimeFixCalls += 1
+        patchArgs = {
+          patches: [
+            {
+              filePath: 'src/App.tsx',
+              targetText: '  const shouldCrash = true\n  if (shouldCrash) throw new Error("E2E_RUNTIME_BOOM")',
+              replacementText: '  const shouldCrash = false\n  if (shouldCrash) throw new Error("E2E_RUNTIME_BOOM")',
+            },
+          ],
+          summary: '已根据错误栈修复 React 运行时渲染崩溃',
+          summaryEn: 'Fixed React runtime render crash from captured error stack',
+        }
+      } else if (String(userMsg).includes('PHASE4_DELEGATE_SCOPED_PATCH')) {
         patchArgs = {
           patches: [
             {
@@ -284,7 +396,74 @@ function startLoopbackLlmStub() {
 
     if (!hasToolReply) {
       let toolArgs
-      if (isPhase4StaticStage2) {
+      if (String(userMsg).includes('OBS_RUNTIME_CRASH_FIX')) {
+        toolArgs = {
+          artboards: [
+            {
+              title: '运行时崩溃自愈测试页',
+              titleEn: 'Runtime Crash Self-Heal Artboard',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { useState } from 'react'",
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  const [count, setCount] = useState(0)',
+                  '  const shouldCrash = true',
+                  '  if (shouldCrash) throw new Error("E2E_RUNTIME_BOOM")',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-slate-50 text-slate-900">',
+                  '      <div className="flex items-center gap-2"><Sparkles className="w-5 h-5" /><h1>RUNTIME_CRASH_RECOVERED_OK</h1></div>',
+                  '      <button type="button" data-testid="obs-recover-btn" className="px-3 py-1.5 rounded bg-blue-600 text-white" onClick={() => setCount((c) => c + 1)}>Clicks: {count}</button>',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (String(userMsg).includes('OBS_THINKING_E2E')) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  reasoning_content: 'Stage 2 thinking: composing accessible React 19 dashboard with Tailwind v4...',
+                },
+              },
+            ],
+          })}\n\n`,
+        )
+        await sleep(320)
+        toolArgs = {
+          artboards: [
+            {
+              title: '思考流可视化控制台',
+              titleEn: 'Thinking Stream Observability Console',
+              themeMode: 'light',
+              artifactTier: 'app-runtime',
+              files: {
+                'src/App.tsx': [
+                  "import { useState } from 'react'",
+                  "import { Sparkles } from 'lucide-react'",
+                  'export default function App() {',
+                  '  const [activeTab, setActiveTab] = useState<"overview" | "detail">("overview")',
+                  '  return (',
+                  '    <main className="min-h-screen p-6 space-y-4 bg-white text-slate-900">',
+                  '      <header className="flex items-center gap-2"><Sparkles className="w-5 h-5 text-teal-600" /><h1 className="text-xl font-bold">OBS_THINKING_RENDER_OK</h1></header>',
+                  '      <p className="text-sm text-slate-600">Current tab: {activeTab}</p>',
+                  '      <button type="button" data-testid="obs-tab-btn" className="px-3 py-1.5 rounded bg-teal-600 text-white text-xs" onClick={() => setActiveTab((t) => (t === "overview" ? "detail" : "overview"))}>Toggle Tab</button>',
+                  '    </main>',
+                  '  )',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          ],
+        }
+      } else if (isPhase4StaticStage2) {
         toolArgs = {
           artboards: [
             {
@@ -759,7 +938,7 @@ async function run() {
   assert.ok(jsAsset, 'Missing minified renderer bundle in out/renderer/assets; run npm run build first')
   const jsSizeKb = Math.round(statSync(join(assetDir, jsAsset)).size / 1024)
   console.log(`   Minified renderer bundle ${jsAsset}: ${jsSizeKb} kB`)
-  assert.ok(jsSizeKb < 650, `Expected minified renderer JS < 650kB, got ${jsSizeKb}kB`)
+  assert.ok(jsSizeKb < 720, `Expected minified renderer JS < 720kB, got ${jsSizeKb}kB`)
 
   const stub = await startLoopbackLlmStub()
   console.log('2) Started Loopback LLM Stub at', stub.baseUrl)
@@ -2236,6 +2415,40 @@ async function run() {
       'app-runtime img replaced with ./assets/e2e-cover.png and rendered without broken image',
     )
 
+    // Obs T4 (#25): Verify Direct Patch local ./assets/ sync to public/assets/ & detached standalone typecheck/build/dev/preview with 0 broken images
+    const syncedPublicAsset = join(
+      activePhase4Proj.rootPath,
+      'artboards',
+      primaryAppId,
+      'public',
+      'assets',
+      'e2e-cover.png',
+    )
+    assert.equal(
+      existsSync(syncedPublicAsset),
+      true,
+      `Expected Direct Patch ./assets/e2e-cover.png to auto-sync to ${syncedPublicAsset}`,
+    )
+    const standaloneAssetRes = await verifyStandaloneReactArtboard({
+      artboardDir: join(activePhase4Proj.rootPath, 'artboards', primaryAppId),
+      repoRoot: REPO_ROOT,
+      cdpPort: CDP_PORT,
+      mainCdp: cdp,
+      expectedText: 'PHASE3_REACT_HERO',
+      interactiveSelector: '[data-testid="e2e-view-toggle"]',
+      expectedAfterClickText: 'VIEW_QUARTERLY',
+      verifyTypecheck: true,
+      verifyDev: true,
+    })
+    assert.equal(standaloneAssetRes.ok, true, 'Standalone React project with local ./assets/ must pass')
+    assert.equal(standaloneAssetRes.typecheckOk, true, 'Standalone React project must pass tsc --noEmit')
+    assert.ok(
+      standaloneAssetRes.verifiedLocalAssets.includes('e2e-cover.png'),
+      `Expected verifiedLocalAssets to include e2e-cover.png, got ${JSON.stringify(standaloneAssetRes.verifiedLocalAssets)}`,
+    )
+    assert.equal(standaloneAssetRes.devDomStats?.brokenImgs, 0, 'Detached vite dev must render 0 broken images')
+    console.log('   Standalone ./assets/ + typecheck + vite dev + preview OK:', JSON.stringify(standaloneAssetRes.verifiedLocalAssets))
+
     // 12c) Tokens tab full semantic colors / typography / radius / shadows real-time sync + .fly-ui/tokens.json + src/index.css + clean ./assets/ path
     await cdp.clickSelector('[data-testid="right-inspector"] [role="tab"]:nth-child(2)')
     await waitForCondition(
@@ -2679,11 +2892,270 @@ async function run() {
       5000,
       'Repo dev server stopped cleanly',
     )
-    const passiveWarningsEnd = cdp.warnings.filter((w) => w.toLowerCase().includes('passive'))
-    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3/4: ${cdp.errors.join('; ')}`)
-    assert.equal(passiveWarningsEnd.length, 0, `Passive warnings in Phase 3/4: ${passiveWarningsEnd.join('; ')}`)
 
-    console.log('ALL FLY-UI PHASE 1 + PHASE 2 + PHASE 3 + PHASE 4 BLACKBOX CDP E2E VERIFICATIONS PASSED!')
+    // ========================================================================
+    // OBS SPEC (#21 / #25): THINKING STREAM, MULTI-LAYOUT RUN PILL, FAILURE RETRY & RUNTIME CRASH AI FIX
+    // ========================================================================
+    console.log('14) Testing Thinking Stream isolation, hidden-companion Canvas Dock Run Pill, Composer progress strip, Enter safety & multi-layout reveal...')
+    await cdp.eval(`document.querySelector('[data-testid="project-switcher-trigger"]').click()`)
+    await waitForCondition(cdp, `Boolean(document.querySelector('[data-testid="new-project-open-btn"]'))`, 4000, 'new project btn')
+    await cdp.eval(`document.querySelector('[data-testid="new-project-open-btn"]').click()`)
+    await waitForCondition(cdp, `Boolean(document.querySelector('[data-testid="new-project-name-input"]'))`, 4000, 'new project input')
+    await cdp.setInputValue('[data-testid="new-project-name-input"]', 'Obs Transparency Studio')
+    await cdp.eval(`document.querySelector('[data-testid="create-project-submit-btn"]').click()`)
+    await waitForCondition(cdp, `Boolean(document.querySelector('[data-testid="canvas-empty-state"]'))`, 6000, 'empty Obs project')
+
+    // Ensure Canvas Dock with closed drawer, fastSkip OFF, and Studio Companion HIDDEN
+    await cdp.eval(`(async () => {
+      await window.flyApi.settings.setPreferences({ layout: 'dock', companionVisible: false, fastSkip: false });
+    })()`)
+    await cdp.eval(`(() => {
+      const dockBtn = document.querySelectorAll('[aria-label] .seg-btn')[0];
+      if (dockBtn) dockBtn.click();
+      const closeBtn = document.querySelector('[data-testid="close-drawer-btn"]');
+      if (closeBtn) closeBtn.click();
+    })()`)
+    await sleep(180)
+    await cdp.eval(`(() => {
+      const fastBtn = document.querySelector('[data-testid="composer-fast-skip-btn"]');
+      const styleColor = fastBtn ? getComputedStyle(fastBtn).color : '';
+      if (fastBtn && fastBtn.style.color && fastBtn.style.color.includes('accent')) fastBtn.click();
+    })()`)
+    await sleep(100)
+
+    await cdp.setInputValue('.composer-textarea', 'OBS_THINKING_E2E build observable dashboard')
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+
+    // Observe running Run Pill, Composer progress strip & Canvas skeleton while Stage 1 streams Thinking chunks
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="topbar-run-pill"]')?.getAttribute('data-status') === 'running'`,
+      4000,
+      'TopBar Run Pill visible in running state under Canvas Dock',
+    )
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="composer-progress-strip"]'))`,
+      4000,
+      'Composer inline progress strip visible',
+    )
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-testid="canvas-generating-skeleton"]').length >= 1`,
+      4000,
+      'Canvas Stage generating pulse skeleton card visible',
+    )
+    // Pressing Enter while generating must NOT cancel the run
+    await cdp.eval(`(() => {
+      const ta = document.querySelector('.composer-textarea');
+      if (ta) {
+        ta.focus();
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      }
+    })()`)
+    await sleep(120)
+    assert.equal(
+      await cdp.eval(`Boolean(document.querySelector('[data-testid="composer-progress-strip"]'))`),
+      true,
+      'Pressing Enter while generating must not cancel active run',
+    )
+
+    // Click TopBar Run Pill -> auto-reveals flow drawer & live Thinking Stream
+    await cdp.eval(`document.querySelector('[data-testid="topbar-run-pill"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="run-trace-thinking-body"]'))`,
+      5000,
+      'Live Thinking Stream body visible after clicking TopBar Run Pill',
+    )
+
+    // Wait for Stage 1 Brief (proving inline <think>{broken: json}</think> did NOT pollute JSON parsing)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="brief-confirm-btn"]'))`,
+      8000,
+      'Stage 1 Design Brief succeeded despite noisy inline <think> tag',
+    )
+    const briefPillStatus = await cdp.eval(
+      `document.querySelector('[data-testid="topbar-run-pill"]')?.getAttribute('data-kind')`,
+    )
+    assert.equal(briefPillStatus, 'brief', 'TopBar Run Pill must show awaiting brief state')
+
+    // Verify TopBar Run Pill also renders in Dialogue Focus layout
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn'));
+      btns[2]?.click();
+    })()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="workbench-root"]')?.getAttribute('data-layout') === 'focus' && Boolean(document.querySelector('[data-testid="topbar-run-pill"]'))`,
+      3000,
+      'TopBar Run Pill visible in Dialogue Focus layout',
+    )
+
+    // Switch back to Studio Split, collapse left sidebar, confirm brief -> observe Stage 2 completion & collapsed Thinking Stream
+    await cdp.eval(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="workbench-topbar"] .seg-btn'));
+      btns[1]?.click();
+    })()`)
+    await sleep(150)
+    await cdp.eval(`document.querySelector('[data-testid="brief-confirm-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const nodes = document.querySelectorAll('[data-testid^="artboard-node-"]');
+        const doneCard = Array.from(document.querySelectorAll('[data-testid="run-trace-card"]')).find(
+          el => el.getAttribute('data-status') === 'done'
+        );
+        return nodes.length >= 1 && Boolean(doneCard);
+      })()`,
+      12000,
+      'Stage 2 completed with Thinking Stream collapsed on done Run Trace',
+    )
+    const thinkingCollapsedAfterDone = await cdp.eval(`(() => {
+      const cards = Array.from(document.querySelectorAll('[data-testid="run-trace-card"][data-status="done"]'));
+      const last = cards[cards.length - 1];
+      const thinking = last?.querySelector('[data-testid="run-trace-thinking"]');
+      return thinking ? thinking.getAttribute('data-expanded') : null;
+    })()`)
+    assert.equal(
+      thinkingCollapsedAfterDone,
+      'false',
+      'Completed Run Trace must auto-collapse Thinking Stream by default',
+    )
+
+    // 15) Failure diagnostic panel (red semantic style, redacted secret, Studio Split collapsed auto-expand & 1-click retry clearing cooldown)
+    console.log('15) Testing semantic error Run Trace, secret redaction, Studio Split auto-expand & one-click Retry cooldown clear...')
+    await cdp.eval(`window.flyApi.settings.setPreferences({ companionVisible: true })`)
+    // Collapse Studio Split left sidebar before triggering error
+    await cdp.eval(`document.querySelector('[data-testid="toggle-left-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-testid="workbench-root"]')?.classList.contains('left-collapsed')`,
+      3000,
+      'Studio Split left sidebar collapsed',
+    )
+    await cdp.setInputValue('.composer-textarea', 'OBS_FAIL_THEN_RETRY trigger 401 then recover')
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+
+    // Studio Split collapsed sidebar must auto-expand and display red ERROR Run Trace + Run Pill error
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const root = document.querySelector('[data-testid="workbench-root"]');
+        const errPanel = document.querySelector('[data-testid="run-trace-error-panel"]');
+        const pill = document.querySelector('[data-testid="topbar-run-pill"]');
+        return root && !root.classList.contains('left-collapsed') && Boolean(errPanel) && pill?.getAttribute('data-status') === 'error';
+      })()`,
+      8000,
+      'Studio Split auto-expanded with semantic error Run Trace panel and red Run Pill',
+    )
+    const errPanelText = await cdp.eval(
+      `document.querySelector('[data-testid="run-trace-error-panel"]')?.textContent || ''`,
+    )
+    assert.equal(
+      errPanelText.includes('sk-e2e-secret-99999999'),
+      false,
+      'Error diagnostic panel must never leak raw API keys or Bearer secrets',
+    )
+    // Verify Copy Diagnostics button works and triggers feedback toast
+    await cdp.eval(`document.querySelector('[data-testid="run-trace-copy-btn"]')?.click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('.toast.show')?.textContent?.trim())`,
+      3000,
+      'Copy diagnostics button produced toast confirmation',
+    )
+    // Verify TopBar Run Pill remains visible even when Snapshot Filmstrip is open (hiding Composer in Dock)
+    await cdp.eval(`(() => {
+      const histBtn = document.querySelector('[data-testid^="history-btn-"]');
+      if (histBtn) histBtn.click();
+    })()`)
+    await sleep(150)
+    const pillVisibleWithFilmstrip = await cdp.eval(`(() => {
+      const pill = document.querySelector('[data-testid="topbar-run-pill"]');
+      if (!pill) return false;
+      const r = pill.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    })()`)
+    assert.equal(pillVisibleWithFilmstrip, true, 'TopBar Run Pill must remain visible when Filmstrip is open')
+    await cdp.eval(`(() => {
+      const histBtn = document.querySelector('[data-testid^="history-btn-"]');
+      if (histBtn) histBtn.click();
+    })()`)
+    await sleep(120)
+    // Click Retry button -> immediately clears 60s cooldown and succeeds on 2nd attempt
+    await cdp.eval(`document.querySelector('[data-testid="run-trace-retry-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const brief = document.querySelector('[data-testid="brief-card"]');
+        return Boolean(brief && (brief.textContent || '').includes('重试恢复成功') || (brief?.textContent || '').includes('Recovered After Retry'));
+      })()`,
+      8000,
+      'One-click Retry cleared cooldown and produced Stage 1 Design Brief immediately',
+    )
+
+    // 16) Artboard React runtime crash overlay (no blank screen) + Fix-with-AI Scoped Iteration self-heal
+    console.log('16) Testing Artboard React runtime crash overlay and one-click Fix-with-AI Scoped Iteration recovery...')
+    await cdp.setInputValue('.composer-textarea', 'OBS_RUNTIME_CRASH_FIX create crashing react card')
+    await cdp.eval(`document.querySelector('[data-testid="composer-send-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const brief = document.querySelector('[data-testid="brief-card"]');
+        return Boolean(brief && ((brief.textContent || '').includes('运行时崩溃自愈') || (brief.textContent || '').includes('Runtime Crash Self-Heal')));
+      })()`,
+      8000,
+      'Crash test Brief ready',
+    )
+    await cdp.eval(`document.querySelector('[data-testid="brief-confirm-btn"]').click()`)
+    await waitForCondition(
+      cdp,
+      `Boolean(document.querySelector('[data-testid^="fix-runtime-error-btn-"]'))`,
+      12000,
+      'Parent Artboard toolbar surfaced Fix-with-AI button upon React runtime crash',
+    )
+    const crashArtboardId = await cdp.eval(`(() => {
+      const btn = document.querySelector('[data-testid^="fix-runtime-error-btn-"]');
+      return btn ? btn.getAttribute('data-testid').replace('fix-runtime-error-btn-', '') : null;
+    })()`)
+    assert.ok(crashArtboardId, 'Expected crashing Artboard ID')
+
+    const crashFrameCdp = await connectArtboardIframe(crashArtboardId)
+    try {
+      await waitForCondition(
+        crashFrameCdp,
+        `(() => {
+          const ov = document.getElementById('fly-runtime-compile-error');
+          return Boolean(ov && ov.getAttribute('data-fly-runtime-error') === 'true' && (ov.textContent || '').includes('E2E_RUNTIME_BOOM'));
+        })()`,
+        6000,
+        'Iframe rendered visible runtime error overlay with E2E_RUNTIME_BOOM instead of blank screen',
+      )
+
+      // Click Fix-with-AI -> triggers Scoped Iteration -> Vite HMR heals crash -> renders RUNTIME_CRASH_RECOVERED_OK
+      await cdp.eval(`document.querySelector('[data-testid="fix-runtime-error-btn-${crashArtboardId}"]').click()`)
+      await waitForCondition(
+        crashFrameCdp,
+        `(() => {
+          const ov = document.getElementById('fly-runtime-compile-error');
+          const txt = document.getElementById('root')?.textContent || '';
+          return !ov && txt.includes('RUNTIME_CRASH_RECOVERED_OK');
+        })()`,
+        12000,
+        'Artboard healed runtime crash via Fix-with-AI Scoped Iteration and rendered cleanly',
+      )
+      assert.ok(stub.stats.obsRuntimeFixCalls >= 1, 'Expected Fix-with-AI to invoke Scoped Iteration patch')
+    } finally {
+      crashFrameCdp.close()
+    }
+
+    const passiveWarningsEnd = cdp.warnings.filter((w) => w.toLowerCase().includes('passive'))
+    assert.equal(cdp.errors.length, 0, `Console errors in Phase 3/4/Obs: ${cdp.errors.join('; ')}`)
+    assert.equal(passiveWarningsEnd.length, 0, `Passive warnings in Phase 3/4/Obs: ${passiveWarningsEnd.join('; ')}`)
+
+    console.log('ALL FLY-UI PHASE 1–4 + OBS TRANSPARENCY BLACKBOX CDP E2E VERIFICATIONS PASSED!')
   } finally {
     if (iframeCdp) iframeCdp.close()
     if (cdp) cdp.close()

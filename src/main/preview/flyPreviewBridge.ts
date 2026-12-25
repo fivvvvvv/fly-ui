@@ -65,6 +65,253 @@ export function buildPreviewBridgeScript(artboardId: string): string {
     }
   }
 
+  var lastReportedErrorKey = '';
+  var lastReportedErrorAt = 0;
+
+  function isZhUi() {
+    var docLang = ((document.documentElement && document.documentElement.getAttribute('lang')) || '').trim();
+    if (docLang) {
+      return /^zh/i.test(docLang);
+    }
+    var navLang = (window.navigator && window.navigator.language) || '';
+    return /^zh/i.test(navLang);
+  }
+
+  function normalizeArtboardSourceFile(rawPath) {
+    if (!rawPath || typeof rawPath !== 'string') return undefined;
+    var cleaned = rawPath.split('?')[0].split('#')[0].trim();
+    if (!cleaned) return undefined;
+    var abMatch = /\\/artboard\\/[^/]+\\/[^/]+\\/(.+)$/.exec(cleaned);
+    if (abMatch && abMatch[1]) return abMatch[1].replace(/^\\/+/, '');
+    var fsMatch = /\\/@fs\\/.*?(?:artboards\\/[^/]+\\/|\\/)(src\\/.+|index\\.html|index\\.css|App\\.[jt]sx?|main\\.[jt]sx?)$/i.exec(cleaned);
+    if (fsMatch && fsMatch[1]) return fsMatch[1];
+    var srcMatch = /(?:^|[\\/\\\\])(src\\/[a-zA-Z0-9_./-]+\\.[a-zA-Z0-9]+|index\\.html|index\\.css|App\\.[jt]sx?|main\\.[jt]sx?)$/i.exec(cleaned);
+    if (srcMatch && srcMatch[1]) return srcMatch[1].replace(/\\\\/g, '/');
+    return cleaned.length <= 200 ? cleaned : cleaned.slice(-200);
+  }
+
+  function extractLocationFromStack(stackText) {
+    if (!stackText || typeof stackText !== 'string') return null;
+    var m = /(?:https?:\\/\\/[^\\s)]+\\/artboard\\/[^/]+\\/[^/]+\\/|\\/@fs\\/[^\\s)]*\\/|\\b)(src\\/[a-zA-Z0-9_./-]+\\.[a-zA-Z0-9]+|index\\.html|index\\.css|App\\.[jt]sx?|main\\.[jt]sx?)(?:\\?[^:\\s)]*)?:(\\d+)(?::(\\d+))?/i.exec(stackText);
+    if (!m) return null;
+    return {
+      sourceFile: m[1].replace(/\\\\/g, '/'),
+      line: parseInt(m[2], 10) || undefined,
+      column: m[3] ? parseInt(m[3], 10) || undefined : undefined
+    };
+  }
+
+  function errorHeadingForKind(kind, zh) {
+    if (kind === 'css') return zh ? 'CSS 编译错误' : 'CSS Compilation Error';
+    if (kind === 'react') return zh ? 'React 渲染崩溃' : 'React Render Error';
+    if (kind === 'unhandledrejection') return zh ? '未处理的异步异常' : 'Unhandled Promise Rejection';
+    if (kind === 'runtime') return zh ? '预览运行时异常' : 'Runtime Exception';
+    return zh ? 'App Runtime 编译错误' : 'App Runtime Compilation Error';
+  }
+
+  function renderRuntimeErrorOverlay(payload) {
+    var mountHost = document.body || document.documentElement;
+    if (!mountHost) return;
+    var zh = isZhUi();
+    var existing = document.getElementById('fly-runtime-compile-error');
+    if (existing && existing.remove) existing.remove();
+
+    var overlay = document.createElement('div');
+    overlay.id = 'fly-runtime-compile-error';
+    overlay.setAttribute('data-fly-compile-error', 'true');
+    overlay.setAttribute('data-fly-runtime-error', 'true');
+    overlay.setAttribute('data-fly-error-kind', payload.kind);
+    overlay.setAttribute('data-fly-bridge', 'true');
+    overlay.setAttribute('data-fly-interactive', 'true');
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,0.94);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-sizing:border-box;';
+
+    var card = document.createElement('div');
+    card.style.cssText = 'max-width:560px;width:100%;border:1px solid rgba(248,113,113,0.5);border-radius:12px;background:#111827;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,0.55);';
+
+    var header = document.createElement('div');
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;';
+
+    var title = document.createElement('div');
+    title.style.cssText = 'font-size:13px;font-weight:600;color:#fca5a5;';
+    title.textContent = errorHeadingForKind(payload.kind, zh);
+    header.appendChild(title);
+
+    if (payload.sourceFile) {
+      var locTag = document.createElement('span');
+      locTag.style.cssText = 'font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5e1;background:rgba(30,41,59,0.9);border:1px solid rgba(148,163,184,0.25);border-radius:6px;padding:2px 7px;';
+      locTag.textContent = payload.sourceFile + (payload.line ? ':' + payload.line + (payload.column ? ':' + payload.column : '') : '');
+      header.appendChild(locTag);
+    }
+
+    var pre = document.createElement('pre');
+    pre.style.cssText = 'margin:0 0 14px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.55;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#e2e8f0;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.18);border-radius:8px;padding:12px;max-height:240px;overflow:auto;';
+    var detailParts = [payload.message];
+    if (payload.stack && payload.stack.indexOf(payload.message) === -1) {
+      detailParts.push(payload.stack);
+    } else if (payload.stack) {
+      detailParts = [payload.stack];
+    }
+    if (payload.componentStack) {
+      detailParts.push('Component Stack:' + payload.componentStack);
+    }
+    pre.textContent = detailParts.join('\\n\\n');
+
+    var actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
+
+    var fixButton = document.createElement('button');
+    fixButton.type = 'button';
+    fixButton.setAttribute('data-fly-action', 'fix-with-ai');
+    fixButton.textContent = zh ? '让 AI 修复此报错' : 'Fix with AI';
+    fixButton.style.cssText = 'padding:7px 14px;font-size:12px;font-weight:600;border-radius:7px;border:1px solid rgba(248,113,113,0.55);background:#dc2626;color:#ffffff;cursor:pointer;';
+    fixButton.addEventListener('click', function () {
+      fixButton.disabled = true;
+      fixButton.textContent = zh ? '已发送至 AI 修复...' : 'Sent to AI...';
+      post({ type: 'FLY_FIX_RUNTIME_ERROR', error: payload });
+    });
+
+    var retryButton = document.createElement('button');
+    retryButton.type = 'button';
+    retryButton.setAttribute('data-fly-action', 'retry-preview');
+    retryButton.textContent = zh ? '重试预览' : 'Retry Preview';
+    retryButton.style.cssText = 'padding:7px 14px;font-size:12px;font-weight:500;border-radius:7px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#f8fafc;cursor:pointer;';
+    retryButton.addEventListener('click', function () {
+      post({ type: 'FLY_RETRY_PREVIEW', artboardId: ARTBOARD_ID });
+      if (window.location && typeof window.location.reload === 'function') {
+        window.location.reload();
+      }
+    });
+
+    actions.appendChild(fixButton);
+    actions.appendChild(retryButton);
+    card.appendChild(header);
+    card.appendChild(pre);
+    card.appendChild(actions);
+    overlay.appendChild(card);
+    mountHost.appendChild(overlay);
+  }
+
+  function reportPreviewError(raw) {
+    if (!raw || typeof raw !== 'object') return;
+    var kind = raw.kind === 'compile' || raw.kind === 'css' || raw.kind === 'react' || raw.kind === 'unhandledrejection' ? raw.kind : 'runtime';
+    var message = String(raw.message || 'Unknown preview runtime error').slice(0, 4000);
+    var stack = typeof raw.stack === 'string' && raw.stack.trim() ? raw.stack.slice(0, 6000) : undefined;
+    var componentStack = typeof raw.componentStack === 'string' && raw.componentStack.trim() ? raw.componentStack.slice(0, 4000) : undefined;
+    var sourceFile = normalizeArtboardSourceFile(raw.sourceFile);
+    var line = typeof raw.line === 'number' && isFinite(raw.line) && raw.line > 0 ? raw.line : undefined;
+    var column = typeof raw.column === 'number' && isFinite(raw.column) && raw.column > 0 ? raw.column : undefined;
+
+    if (!sourceFile || !line) {
+      var parsedLoc = extractLocationFromStack(stack) || extractLocationFromStack(componentStack) || extractLocationFromStack(message);
+      if (parsedLoc) {
+        if (!sourceFile) sourceFile = parsedLoc.sourceFile;
+        if (!line) line = parsedLoc.line;
+        if (!column) column = parsedLoc.column;
+      }
+    }
+
+    var now = Date.now();
+    var dedupeKey = kind + ':' + message.slice(0, 180);
+    if (dedupeKey === lastReportedErrorKey && now - lastReportedErrorAt < 400) {
+      return;
+    }
+    lastReportedErrorKey = dedupeKey;
+    lastReportedErrorAt = now;
+
+    var payload = {
+      artboardId: ARTBOARD_ID,
+      kind: kind,
+      message: message,
+      stack: stack,
+      componentStack: componentStack,
+      sourceFile: sourceFile,
+      line: line,
+      column: column,
+      timestamp: now
+    };
+    renderRuntimeErrorOverlay(payload);
+    post({ type: 'FLY_RUNTIME_ERROR', error: payload });
+  }
+
+  window.__FLY_REPORT_PREVIEW_ERROR__ = reportPreviewError;
+
+  window.addEventListener('error', function (ev) {
+    if (!ev) return;
+    var errObj = ev.error;
+    var msg = (errObj && errObj.message) || ev.message || '';
+    if (!msg) return;
+    reportPreviewError({
+      kind: 'runtime',
+      message: String(msg),
+      stack: errObj && errObj.stack ? String(errObj.stack) : undefined,
+      sourceFile: ev.filename,
+      line: ev.lineno,
+      column: ev.colno
+    });
+  });
+
+  window.addEventListener('unhandledrejection', function (ev) {
+    if (!ev) return;
+    var reason = ev.reason;
+    var msg = '';
+    var stack = undefined;
+    if (reason instanceof Error) {
+      msg = reason.message || String(reason);
+      stack = reason.stack;
+    } else if (reason && typeof reason === 'object') {
+      msg = typeof reason.message === 'string' ? reason.message : JSON.stringify(reason);
+      stack = typeof reason.stack === 'string' ? reason.stack : undefined;
+    } else {
+      msg = String(reason || 'Unhandled promise rejection');
+    }
+    reportPreviewError({
+      kind: 'unhandledrejection',
+      message: msg,
+      stack: stack
+    });
+  });
+
+  window.addEventListener('app:render-error', function (ev) {
+    var detail = ev && ev.detail ? ev.detail : {};
+    reportPreviewError({
+      kind: 'react',
+      message: detail.message || 'React render error',
+      stack: detail.stack,
+      componentStack: detail.componentStack,
+      sourceFile: detail.sourceFile,
+      line: detail.line,
+      column: detail.column
+    });
+  });
+
+  window.addEventListener('fly:preview-error', function (ev) {
+    if (ev && ev.detail) {
+      reportPreviewError(ev.detail);
+    }
+  });
+
+  function checkCssCompileErrorVariable() {
+    try {
+      if (!window.getComputedStyle || !document.documentElement) return;
+      var raw = window.getComputedStyle(document.documentElement).getPropertyValue('--fly-css-compile-error');
+      var trimmed = (raw || '').trim();
+      if (!trimmed) return;
+      var msg = trimmed;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch (_ignore) {
+        msg = trimmed.replace(/^["']|["']$/g, '');
+      }
+      var rawSrc = window.getComputedStyle(document.documentElement).getPropertyValue('--fly-css-compile-source') || '';
+      var src = rawSrc.trim().replace(/^["']|["']$/g, '') || 'src/index.css';
+      if (msg) {
+        reportPreviewError({ kind: 'css', message: msg, sourceFile: src });
+      }
+    } catch (_err) {
+      // ignore style inspection errors
+    }
+  }
+
   function rgbToHex(rgb) {
     if (!rgb || rgb === 'transparent' || rgb === 'rgba(0, 0, 0, 0)') return 'transparent';
     var m = rgb.match(/\\d+/g);
@@ -697,6 +944,16 @@ export function buildPreviewBridgeScript(artboardId: string): string {
   });
 
   post({ type: 'FLY_IFRAME_READY', artboardId: ARTBOARD_ID, loadedAt: Date.now() });
+
+  if (Array.isArray(window.__FLY_PENDING_ERRORS__) && window.__FLY_PENDING_ERRORS__.length > 0) {
+    var queued = window.__FLY_PENDING_ERRORS__.slice();
+    window.__FLY_PENDING_ERRORS__.length = 0;
+    for (var qi = 0; qi < queued.length; qi++) {
+      reportPreviewError(queued[qi]);
+    }
+  }
+  checkCssCompileErrorVariable();
+  window.addEventListener('load', checkCssCompileErrorVariable);
 })();
 </script>`
 }

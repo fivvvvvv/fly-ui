@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -695,6 +695,134 @@ describe('Phase 4 IPC Direct Patch, Byte-Level Restore & On-Demand Snapshot (#16
       expect(bridge).toContain('imageSrc')
       expect(bridge).toContain('applyReactSafeOptimisticText')
       expect(bridge).not.toContain('tn.textContent =')
+    } finally {
+      await engine.stop()
+      db.close()
+    }
+  }, 15000)
+
+  it('syncs ./assets/<file> into app-runtime public/assets/<file> when replacing an image via Direct Patch IPC', async () => {
+    const root = makeTempDir('fly-p4-direct-asset-sync-')
+    const userDataPath = join(root, 'user-data')
+    mkdirSync(userDataPath, { recursive: true })
+
+    const db = new AppDatabase({ dbPath: join(userDataPath, 'app.db'), defaultTheme: 'obsidian' })
+    const cipher: SecretCipher = {
+      backendName: 'safeStorage',
+      isEncryptionAvailableAsync: async () => true,
+      encryptStringAsync: async (s) => Buffer.from(s, 'utf8'),
+      decryptStringAsync: async (b) => ({ result: b.toString('utf8'), shouldReEncrypt: false }),
+    }
+    const secretStore = new SafeStorageSecretStore(db.db, cipher)
+    const engine = new PreviewEngine()
+    await engine.start()
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    const registrar: IpcRegistrar = {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (...args: unknown[]) => unknown)
+      },
+    }
+
+    const workspaceStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: userDataPath },
+    })
+    registerIpcHandlers({
+      ipcMain: registrar,
+      database: db,
+      secretStore,
+      previewServer: engine,
+      platform: 'darwin',
+      userDataPath,
+      env: { ...process.env, FLY_UI_USER_DATA_DIR: userDataPath },
+      encryptionAvailable: true,
+      emitAgentEvent: () => {},
+    })
+
+    const invoke = async <T,>(channel: string, payload?: unknown): Promise<T> => {
+      const fn = handlers.get(channel)
+      if (!fn) throw new Error(`Missing handler ${channel}`)
+      return (await fn({} as IpcMainInvokeEvent, payload)) as T
+    }
+
+    try {
+      const proj = await invoke<ProjectMeta>(IPC_CHANNELS.PROJECT_CREATE, {
+        name: 'Direct Patch Asset Sync',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      const pngBytes = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000002050102a729150d0000000049454e44ae426082',
+        'hex',
+      )
+      const imgFile = join(root, 'direct-hero.png')
+      writeFileSync(imgFile, pngBytes)
+      const imported = workspaceStore.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: imgFile,
+        targetName: 'direct-hero.png',
+      })
+
+      const appTsx = [
+        'export default function App() {',
+        '  return (',
+        '    <main className="p-6">',
+        '      <img src="./assets/placeholder.png" alt="Hero" />',
+        '    </main>',
+        '  )',
+        '}',
+        '',
+      ].join('\n')
+
+      const seeded = workspaceStore.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'new',
+        items: [
+          {
+            title: 'Direct Image App',
+            titleEn: 'Direct Image App',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/main.tsx': "import App from './App'\nexport default App\n",
+              'src/index.css': '@import "tailwindcss" source("../");\n',
+              'src/App.tsx': appTsx,
+            },
+          },
+        ],
+      })
+      const abId = seeded.activeArtboardId
+      const abDir = workspaceStore.getArtboardDir(proj.id, abId)
+      expect(existsSync(join(abDir, 'public', 'assets', imported.fileName))).toBe(false)
+
+      await invoke<Artboard[]>(IPC_CHANNELS.CANVAS_LIST_ARTBOARDS, { projectId: proj.id })
+
+      const patchRes = await invoke<PatchElementResult>(IPC_CHANNELS.CANVAS_PATCH_ELEMENT, {
+        projectId: proj.id,
+        artboardId: abId,
+        loc: 'src/App.tsx:4:7',
+        patch: { imageSrc: `./assets/${imported.fileName}` },
+      })
+      expect(patchRes.ok).toBe(true)
+
+      const syncedAssetPath = join(abDir, 'public', 'assets', imported.fileName)
+      expect(existsSync(syncedAssetPath)).toBe(true)
+      expect(readFileSync(syncedAssetPath)).toEqual(pngBytes)
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain(
+        `src="./assets/${imported.fileName}"`,
+      )
+
+      const servedImg = await fetch(
+        `${engine.getBaseUrl()}/artboard/${proj.id}/${abId}/assets/${imported.fileName}`,
+      )
+      expect(servedImg.status).toBe(200)
+      expect(Buffer.from(await servedImg.arrayBuffer())).toEqual(pngBytes)
     } finally {
       await engine.stop()
       db.close()

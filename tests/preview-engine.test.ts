@@ -3,8 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { detectArtifactTier } from '@main/preview/artifactDetector'
+import { buildPreviewBridgeScript } from '@main/preview/flyPreviewBridge'
 import { PreviewEngine } from '@main/preview/previewEngine'
 import { AppDatabase } from '@main/storage/database'
 import { ProjectWorkspaceStore } from '@main/storage/projectWorkspaceStore'
@@ -178,9 +180,13 @@ describe('Pre-warmed React 19 + Tailwind v4 + Lucide Preview Runtime Base', () =
     expect(readFileSync(join(runtimeBase.templateDir, 'vite.config.ts'), 'utf8')).toContain(
       '@tailwindcss/vite',
     )
-    expect(readFileSync(join(runtimeBase.templateDir, 'tsconfig.json'), 'utf8')).toContain(
-      'react-jsx',
-    )
+    const tplTsconfig = JSON.parse(readFileSync(join(runtimeBase.templateDir, 'tsconfig.json'), 'utf8')) as {
+      compilerOptions?: Record<string, unknown>
+    }
+    expect(tplTsconfig.compilerOptions?.jsx).toBe('react-jsx')
+    expect(tplTsconfig.compilerOptions?.strict).toBe(true)
+    expect(tplTsconfig.compilerOptions?.noUnusedLocals).toBe(false)
+    expect(tplTsconfig.compilerOptions?.noUnusedParameters).toBe(false)
 
     const status = verifyPreviewRuntimeReady()
     expect(status.ready).toBe(true)
@@ -683,4 +689,548 @@ describe('PreviewEngine Unified Single-Origin Loopback Gateway', () => {
       await engine.stop()
     }
   }, 15000)
+
+  it('reports CSS compilation errors as executable error overlay module (and CSS error var for direct link requests) instead of silent comments', async () => {
+    const abDir = makeTempDir('fly-ui-css-err-')
+    writeExternalReactArtboard(abDir, { title: 'CSS Error App', twClass: 'bg-blue-500' })
+    writeFileSync(
+      join(abDir, 'src/index.css'),
+      '@import "tailwindcss" source("../");\n@import "./missing-broken-stylesheet.css";\n',
+      'utf8',
+    )
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+      engine.activateProject('proj-css-err', [
+        {
+          artboardId: 'ab-css-err',
+          artifactTier: 'app-runtime',
+          artboardDir: abDir,
+          html: readFileSync(join(abDir, 'index.html'), 'utf8'),
+        },
+      ])
+
+      // 1) Module import path (`import './index.css'` from src/main.tsx)
+      const modRes = await fetch(`${baseUrl}/artboard/proj-css-err/ab-css-err/src/index.css`)
+      expect(modRes.status).toBe(200)
+      expect(modRes.headers.get('x-fly-compile-error')).toBe('1')
+      expect(modRes.headers.get('content-type')).toContain('javascript')
+      const modBody = await modRes.text()
+      expect(modBody).toContain('fly-runtime-compile-error')
+      expect(modBody).toContain('__FLY_REPORT_PREVIEW_ERROR__')
+      expect(modBody).toContain('"kind":"css"')
+
+      // 2) Direct stylesheet link request (`Accept: text/css`)
+      const directRes = await fetch(
+        `${baseUrl}/artboard/proj-css-err/ab-css-err/src/index.css?direct`,
+        { headers: { Accept: 'text/css,*/*;q=0.1' } },
+      )
+      expect(directRes.status).toBe(200)
+      expect(directRes.headers.get('x-fly-compile-error')).toBe('1')
+      expect(directRes.headers.get('content-type')).toContain('text/css')
+      const directBody = await directRes.text()
+      expect(directBody).toContain('--fly-css-compile-error:')
+    } finally {
+      await engine.stop()
+    }
+  }, 15000)
+
+  it('includes a clean zero-pollution ErrorBoundary in template src/main.tsx and injects an in-memory ErrorBoundary for custom main.tsx entries', async () => {
+    const { resolvePreviewRuntimeBase } = await import('@main/preview/previewRuntimeBase')
+    const runtimeBase = resolvePreviewRuntimeBase()
+    const tplMain = readFileSync(join(runtimeBase.templateDir, 'src/main.tsx'), 'utf8')
+    expect(tplMain).toContain('componentDidCatch')
+    expect(tplMain).toContain('app:render-error')
+    expect(tplMain).not.toContain('data-fly-loc')
+    expect(tplMain).not.toContain('data-fly-bridge')
+    expect(tplMain).not.toContain('postMessage')
+
+    const abDir = makeTempDir('fly-ui-entry-eb-')
+    writeExternalReactArtboard(abDir, { title: 'Custom Main Entry', twClass: 'bg-emerald-500' })
+    const diskMainBefore = readFileSync(join(abDir, 'src/main.tsx'), 'utf8')
+    expect(diskMainBefore).not.toContain('componentDidCatch')
+
+    const engine = new PreviewEngine()
+    try {
+      const baseUrl = await engine.start()
+      engine.activateProject('proj-eb', [
+        {
+          artboardId: 'ab-eb',
+          artifactTier: 'app-runtime',
+          artboardDir: abDir,
+          html: readFileSync(join(abDir, 'index.html'), 'utf8'),
+        },
+      ])
+
+      const mainRes = await fetch(`${baseUrl}/artboard/proj-eb/ab-eb/src/main.tsx`)
+      expect(mainRes.status).toBe(200)
+      const compiledMain = await mainRes.text()
+      expect(compiledMain).toContain('__FlyPreviewErrorBoundary')
+      expect(compiledMain).toContain('app:render-error')
+      // Disk source remains untouched & zero-pollution
+      expect(readFileSync(join(abDir, 'src/main.tsx'), 'utf8')).toBe(diskMainBefore)
+    } finally {
+      await engine.stop()
+    }
+  }, 15000)
+
+  it('captures React render crashes, window.onerror, unhandledrejection, and CSS compile errors in flyPreviewBridge, renders unified overlay, and posts FLY_RUNTIME_ERROR / FLY_FIX_RUNTIME_ERROR / FLY_RETRY_PREVIEW to exact parent origin', () => {
+    const scriptHtml = buildPreviewBridgeScript('ab-err-bridge')
+    const match = /<script data-fly-bridge="true">([\s\S]*)<\/script>/.exec(scriptHtml)
+    expect(match).not.toBeNull()
+    const scriptBody = match![1]
+
+    interface MockNode {
+      id: string
+      tagName: string
+      type: string
+      disabled: boolean
+      attrs: Record<string, string>
+      style: {
+        cssText?: string
+        setProperty?: (k: string, v: string) => void
+        [key: string]: unknown
+      }
+      className: string
+      textContent: string
+      children: MockNode[]
+      parent: MockNode | null
+      listeners: Map<string, Array<(ev: unknown) => void>>
+      setAttribute: (k: string, v: string) => void
+      getAttribute: (k: string) => string | null
+      hasAttribute: (k: string) => boolean
+      removeAttribute: (k: string) => void
+      appendChild: (c: MockNode) => MockNode
+      remove: () => void
+      addEventListener: (ev: string, fn: (e: unknown) => void) => void
+      click: () => void
+      querySelector: (sel: string) => MockNode | null
+      closest: (sel: string) => MockNode | null
+      contains: (other: unknown) => boolean
+      classList: { add: () => void; remove: () => void }
+    }
+
+    const allNodes: MockNode[] = []
+    const makeNode = (tagName: string): MockNode => {
+      const node: MockNode = {
+        id: '',
+        tagName: tagName.toUpperCase(),
+        type: '',
+        disabled: false,
+        attrs: {},
+        style: { setProperty: () => {} },
+        className: '',
+        textContent: '',
+        children: [],
+        parent: null,
+        listeners: new Map(),
+        setAttribute(k, v) {
+          this.attrs[k] = v
+          if (k === 'id') this.id = v
+        },
+        getAttribute(k) {
+          if (k === 'id') return this.id || null
+          return this.attrs[k] ?? null
+        },
+        hasAttribute(k) {
+          return k in this.attrs
+        },
+        removeAttribute(k) {
+          delete this.attrs[k]
+        },
+        appendChild(c) {
+          c.parent = this
+          this.children.push(c)
+          return c
+        },
+        remove() {
+          if (this.parent) {
+            this.parent.children = this.parent.children.filter((x) => x !== this)
+            this.parent = null
+          }
+          const idx = allNodes.indexOf(this)
+          if (idx >= 0) allNodes.splice(idx, 1)
+        },
+        addEventListener(ev, fn) {
+          const list = this.listeners.get(ev) ?? []
+          list.push(fn)
+          this.listeners.set(ev, list)
+        },
+        click() {
+          for (const fn of this.listeners.get('click') ?? []) {
+            fn({ target: this, preventDefault: () => {}, stopPropagation: () => {} })
+          }
+        },
+        querySelector(sel) {
+          const attrMatch = /^\[([^=\]]+)="([^"]+)"\]$/.exec(sel)
+          const walk = (n: MockNode): MockNode | null => {
+            for (const c of n.children) {
+              if (attrMatch && c.getAttribute(attrMatch[1]) === attrMatch[2]) return c
+              const found = walk(c)
+              if (found) return found
+            }
+            return null
+          }
+          return walk(this)
+        },
+        closest(sel) {
+          let cur: MockNode | null = this
+          while (cur) {
+            if (sel === '[data-fly-interactive="true"]' && cur.getAttribute('data-fly-interactive') === 'true') {
+              return cur
+            }
+            cur = cur.parent
+          }
+          return null
+        },
+        contains(other) {
+          if (other === this) return true
+          return this.children.some((c) => c.contains(other))
+        },
+        classList: { add: () => {}, remove: () => {} },
+      }
+      allNodes.push(node)
+      return node
+    }
+
+    const head = makeNode('head')
+    const body = makeNode('body')
+    const docEl = makeNode('html')
+    docEl.appendChild(head)
+    docEl.appendChild(body)
+
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>()
+    const posted: Array<{ payload: Record<string, unknown>; targetOrigin: string }> = []
+    let reloadCount = 0
+
+    const mockWindow: Record<string, unknown> = {
+      parent: {
+        postMessage(payload: Record<string, unknown>, targetOrigin: string) {
+          posted.push({ payload, targetOrigin })
+        },
+      },
+      location: {
+        origin: 'http://127.0.0.1:41234',
+        href: 'http://127.0.0.1:41234/artboard/proj-1/ab-err-bridge/',
+        ancestorOrigins: ['http://localhost:5173'],
+        reload() {
+          reloadCount += 1
+        },
+      },
+      navigator: { language: 'zh-CN' },
+      addEventListener(ev: string, fn: (e: unknown) => void) {
+        const list = winListeners.get(ev) ?? []
+        list.push(fn)
+        winListeners.set(ev, list)
+      },
+      getComputedStyle() {
+        return {
+          getPropertyValue: (prop: string) =>
+            prop === '--fly-css-compile-error' ? '' : '',
+        }
+      },
+    }
+
+    const mockDocument = {
+      head,
+      body,
+      documentElement: docEl,
+      referrer: 'http://localhost:5173/',
+      activeElement: null,
+      createElement: (tag: string) => makeNode(tag),
+      getElementById: (id: string) => allNodes.find((n) => n.id === id) ?? null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    }
+
+    const runner = new Function('window', 'document', 'CSS', 'MutationObserver', scriptBody)
+    runner(mockWindow, mockDocument, { escape: (s: string) => s }, undefined)
+
+    const dispatchWin = (type: string, ev: unknown) => {
+      for (const fn of winListeners.get(type) ?? []) {
+        fn(ev)
+      }
+    }
+
+    // 1) React ErrorBoundary render crash
+    dispatchWin('app:render-error', {
+      detail: {
+        message: 'Cannot read properties of undefined (reading "map")',
+        stack: 'TypeError: Cannot read...\n    at Dashboard (http://127.0.0.1:41234/artboard/proj-1/ab-err-bridge/src/App.tsx:24:11)',
+        componentStack: '\n    at Dashboard (src/App.tsx:10:1)\n    at App',
+      },
+    })
+
+    const overlayAfterReact = mockDocument.getElementById('fly-runtime-compile-error')
+    expect(overlayAfterReact).not.toBeNull()
+    expect(overlayAfterReact?.getAttribute('data-fly-runtime-error')).toBe('true')
+    expect(overlayAfterReact?.getAttribute('data-fly-interactive')).toBe('true')
+    expect(overlayAfterReact?.getAttribute('data-fly-error-kind')).toBe('react')
+
+    const reactErrMsg = posted.find(
+      (m) => m.payload.type === 'FLY_RUNTIME_ERROR' && (m.payload.error as { kind?: string })?.kind === 'react',
+    )
+    const reactErr = reactErrMsg?.payload.error as
+      | { componentStack?: string; sourceFile?: string }
+      | undefined
+    expect(reactErrMsg).toBeDefined()
+    expect(reactErrMsg?.targetOrigin).toBe('http://localhost:5173')
+    expect(reactErr?.componentStack).toContain('Dashboard')
+    expect(reactErr?.sourceFile).toBe('src/App.tsx')
+
+    // Click "Fix with AI" button in overlay
+    const fixBtn = overlayAfterReact?.querySelector('[data-fly-action="fix-with-ai"]')
+    expect(fixBtn).not.toBeNull()
+    fixBtn?.click()
+    const fixMsg = posted.find((m) => m.payload.type === 'FLY_FIX_RUNTIME_ERROR')
+    const fixErr = fixMsg?.payload.error as { message?: string } | undefined
+    expect(fixMsg).toBeDefined()
+    expect(fixMsg?.targetOrigin).toBe('http://localhost:5173')
+    expect(fixErr?.message).toContain('Cannot read properties of undefined')
+
+    // Click "Retry Preview" button in overlay
+    const retryBtn = overlayAfterReact?.querySelector('[data-fly-action="retry-preview"]')
+    expect(retryBtn).not.toBeNull()
+    retryBtn?.click()
+    expect(reloadCount).toBe(1)
+    expect(posted.some((m) => m.payload.type === 'FLY_RETRY_PREVIEW')).toBe(true)
+
+    // 2) Uncaught window.onerror runtime exception
+    dispatchWin('error', {
+      message: 'Uncaught ReferenceError: brokenVar is not defined',
+      filename: 'http://127.0.0.1:41234/artboard/proj-1/ab-err-bridge/src/App.tsx?t=99',
+      lineno: 42,
+      colno: 7,
+      error: new Error('brokenVar is not defined'),
+    })
+    const runtimeErrMsg = posted.find(
+      (m) => m.payload.type === 'FLY_RUNTIME_ERROR' && (m.payload.error as { kind?: string })?.kind === 'runtime',
+    )
+    const runtimeErr = runtimeErrMsg?.payload.error as
+      | { sourceFile?: string; line?: number }
+      | undefined
+    expect(runtimeErrMsg).toBeDefined()
+    expect(runtimeErr?.sourceFile).toBe('src/App.tsx')
+    expect(runtimeErr?.line).toBe(42)
+
+    // 3) Unhandled promise rejection
+    dispatchWin('unhandledrejection', {
+      reason: new Error('Async data hydration failed'),
+    })
+    const rejErrMsg = posted.find(
+      (m) =>
+        m.payload.type === 'FLY_RUNTIME_ERROR' &&
+        (m.payload.error as { kind?: string })?.kind === 'unhandledrejection',
+    )
+    const rejErr = rejErrMsg?.payload.error as { message?: string } | undefined
+    expect(rejErrMsg).toBeDefined()
+    expect(rejErr?.message).toContain('Async data hydration failed')
+
+    // 4) CSS compilation error reported via bridge hook
+    const reportHook = mockWindow.__FLY_REPORT_PREVIEW_ERROR__ as (err: Record<string, unknown>) => void
+    expect(typeof reportHook).toBe('function')
+    reportHook({
+      kind: 'css',
+      message: 'Cannot apply unknown utility class `bg-nonexistent`',
+      sourceFile: 'src/index.css',
+    })
+    const cssErrMsg = posted.find(
+      (m) => m.payload.type === 'FLY_RUNTIME_ERROR' && (m.payload.error as { kind?: string })?.kind === 'css',
+    )
+    const cssErr = cssErrMsg?.payload.error as { sourceFile?: string } | undefined
+    expect(cssErrMsg).toBeDefined()
+    expect(cssErr?.sourceFile).toBe('src/index.css')
+
+    // 5) Direct stylesheet <link> CSS compile error via --fly-css-compile-error CSS variable
+    const cssVarPosted: Array<{ payload: Record<string, unknown>; targetOrigin: string }> = []
+    const mockWinCssVar: Record<string, unknown> = {
+      parent: {
+        postMessage(payload: Record<string, unknown>, targetOrigin: string) {
+          cssVarPosted.push({ payload, targetOrigin })
+        },
+      },
+      location: {
+        origin: 'http://127.0.0.1:41234',
+        href: 'http://127.0.0.1:41234/artboard/proj-1/ab-err-bridge/',
+        ancestorOrigins: ['http://localhost:5173'],
+        reload() {},
+      },
+      navigator: { language: 'en-US' },
+      addEventListener() {},
+      getComputedStyle() {
+        return {
+          getPropertyValue: (prop: string) =>
+            prop === '--fly-css-compile-error'
+              ? '"Failed to resolve ./missing-theme.css"'
+              : prop === '--fly-css-compile-source'
+                ? '"src/index.css"'
+                : '',
+        }
+      },
+    }
+    const runnerCssVar = new Function('window', 'document', 'CSS', 'MutationObserver', scriptBody)
+    runnerCssVar(mockWinCssVar, mockDocument, { escape: (s: string) => s }, undefined)
+    const cssVarErr = cssVarPosted.find(
+      (m) => m.payload.type === 'FLY_RUNTIME_ERROR' && (m.payload.error as { kind?: string })?.kind === 'css',
+    )
+    const cssVarPayload = cssVarErr?.payload.error as { message?: string } | undefined
+    expect(cssVarErr).toBeDefined()
+    expect(cssVarPayload?.message).toContain('missing-theme.css')
+  })
+})
+
+describe('Issue #23 Standalone React Project Verifier (typecheck, build, preview, dev, local assets & --real-install)', () => {
+  it('parses CLI args including --real-install and verifies detached app-runtime with ./assets/ through typecheck, build, vite preview, and vite dev', async () => {
+    const repoRoot = join(import.meta.dirname, '..')
+    const standaloneScriptUrl = pathToFileURL(
+      join(repoRoot, 'scripts', 'verify-standalone-react.mjs'),
+    ).href
+    const standaloneMod = (await import(standaloneScriptUrl)) as {
+      parseStandaloneVerifyCliArgs?: (argv: string[]) => {
+        artboardDir: string
+        realInstall: boolean
+        verifyDev: boolean
+        verifyTypecheck: boolean
+      }
+      linkRepoNodeModules: (repoRoot: string, workDir: string) => void
+      verifyStandaloneReactArtboard: (opts: Record<string, unknown>) => Promise<{
+        ok: boolean
+        typecheckOk?: boolean
+        previewUrl: string
+        devUrl?: string
+        jsAssets: string[]
+        cssAssets: string[]
+        verifiedLocalAssets?: string[]
+        realInstall?: boolean
+      }>
+    }
+
+    expect(typeof standaloneMod.parseStandaloneVerifyCliArgs).toBe('function')
+    const parsedCli = standaloneMod.parseStandaloneVerifyCliArgs!([
+      '/tmp/sample-ab',
+      '--real-install',
+      '--skip-dev',
+    ])
+    expect(parsedCli.artboardDir).toBe('/tmp/sample-ab')
+    expect(parsedCli.realInstall).toBe(true)
+    expect(parsedCli.verifyDev).toBe(false)
+    expect(parsedCli.verifyTypecheck).toBe(true)
+
+    const { assembleArtboardItem } = await import('@main/agent/artifactAssembler')
+    const { DEFAULT_PROJECT_TOKENS } = await import('@shared/constants/workbench')
+
+    const root = makeTempDir('fly-ui-standalone-verify-')
+    const db = new AppDatabase({ dbPath: join(root, 'app.db'), defaultTheme: 'obsidian' })
+    const store = new ProjectWorkspaceStore({ database: db, userDataPath: root })
+    try {
+      store.bootstrap()
+      const proj = store.createProject({
+        name: 'Standalone Verify Project',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+
+      const pngBytes = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000002050102a729150d0000000049454e44ae426082',
+        'hex',
+      )
+      const imgSource = join(root, 'standalone-hero.png')
+      writeFileSync(imgSource, pngBytes)
+      const imported = store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: imgSource,
+        targetName: 'standalone-hero.png',
+      })
+
+      const staged = assembleArtboardItem(
+        {
+          title: '独立工程校验',
+          titleEn: 'Standalone Verify App',
+          artifactTier: 'app-runtime',
+          files: {
+            'src/App.tsx': [
+              "import { useState } from 'react'",
+              "import { Sparkles } from 'lucide-react'",
+              '',
+              'export default function App() {',
+              '  const [count, setCount] = useState(0)',
+              '  const unusedLocalHelper = "allowed-by-tsconfig"',
+              '  return (',
+              '    <main className="min-h-screen p-6 bg-[var(--proj-bg)] text-[var(--proj-text)]">',
+              '      <div className="flex items-center gap-2">',
+              '        <Sparkles className="w-4 h-4" />',
+              '        <h1>Standalone Ready</h1>',
+              '      </div>',
+              `      <img src="./assets/${imported.fileName}" alt="Hero" width={64} height={64} />`,
+              '      <button type="button" onClick={() => setCount((c) => c + 1)}>Count: {count}</button>',
+              '    </main>',
+              '  )',
+              '}',
+              '',
+            ].join('\n'),
+          },
+        },
+        0,
+        DEFAULT_PROJECT_TOKENS,
+      )
+
+      const committed = store.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'new',
+        items: [staged],
+      })
+      const abDir = store.getArtboardDir(proj.id, committed.activeArtboardId)
+
+      // 1) Full standalone verification: typecheck + build + preview + dev + ./assets/ zero broken images
+      const res = await standaloneMod.verifyStandaloneReactArtboard({
+        artboardDir: abDir,
+        repoRoot,
+        verifyTypecheck: true,
+        verifyDev: true,
+      })
+      expect(res.ok).toBe(true)
+      expect(res.typecheckOk).toBe(true)
+      expect(res.jsAssets.length).toBeGreaterThan(0)
+      expect(res.cssAssets.length).toBeGreaterThan(0)
+      expect(res.devUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
+      expect(res.verifiedLocalAssets).toContain(imported.fileName)
+      expect(res.realInstall).toBe(false)
+
+      // 2) Verify --real-install path invokes installer instead of pre-symlinking repo node_modules
+      let installCalledInDir = ''
+      const realInstallRes = await standaloneMod.verifyStandaloneReactArtboard({
+        artboardDir: abDir,
+        repoRoot,
+        realInstall: true,
+        verifyTypecheck: true,
+        verifyDev: false,
+        runRealInstall: async (workDir: string) => {
+          installCalledInDir = workDir
+          standaloneMod.linkRepoNodeModules(repoRoot, workDir)
+        },
+      })
+      expect(realInstallRes.ok).toBe(true)
+      expect(realInstallRes.realInstall).toBe(true)
+      expect(installCalledInDir).toBeTruthy()
+
+      // 3) Type error is caught by standalone `npm run typecheck`
+      writeFileSync(
+        join(abDir, 'src/App.tsx'),
+        'export default function App() {\n  const broken: number = "not-a-number"\n  return <div>{broken}</div>\n}\n',
+        'utf8',
+      )
+      await expect(
+        standaloneMod.verifyStandaloneReactArtboard({
+          artboardDir: abDir,
+          repoRoot,
+          verifyTypecheck: true,
+          verifyDev: false,
+        }),
+      ).rejects.toThrow(/typecheck/i)
+    } finally {
+      db.close()
+    }
+  }, 45000)
 })

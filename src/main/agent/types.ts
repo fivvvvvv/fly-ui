@@ -21,6 +21,7 @@ export interface AgentStartBriefParams {
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
+  resetCooldown?: boolean
 }
 
 export interface AgentSendPromptParams {
@@ -34,6 +35,8 @@ export interface AgentSendPromptParams {
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
+  resetCooldown?: boolean
+  skipUserMessage?: boolean
 }
 
 export interface AgentConfirmBriefParams {
@@ -48,6 +51,8 @@ export interface AgentConfirmBriefParams {
   targetMode?: 'new' | 'iterate'
   targetArtboardId?: string
   targetLoc?: string
+  resetCooldown?: boolean
+  skipConfirmMessage?: boolean
 }
 
 export interface AgentScopedEditParams {
@@ -57,11 +62,20 @@ export interface AgentScopedEditParams {
   locs?: string[]
   regionSummary?: RegionSelectionSummary
   instruction: string
+  resetCooldown?: boolean
+  skipUserMessage?: boolean
+}
+
+export interface AgentRetryRunParams {
+  projectId: string
+  runId?: string
+  routeId?: string
 }
 
 export interface AgentRunResult {
   runId: string
   code?: string
+  cooldownCleared?: boolean
 }
 
 /**
@@ -74,5 +88,6 @@ export interface IAgentExecutionProvider {
   sendPrompt(params: AgentSendPromptParams): Promise<AgentRunResult>
   confirmBrief(params: AgentConfirmBriefParams): Promise<AgentRunResult>
   selectAreaForAI(params: AgentScopedEditParams): Promise<AgentRunResult>
+  retryRun(params: AgentRetryRunParams): Promise<AgentRunResult>
   cancelRun(runId: string): boolean
 }

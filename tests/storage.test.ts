@@ -1,21 +1,24 @@
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ERROR_CODES } from '@shared/constants/workbench'
+import { ERROR_CODES, MAX_PERSISTED_THINKING_BYTES } from '@shared/constants/workbench'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
 import {
   readDirectoryTreeMap,
@@ -909,26 +912,357 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
     writeFileSync(join(abDir, 'dist', 'index.html'), '<html>built</html>', 'utf8')
     writeFileSync(join(abDir, '.vite', 'cache.json'), '{}', 'utf8')
 
+    const linkedNodeModules = join(abDir, 'node_modules')
     symlinkSync(
       externalPkgDir,
-      join(abDir, 'node_modules'),
+      linkedNodeModules,
       process.platform === 'win32' ? 'junction' : 'dir',
     )
 
-    const snapshotFiles = readDirectoryTreeMap(abDir)
-    expect(Object.keys(snapshotFiles)).toEqual(['src/App.tsx'])
+    try {
+      const snapshotFiles = readDirectoryTreeMap(abDir)
+      expect(Object.keys(snapshotFiles)).toEqual(['src/App.tsx'])
 
-    replaceDirectoryTree(abDir, {
-      'src/App.tsx': Buffer.from('export default function App() { return <div /> }\n', 'utf8'),
-      'node_modules/evil/index.js': Buffer.from('pwned', 'utf8'),
-      'dist/stale.js': Buffer.from('stale', 'utf8'),
-      '.vite/deps.json': Buffer.from('{}', 'utf8'),
+      replaceDirectoryTree(abDir, {
+        'src/App.tsx': Buffer.from('export default function App() { return <div /> }\n', 'utf8'),
+        'node_modules/evil/index.js': Buffer.from('pwned', 'utf8'),
+        'dist/stale.js': Buffer.from('stale', 'utf8'),
+        '.vite/deps.json': Buffer.from('{}', 'utf8'),
+      })
+      expect(readFileSync(join(abDir, 'node_modules', 'marker.txt'), 'utf8')).toBe('keep-me')
+      expect(existsSync(join(abDir, 'node_modules', 'evil', 'index.js'))).toBe(false)
+      expect(existsSync(join(abDir, 'dist', 'stale.js'))).toBe(false)
+      expect(existsSync(join(abDir, '.vite', 'deps.json'))).toBe(false)
+      expect(readFileSync(join(abDir, 'dist', 'index.html'), 'utf8')).toBe('<html>built</html>')
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('<div />')
+    } finally {
+      if (existsSync(linkedNodeModules) && lstatSync(linkedNodeModules).isSymbolicLink()) {
+        try {
+          unlinkSync(linkedNodeModules)
+        } catch {
+          rmdirSync(linkedNodeModules)
+        }
+      }
+    }
+  })
+})
+
+describe('Issue #23 Self-Contained Local Asset Sync to Artboard public/assets/', () => {
+  const TINY_PNG = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000002050102a729150d0000000049454e44ae426082',
+    'hex',
+  )
+
+  it('syncs referenced ./assets/<file> images into app-runtime artboards/<id>/public/assets/<file> on generate, iterate, and repo mode without polluting source', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fly-ui-asset-sync-'))
+    const db = new AppDatabase({ dbPath: join(root, 'app.db'), defaultTheme: 'obsidian' })
+    const store = new ProjectWorkspaceStore({ database: db, userDataPath: root })
+    try {
+      store.bootstrap()
+      const srcHero = join(root, 'hero-source.png')
+      const srcBg = join(root, 'bg-source.png')
+      const srcUnused = join(root, 'unused-source.png')
+      writeFileSync(srcHero, TINY_PNG)
+      writeFileSync(srcBg, Buffer.concat([TINY_PNG, Buffer.from('BG')]))
+      writeFileSync(srcUnused, Buffer.concat([TINY_PNG, Buffer.from('UNUSED')]))
+
+      const proj = store.createProject({
+        name: 'Asset Sync Standalone',
+        mode: 'standalone',
+        activeSkillSlug: 'superdesign',
+      })
+      const heroAsset = store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: srcHero,
+        targetName: 'hero.png',
+      })
+      const bgAsset = store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: srcBg,
+        targetName: 'bg.png',
+      })
+      store.importProjectAsset({
+        projectId: proj.id,
+        sourcePath: srcUnused,
+        targetName: 'unused.png',
+      })
+
+      const committed = store.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'new',
+        items: [
+          {
+            title: '带图 React 画框',
+            titleEn: 'Image React Artboard',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/main.tsx': "import App from './App'\nexport default App\n",
+              'src/index.css': `@import "tailwindcss" source("../");\n.hero { background-image: url("./assets/${bgAsset.fileName}"); }\n`,
+              'src/App.tsx': `export default function App() {\n  return <main><img src="./assets/${heroAsset.fileName}" alt="Hero" /><img src="../assets/escape.png" alt="Ignored" /></main>\n}\n`,
+            },
+          },
+        ],
+      })
+
+      const abId = committed.activeArtboardId
+      const abDir = store.getArtboardDir(proj.id, abId)
+      const syncedHero = join(abDir, 'public', 'assets', heroAsset.fileName)
+      const syncedBg = join(abDir, 'public', 'assets', bgAsset.fileName)
+      const syncedUnused = join(abDir, 'public', 'assets', 'unused.png')
+
+      expect(existsSync(syncedHero)).toBe(true)
+      expect(readFileSync(syncedHero)).toEqual(TINY_PNG)
+      expect(existsSync(syncedBg)).toBe(true)
+      expect(readFileSync(syncedBg)).toEqual(Buffer.concat([TINY_PNG, Buffer.from('BG')]))
+      expect(existsSync(syncedUnused)).toBe(false)
+
+      // Disk source stays clean with ./assets/ and zero locator pollution
+      const appSrc = readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')
+      expect(appSrc).toContain(`./assets/${heroAsset.fileName}`)
+      expect(appSrc).not.toContain('data-fly-loc')
+
+      // Iterate mode preserves synced assets for newly referenced files
+      store.commitGeneratedArtboards({
+        projectId: proj.id,
+        targetMode: 'iterate',
+        targetArtboardId: abId,
+        items: [
+          {
+            title: '带图 React 画框',
+            titleEn: 'Image React Artboard',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/main.tsx': "import App from './App'\nexport default App\n",
+              'src/index.css': '@import "tailwindcss" source("../");\n',
+              'src/App.tsx': `export default function App() {\n  return <main><img src="./assets/${heroAsset.fileName}" alt="Updated" /></main>\n}\n`,
+            },
+          },
+        ],
+      })
+      expect(existsSync(syncedHero)).toBe(true)
+      expect(readFileSync(syncedHero)).toEqual(TINY_PNG)
+
+      // Repo mode isolates artboards & assets under .fly-ui/ and still syncs public/assets/
+      const repoDir = join(root, 'mounted-repo')
+      mkdirSync(repoDir, { recursive: true })
+      const repoProj = store.createProject({
+        name: 'Asset Sync Repo',
+        mode: 'repo',
+        rootPath: repoDir,
+        activeSkillSlug: 'superdesign',
+      })
+      const repoHero = store.importProjectAsset({
+        projectId: repoProj.id,
+        sourcePath: srcHero,
+        targetName: 'repo-hero.png',
+      })
+      const repoCommitted = store.commitGeneratedArtboards({
+        projectId: repoProj.id,
+        targetMode: 'new',
+        items: [
+          {
+            title: 'Repo App',
+            titleEn: 'Repo App',
+            themeMode: 'light',
+            artifactTier: 'app-runtime',
+            html: '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+            files: {
+              'index.html':
+                '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+              'src/App.tsx': `export default function App() { return <img src="./assets/${repoHero.fileName}" alt="Repo" /> }\n`,
+            },
+          },
+        ],
+      })
+      const repoAbDir = store.getArtboardDir(repoProj.id, repoCommitted.activeArtboardId)
+      expect(existsSync(join(repoAbDir, 'public', 'assets', repoHero.fileName))).toBe(true)
+    } finally {
+      db.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Issue #22: Session Snapshot Run Trace Persistence & 16 KB Thinking Stream Trimming', () => {
+  let tempDir: string
+  let dbPath: string
+  let db: AppDatabase
+  let workspaceStore: ProjectWorkspaceStore
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'fly-ui-trace-storage-'))
+    dbPath = join(tempDir, 'app.db')
+    db = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    workspaceStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
     })
-    expect(readFileSync(join(abDir, 'node_modules', 'marker.txt'), 'utf8')).toBe('keep-me')
-    expect(existsSync(join(abDir, 'node_modules', 'evil', 'index.js'))).toBe(false)
-    expect(existsSync(join(abDir, 'dist', 'stale.js'))).toBe(false)
-    expect(existsSync(join(abDir, '.vite', 'deps.json'))).toBe(false)
-    expect(readFileSync(join(abDir, 'dist', 'index.html'), 'utf8')).toBe('<html>built</html>')
-    expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('<div />')
+    workspaceStore.bootstrap()
+  })
+
+  afterEach(() => {
+    try {
+      db.close()
+    } catch {
+      // ignore
+    }
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('persists successful and failed Run Traces, Design Brief capsules, and structured diagnostics while strictly trimming Thinking Stream to <= 16 KB UTF-8 without corrupting multi-byte characters', () => {
+    const project = workspaceStore.createProject({
+      name: 'Run Trace Persistence Project',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+
+    // Generate > 24 KB of mixed CJK + emoji + ASCII thinking text
+    const hugeThinking = '深度分析配色、排版层级与组件交互细节🚀—'.repeat(700)
+    const rawByteLen = Buffer.byteLength(hugeThinking, 'utf8')
+    expect(rawByteLen).toBeGreaterThan(MAX_PERSISTED_THINKING_BYTES)
+
+    const now = new Date().toISOString()
+    workspaceStore.appendSessionMessage(project.id, {
+      runId: 'run-ok-1',
+      role: 'phase',
+      text: '已完成 Stage 2 生成',
+      textEn: 'Stage 2 completed',
+      badge: 'DONE',
+      steps: [
+        {
+          id: 's1',
+          title: '思考并写入组件',
+          titleEn: 'Planned & wrote components',
+          durationLabel: '1.2s',
+          status: 'done',
+          kind: 'tool',
+        },
+      ],
+      runTrace: {
+        runId: 'run-ok-1',
+        status: 'complete',
+        stage: 'stage2_generate',
+        routeMeta: {
+          routeId: 'route-oa-1',
+          provider: 'openai',
+          label: 'DeepSeek',
+          modelName: 'deepseek-reasoner',
+        },
+        thinking: hugeThinking,
+        thinkingBytes: rawByteLen,
+        hasNativeThinking: true,
+        steps: [
+          {
+            id: 's1',
+            title: '思考并写入组件',
+            titleEn: 'Planned & wrote components',
+            durationLabel: '1.2s',
+            status: 'done',
+            kind: 'tool',
+          },
+        ],
+        startedAt: now,
+        finishedAt: now,
+        durationMs: 1200,
+      },
+    })
+
+    workspaceStore.appendSessionMessage(project.id, {
+      runId: 'run-err-2',
+      role: 'phase',
+      text: 'Stage 2 生成失败：工具参数截断',
+      textEn: 'Stage 2 failed: tool arguments truncated',
+      badge: 'ERROR',
+      errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+      diagnostics: {
+        provider: 'anthropic',
+        modelName: 'claude-sonnet-4-5',
+        routeId: 'route-ant-1',
+        stage: 'stage2_generate',
+        errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+        finishReason: 'length',
+        stepsExecuted: 2,
+        toolCalls: ['write_artboard_files'],
+        rawExcerpt: '{"artboards":[{"title":"Cut',
+        summary: '模型输出达到长度上限导致工具参数被截断',
+        summaryEn: 'Model output hit token length limit truncating tool arguments',
+        retryable: true,
+        occurredAt: now,
+      },
+      runTrace: {
+        runId: 'run-err-2',
+        status: 'error',
+        stage: 'stage2_generate',
+        thinking: hugeThinking,
+        thinkingBytes: rawByteLen,
+        hasNativeThinking: true,
+        steps: [
+          {
+            id: 'err-step',
+            title: '工具参数 JSON 解析失败',
+            titleEn: 'Tool arguments JSON parse failed',
+            durationLabel: 'ERR',
+            status: 'error',
+            kind: 'tool',
+          },
+        ],
+        startedAt: now,
+        finishedAt: now,
+        diagnostics: {
+          provider: 'anthropic',
+          modelName: 'claude-sonnet-4-5',
+          routeId: 'route-ant-1',
+          stage: 'stage2_generate',
+          errorCode: ERROR_CODES.TOOL_ARGS_TRUNCATED,
+          finishReason: 'length',
+          stepsExecuted: 2,
+          toolCalls: ['write_artboard_files'],
+          rawExcerpt: '{"artboards":[{"title":"Cut',
+          summary: '模型输出达到长度上限导致工具参数被截断',
+          summaryEn: 'Model output hit token length limit truncating tool arguments',
+          retryable: true,
+          occurredAt: now,
+        },
+      },
+    })
+
+    // Reload from a fresh store instance (simulating restart / project switch)
+    const reloadedStore = new ProjectWorkspaceStore({
+      database: db,
+      userDataPath: tempDir,
+    })
+    const session = reloadedStore.getSession(project.id)
+    expect(session).not.toBeNull()
+
+    const okMsg = session!.messages.find((m) => m.runId === 'run-ok-1')
+    expect(okMsg?.runTrace).toBeDefined()
+    expect(okMsg?.runTrace?.status).toBe('complete')
+    expect(okMsg?.runTrace?.thinkingTruncated).toBe(true)
+    expect(okMsg?.runTrace?.thinkingBytes).toBe(rawByteLen)
+    const persistedOkBytes = Buffer.byteLength(okMsg!.runTrace!.thinking, 'utf8')
+    expect(persistedOkBytes).toBeLessThanOrEqual(MAX_PERSISTED_THINKING_BYTES)
+    expect(persistedOkBytes).toBeGreaterThan(MAX_PERSISTED_THINKING_BYTES - 64)
+    // Must not split UTF-8 multi-byte / surrogate codepoints
+    expect(okMsg!.runTrace!.thinking.includes('\uFFFD')).toBe(false)
+
+    const errMsg = session!.messages.find((m) => m.runId === 'run-err-2')
+    expect(errMsg?.badge).toBe('ERROR')
+    expect(errMsg?.errorCode).toBe(ERROR_CODES.TOOL_ARGS_TRUNCATED)
+    expect(errMsg?.diagnostics?.finishReason).toBe('length')
+    expect(errMsg?.diagnostics?.provider).toBe('anthropic')
+    expect(errMsg?.runTrace?.status).toBe('error')
+    expect(errMsg?.runTrace?.thinkingTruncated).toBe(true)
+    expect(Buffer.byteLength(errMsg!.runTrace!.thinking, 'utf8')).toBeLessThanOrEqual(
+      MAX_PERSISTED_THINKING_BYTES,
+    )
+    expect(errMsg!.runTrace!.thinking.includes('\uFFFD')).toBe(false)
   })
 })

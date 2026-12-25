@@ -9,6 +9,8 @@ const SwiftSprite: React.FC<{ mood: CompanionMood }> = ({ mood }) => {
   const isWorking = mood === 'working'
   const isHappy = mood === 'happy'
   const isIdle = mood === 'idle'
+  const isError = mood === 'error'
+  const isWarn = mood === 'warn'
 
   return (
     <svg
@@ -57,6 +59,12 @@ const SwiftSprite: React.FC<{ mood: CompanionMood }> = ({ mood }) => {
           <rect x="13" y="3" width="1" height="1" fill="#94A3B8" opacity="0.5" />
         </>
       )}
+      {(isError || isWarn) && (
+        <>
+          <rect x="13" y="1" width="1" height="3" fill={isError ? '#F43F5E' : '#F59E0B'} />
+          <rect x="13" y="5" width="1" height="1" fill={isError ? '#F43F5E' : '#F59E0B'} />
+        </>
+      )}
     </svg>
   )
 }
@@ -65,6 +73,8 @@ const CatSprite: React.FC<{ mood: CompanionMood }> = ({ mood }) => {
   const isWorking = mood === 'working'
   const isHappy = mood === 'happy'
   const isIdle = mood === 'idle'
+  const isError = mood === 'error'
+  const isWarn = mood === 'warn'
 
   return (
     <svg
@@ -110,6 +120,12 @@ const CatSprite: React.FC<{ mood: CompanionMood }> = ({ mood }) => {
           <rect x="14" y="1" width="1" height="2" fill="#10B981" />
         </>
       )}
+      {(isError || isWarn) && (
+        <>
+          <rect x="13" y="1" width="1" height="3" fill={isError ? '#F43F5E' : '#F59E0B'} />
+          <rect x="13" y="5" width="1" height="1" fill={isError ? '#F43F5E' : '#F59E0B'} />
+        </>
+      )}
     </svg>
   )
 }
@@ -147,7 +163,15 @@ export const StudioCompanion: React.FC = () => {
   }
 
   const stateClass =
-    mood === 'working' ? 'state-working' : mood === 'happy' ? 'state-happy' : ''
+    mood === 'working'
+      ? 'state-working'
+      : mood === 'happy'
+        ? 'state-happy'
+        : mood === 'error'
+          ? 'state-error'
+          : mood === 'warn'
+            ? 'state-warn'
+            : ''
 
   return (
     <button

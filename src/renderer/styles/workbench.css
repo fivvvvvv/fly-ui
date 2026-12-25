@@ -2961,3 +2961,531 @@ select:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   Obs T3 (#24): Global TopBar Run Pill, Composer Progress Strip, Run Trace & Skeleton Cards
+   ========================================================================== */
+@keyframes runSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes skeletonPulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
+.run-spin {
+  animation: runSpin 1.1s linear infinite;
+}
+
+.topbar-run-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 240px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.topbar-run-pill:hover {
+  border-color: var(--border-strong);
+}
+
+.topbar-run-pill.tone-running {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.topbar-run-pill.tone-warn {
+  background: var(--status-warn-soft);
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+}
+
+.topbar-run-pill.tone-error {
+  background: var(--status-danger-soft);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+.topbar-run-pill.tone-done {
+  background: var(--status-live-soft);
+  border-color: var(--status-live);
+  color: var(--status-live);
+}
+
+.topbar-run-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-run-pill-time {
+  font-size: 10.5px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.composer-progress-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+.composer-progress-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.composer-progress-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.composer-progress-link {
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.composer-progress-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.composer-progress-stop:hover {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+.drawer-pill-btn {
+  position: relative;
+}
+
+.drawer-alert-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.drawer-alert-dot.tone-error {
+  background: var(--status-danger);
+}
+
+.drawer-alert-dot.tone-warn {
+  background: var(--status-warn);
+}
+
+.drawer-alert-dot.tone-info {
+  background: var(--accent);
+}
+
+/* Run Trace semantic states (fixes green ERROR + truncated title) */
+.phase-capsule.is-error {
+  border-color: var(--status-danger);
+}
+
+.phase-capsule.is-warn {
+  border-color: var(--status-warn);
+}
+
+.phase-capsule.is-running {
+  border-color: var(--accent);
+}
+
+.phase-capsule.is-focused {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.status-dot.is-error {
+  background: var(--status-danger);
+}
+
+.status-dot.is-warn {
+  background: var(--status-warn);
+}
+
+.status-dot.is-running {
+  background: var(--accent);
+}
+
+.status-dot.is-cancelled {
+  background: var(--text-muted);
+}
+
+.phase-title.wrap-allowed {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.phase-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.phase-duration {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.phase-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.phase-badge.is-error {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.phase-badge.is-warn {
+  background: var(--status-warn-soft);
+  color: var(--status-warn);
+}
+
+.phase-badge.is-running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.phase-badge.is-cancelled {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+
+.run-trace-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.run-trace-meta-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.run-trace-meta-chip.warn {
+  border-color: var(--status-warn);
+  background: var(--status-warn-soft);
+  color: var(--status-warn);
+}
+
+.run-trace-thinking {
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.run-trace-thinking-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.run-trace-thinking-toggle:hover {
+  background: var(--bg-hover);
+}
+
+.run-trace-thinking-label,
+.run-trace-thinking-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.run-trace-thinking-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.run-trace-thinking-body {
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.run-trace-thinking-pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.run-trace-thinking-note {
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.run-trace-steps {
+  display: flex;
+  flex-direction: column;
+}
+
+.phase-step-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.phase-step-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.phase-step-detail {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.phase-step-dur {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.run-trace-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+
+.run-trace-step-dot.status-running {
+  background: var(--accent);
+}
+
+.run-trace-step-dot.status-done {
+  background: var(--status-live);
+}
+
+.run-trace-step-dot.status-warn {
+  background: var(--status-warn);
+}
+
+.run-trace-step-dot.status-error {
+  background: var(--status-danger);
+}
+
+.run-trace-diag {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--status-danger);
+  background: var(--status-danger-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.run-trace-diag.is-warn {
+  border-color: var(--status-warn);
+  background: var(--status-warn-soft);
+}
+
+.run-trace-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--status-danger);
+}
+
+.run-trace-diag.is-warn .run-trace-diag-head {
+  color: var(--status-warn);
+}
+
+.run-trace-diag-code {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.run-trace-diag-summary {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.run-trace-diag-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.run-trace-diag-raw {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.run-trace-raw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.run-trace-raw-pre {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.run-trace-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Studio Companion error / warn bubble accents */
+.companion-perch.state-error .companion-bubble {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+.companion-perch.state-warn .companion-bubble {
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+}
+
+/* Canvas Stage Generating Skeleton Placeholder Card */
+.artboard-skeleton-frame {
+  padding: 22px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.skeleton-pulse-bar {
+  height: 16px;
+  border-radius: var(--r-sm);
+  background: var(--bg-active);
+  animation: skeletonPulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-pulse-bar.wide {
+  width: 68%;
+  height: 22px;
+}
+
+.skeleton-pulse-bar.medium {
+  width: 44%;
+}
+
+.skeleton-pulse-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  flex: 1;
+}
+
+.skeleton-pulse-block {
+  border-radius: var(--r-md);
+  background: var(--bg-hover);
+  border: 1px dashed var(--border-subtle);
+  animation: skeletonPulse 1.6s ease-in-out infinite;
+}
+
+.skeleton-pulse-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
