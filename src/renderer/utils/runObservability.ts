@@ -2,8 +2,10 @@ import type {
   AgentRunDiagnostics,
   AgentRunStage,
   AgentRunTrace,
+  Artboard,
   DesignBriefDraft,
   PermissionPromptRequest,
+  VisualAuditSummary,
 } from '@shared/types/domain'
 import type { ChatFeedItem } from '../stores/useAgentStore'
 
@@ -35,6 +37,120 @@ const STAGE_LABELS: Record<AgentRunStage, { zh: string; en: string }> = {
 export function formatStageLabel(stage: AgentRunStage | undefined, locale: string): string {
   const entry = STAGE_LABELS[stage ?? 'idle'] ?? STAGE_LABELS.idle
   return locale === 'en' ? entry.en : entry.zh
+}
+
+export function mergeVisualAuditLists(
+  ...sources: Array<VisualAuditSummary | VisualAuditSummary[] | undefined>
+): VisualAuditSummary[] {
+  const byArtboard = new Map<string, VisualAuditSummary>()
+  for (const src of sources) {
+    if (!src) continue
+    if (Array.isArray(src)) {
+      for (const item of src) {
+        if (item?.artboardId) {
+          byArtboard.set(item.artboardId, item)
+        }
+      }
+    } else if (src.artboardId) {
+      byArtboard.set(src.artboardId, src)
+    }
+  }
+  return Array.from(byArtboard.values())
+}
+
+export function normalizeVisualAudits(
+  primary?: VisualAuditSummary,
+  list?: VisualAuditSummary[],
+): VisualAuditSummary[] {
+  return mergeVisualAuditLists(list, primary)
+}
+
+export function canRunManualVisualAudit(artboard: Pick<Artboard, 'id' | 'artifactTier'>): boolean {
+  if (artboard.id === 'repo-baseline' || artboard.id.startsWith('repo-baseline-')) {
+    return false
+  }
+  const tier = artboard.artifactTier ?? 'static'
+  return tier === 'static' || tier === 'app-runtime'
+}
+
+export interface VisualAuditsHeaderSummary {
+  overallStatus: VisualAuditSummary['status']
+  roundsExecuted: number
+  maxRounds: number
+  totalIssues: number
+  fixedIssues: number
+  unresolvedIssues: number
+  hasRollback: boolean
+  hasDegradedVision: boolean
+  shouldDefaultExpand: boolean
+}
+
+export function summarizeVisualAuditsHeader(
+  audits: VisualAuditSummary[],
+): VisualAuditsHeaderSummary {
+  let roundsExecuted = 0
+  let maxRounds = 0
+  let totalIssues = 0
+  let fixedIssues = 0
+  let hasFailed = false
+  let hasWarn = false
+  let hasHealed = false
+  let hasPassed = false
+  let hasRollback = false
+  let hasDegradedVision = false
+  let hasManualMode = false
+
+  for (const audit of audits) {
+    roundsExecuted += audit.roundsExecuted
+    maxRounds += audit.maxRounds
+    if (audit.rolledBack) hasRollback = true
+    if (
+      audit.visionStatus === 'degraded_no_vision' ||
+      audit.visionStatus === 'degraded_error'
+    ) {
+      hasDegradedVision = true
+    }
+    if (audit.mode !== 'auto') hasManualMode = true
+    if (audit.status === 'failed') hasFailed = true
+    else if (audit.status === 'warn' || audit.rolledBack) hasWarn = true
+    else if (audit.status === 'healed') hasHealed = true
+    else if (audit.status === 'passed') hasPassed = true
+
+    for (const issue of audit.issues) {
+      totalIssues += 1
+      if (issue.fixed) fixedIssues += 1
+    }
+  }
+
+  const unresolvedIssues = Math.max(0, totalIssues - fixedIssues)
+  const overallStatus: VisualAuditSummary['status'] = hasFailed
+    ? 'failed'
+    : hasWarn || hasRollback
+      ? 'warn'
+      : hasHealed
+        ? 'healed'
+        : hasPassed
+          ? 'passed'
+          : 'skipped'
+
+  const shouldDefaultExpand =
+    hasFailed ||
+    hasWarn ||
+    hasRollback ||
+    unresolvedIssues > 0 ||
+    hasManualMode
+
+  return {
+    overallStatus,
+    roundsExecuted,
+    maxRounds,
+    totalIssues,
+    fixedIssues,
+    unresolvedIssues,
+    hasRollback,
+    hasDegradedVision,
+    shouldDefaultExpand,
+  }
 }
 
 export function formatElapsedCompact(ms: number): string {
@@ -98,6 +214,35 @@ export function formatDiagnosticsClipboardText(
   if (diagnostics?.rawExcerpt) {
     lines.push(`Raw Excerpt:\n${sanitizeClientDiagnosticText(diagnostics.rawExcerpt)}`)
   }
+  const audits = normalizeVisualAudits(trace?.visualAudit, trace?.visualAudits)
+  if (audits.length > 0) {
+    lines.push(isEn ? '--- Visual Audit Summary ---' : '--- Visual Audit 视觉自检摘要 ---')
+    for (const audit of audits) {
+      const auditSummary = isEn
+        ? (audit.summaryEn || audit.summary)
+        : (audit.summary || audit.summaryEn)
+      const headLine = [
+        `Artboard: ${audit.artboardId}`,
+        `Status: ${audit.status}`,
+        `Rounds: ${audit.roundsExecuted}/${audit.maxRounds}`,
+        `Hard Faults: ${audit.metrics.hardFaultCount}`,
+        `Vision: ${audit.visionStatus}`,
+      ].join(' | ')
+      lines.push(headLine)
+      if (audit.rolledBack) {
+        const rbReason = isEn
+          ? (audit.rollbackReasonEn ?? audit.rollbackReason ?? '')
+          : (audit.rollbackReason ?? audit.rollbackReasonEn ?? '')
+        const snapPart = audit.rollbackSnapshotId ? ` (Snapshot: ${audit.rollbackSnapshotId})` : ''
+        lines.push(
+          `Rolled Back${snapPart}: ${sanitizeClientDiagnosticText(rbReason)}`,
+        )
+      }
+      if (auditSummary) {
+        lines.push(`Audit Summary: ${sanitizeClientDiagnosticText(auditSummary)}`)
+      }
+    }
+  }
   return lines.join('\n')
 }
 
@@ -127,21 +272,36 @@ export function deriveComposerProgressText(
   }
   const runningStep = [...trace.steps].reverse().find((st) => st.status === 'running')
   if (runningStep) {
-    return isEn ? (runningStep.titleEn ?? runningStep.title) : runningStep.title
+    const stepTitle = isEn ? (runningStep.titleEn ?? runningStep.title) : runningStep.title
+    if (trace.stage === 'visual_audit') {
+      return `${stageText} · ${stepTitle}`
+    }
+    return stepTitle
   }
   return fallbackMessage || stageText
 }
 
 export function computeExpectedSkeletonCount(params: {
   isGenerating: boolean
-  activeTargetMode: 'new' | 'iterate' | 'scoped' | null
+  activeTargetMode: 'new' | 'iterate' | 'scoped' | 'audit' | null
   expectedVariantCount: number
   activeRunTrace: AgentRunTrace | null
   briefDraft: DesignBriefDraft | null
 }): number {
   if (!params.isGenerating) return 0
-  if (params.activeTargetMode === 'iterate' || params.activeTargetMode === 'scoped') return 0
-  if (params.activeRunTrace?.stage === 'scoped_iteration') return 0
+  if (
+    params.activeTargetMode === 'iterate' ||
+    params.activeTargetMode === 'scoped' ||
+    params.activeTargetMode === 'audit'
+  ) {
+    return 0
+  }
+  if (
+    params.activeRunTrace?.stage === 'scoped_iteration' ||
+    params.activeRunTrace?.stage === 'visual_audit'
+  ) {
+    return 0
+  }
   const requested = params.activeRunTrace?.progress?.requestedCount
   if (typeof requested === 'number' && requested > 0) {
     return Math.min(3, Math.max(1, requested))
@@ -258,10 +418,17 @@ export function deriveRunPillSummary(params: {
   }
 
   if (params.lastCompletedAt && params.nowMs - params.lastCompletedAt <= COMPLETE_PILL_TTL_MS) {
+    const isVisualAuditRun = latestStatusMsg?.runTrace?.stage === 'visual_audit'
     return {
       tone: 'done',
       kind: 'complete',
-      label: isEn ? 'Generation Complete' : '生成已完成',
+      label: isVisualAuditRun
+        ? isEn
+          ? 'Visual Audit Complete'
+          : '视觉自检完成'
+        : isEn
+          ? 'Generation Complete'
+          : '生成已完成',
       focusRunId: latestStatusMsg?.runId,
       focusTarget: 'latest',
     }

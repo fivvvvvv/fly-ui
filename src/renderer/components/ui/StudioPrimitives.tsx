@@ -91,12 +91,16 @@ export const StudioSwitch: React.FC<{
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   ariaLabel?: string
-}> = ({ checked, onCheckedChange, ariaLabel }) => (
+  disabled?: boolean
+  testId?: string
+}> = ({ checked, onCheckedChange, ariaLabel, disabled, testId }) => (
   <Switch.Root
     checked={checked}
     onCheckedChange={onCheckedChange}
     aria-label={ariaLabel}
-    className="relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-strong)] transition-colors data-[state=checked]:border-[var(--accent)] data-[state=checked]:bg-[var(--accent)] data-[state=unchecked]:bg-[var(--bg-elevated)]"
+    disabled={disabled}
+    data-testid={testId}
+    className="relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-strong)] transition-colors disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-[var(--accent)] data-[state=checked]:bg-[var(--accent)] data-[state=unchecked]:bg-[var(--bg-elevated)]"
   >
     <Switch.Thumb className="block h-[12px] w-[12px] translate-x-[2px] rounded-full bg-[var(--switch-thumb-bg)] shadow transition-transform data-[state=checked]:translate-x-[16px]" />
   </Switch.Root>
@@ -114,21 +118,35 @@ export function SegmentedControl<T extends string>({
   options,
   onChange,
   ariaLabel,
+  disabled,
+  testId,
 }: {
   value: T
   options: SegmentedOption<T>[]
   onChange: (value: T) => void
   ariaLabel?: string
+  disabled?: boolean
+  testId?: string
 }): React.ReactElement {
   return (
-    <div className="segmented no-drag" role="group" aria-label={ariaLabel}>
+    <div
+      className={`segmented no-drag ${disabled ? 'is-disabled' : ''}`}
+      role="group"
+      aria-label={ariaLabel}
+      aria-disabled={disabled || undefined}
+      data-testid={testId}
+    >
       {options.map((opt) => (
         <button
           key={opt.value}
           type="button"
           title={opt.title}
+          disabled={disabled}
+          data-value={opt.value}
           className={`seg-btn ${value === opt.value ? 'active' : ''}`}
-          onClick={() => onChange(opt.value)}
+          onClick={() => {
+            if (!disabled) onChange(opt.value)
+          }}
         >
           {opt.icon}
           <span>{opt.label}</span>

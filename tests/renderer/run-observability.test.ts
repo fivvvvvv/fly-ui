@@ -8,9 +8,16 @@ import {
   deriveComposerProgressText,
   deriveRunPillSummary,
   formatDiagnosticsClipboardText,
+  formatStageLabel,
+  normalizeVisualAudits,
 } from '@renderer/utils/runObservability'
 import { DEFAULT_PROJECT_TOKENS, ERROR_CODES } from '@shared/constants/workbench'
-import type { AgentRunDiagnostics, AgentRunTrace, AppPreferences } from '@shared/types/domain'
+import type {
+  AgentRunDiagnostics,
+  AgentRunTrace,
+  AppPreferences,
+  VisualAuditSummary,
+} from '@shared/types/domain'
 
 function makeBasePreferences(overrides: Partial<AppPreferences> = {}): AppPreferences {
   return {
@@ -208,6 +215,143 @@ describe('Obs T3 (#24) — Run Observability Pure Selectors & Sanitized Clipboar
       'en',
     )
     expect(progressLine).toContain('src/App.tsx')
+  })
+
+  it('formats bilingual visual_audit labels, suppresses skeletons during audit, normalizes Visual Audits, and appends sanitized audit summary to diagnostics', () => {
+    expect(formatStageLabel('visual_audit', 'zh')).toBe('视觉自检')
+    expect(formatStageLabel('visual_audit', 'en')).toBe('Visual Audit')
+
+    const auditA: VisualAuditSummary = {
+      artboardId: 'ab-1',
+      artboardTitle: '主落地页',
+      artboardTitleEn: 'Primary Landing',
+      viewportPreset: 'desktop',
+      passed: false,
+      status: 'warn',
+      mode: 'manual_self_heal',
+      visionStatus: 'degraded_no_vision',
+      visionNotice: '未配置 Vision 模型，已降级为确定性检测',
+      visionNoticeEn: 'No Vision route configured; degraded to deterministic checks',
+      maxRounds: 2,
+      roundsExecuted: 1,
+      rolledBack: true,
+      rollbackSnapshotId: 'snap-pre-heal',
+      rollbackReason: '修复后新增 JS 异常（含 Bearer sk-secret-999999999）',
+      rollbackReasonEn: 'Regression detected with Bearer sk-secret-999999999',
+      metrics: {
+        runtimeErrors: 1,
+        compileErrors: 0,
+        consoleErrors: 0,
+        brokenImages: 1,
+        failedResources: 0,
+        overflowIssues: 2,
+        truncationIssues: 0,
+        overlapIssues: 0,
+        zeroSizeElements: 0,
+        blankScreen: false,
+        readyTimedOut: false,
+        hardFaultCount: 2,
+      },
+      issues: [
+        {
+          id: 'iss-1',
+          category: 'horizontal_overflow',
+          severity: 'high',
+          source: 'deterministic',
+          message: '顶部工具栏发生横向溢出',
+          messageEn: 'Header bar overflows horizontally',
+          loc: 'src/App.tsx:12:4',
+          fixed: false,
+        },
+      ],
+      rounds: [],
+      summary: '检测到 2 项故障并已回滚',
+      summaryEn: 'Detected 2 faults and rolled back',
+      auditedAt: '2026-12-25T08:00:00.000Z',
+    }
+    const auditAUpdated: VisualAuditSummary = { ...auditA, roundsExecuted: 2, status: 'healed', passed: true, rolledBack: false }
+    const auditB: VisualAuditSummary = { ...auditA, artboardId: 'ab-2', status: 'passed', passed: true, rolledBack: false, issues: [] }
+
+    const normalized = normalizeVisualAudits(auditAUpdated, [auditA, auditB])
+    expect(normalized.map((a) => `${a.artboardId}:${a.roundsExecuted}`)).toEqual(['ab-1:2', 'ab-2:1'])
+
+    const auditTrace: AgentRunTrace = {
+      runId: 'run-audit-1',
+      status: 'running',
+      stage: 'visual_audit',
+      thinking: '',
+      thinkingBytes: 0,
+      steps: [
+        {
+          id: 'va-step',
+          title: '正在执行离屏渲染检查',
+          titleEn: 'Running offscreen render audit',
+          durationLabel: '0.4s',
+          status: 'running',
+          kind: 'phase',
+        },
+      ],
+      startedAt: '2026-12-25T08:00:00.000Z',
+      visualAudit: auditA,
+    }
+
+    expect(
+      computeExpectedSkeletonCount({
+        isGenerating: true,
+        activeTargetMode: 'audit',
+        expectedVariantCount: 2,
+        activeRunTrace: auditTrace,
+        briefDraft: null,
+      }),
+    ).toBe(0)
+    expect(
+      computeExpectedSkeletonCount({
+        isGenerating: true,
+        activeTargetMode: 'new',
+        expectedVariantCount: 2,
+        activeRunTrace: auditTrace,
+        briefDraft: null,
+      }),
+    ).toBe(0)
+
+    const zhPill = deriveRunPillSummary({
+      isGenerating: true,
+      activeRunTrace: auditTrace,
+      liveStatusMessage: '',
+      liveStatusMessageEn: '',
+      messages: [],
+      briefDraft: null,
+      pendingPermissions: [],
+      locale: 'zh',
+      nowMs: Date.parse('2026-12-25T08:00:05.000Z'),
+      lastCompletedAt: null,
+    })
+    expect(zhPill?.label).toBe('视觉自检')
+    expect(zhPill?.elapsedLabel).toBe('5s')
+
+    const enPill = deriveRunPillSummary({
+      isGenerating: true,
+      activeRunTrace: auditTrace,
+      liveStatusMessage: '',
+      liveStatusMessageEn: '',
+      messages: [],
+      briefDraft: null,
+      pendingPermissions: [],
+      locale: 'en',
+      nowMs: Date.parse('2026-12-25T08:00:05.000Z'),
+      lastCompletedAt: null,
+    })
+    expect(enPill?.label).toBe('Visual Audit')
+
+    expect(deriveComposerProgressText(auditTrace, '', 'zh')).toContain('视觉自检')
+    expect(deriveComposerProgressText(auditTrace, '', 'en')).toContain('Visual Audit')
+
+    const diagText = formatDiagnosticsClipboardText(auditTrace, undefined, 'en')
+    expect(diagText).toContain('Visual Audit')
+    expect(diagText).toContain('ab-1')
+    expect(diagText).toContain('snap-pre-heal')
+    expect(diagText).toContain('[REDACTED]')
+    expect(diagText).not.toContain('sk-secret-999999999')
   })
 })
 
