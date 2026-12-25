@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { ERROR_CODES } from '@shared/constants/workbench'
+import { ERROR_CODES, type ViewportPreset } from '@shared/constants/workbench'
 import type {
   AgentPhaseStep,
   AgentRunDiagnostics,
@@ -14,12 +14,14 @@ import type {
   PromptAttachmentInput,
   PythonRuntimeProgress,
   RegionSelectionSummary,
+  VisualAuditSummary,
 } from '@shared/types/domain'
 import {
   reduceSandboxStreamOverlay,
   removePendingPermissionById,
 } from '@shared/utils/agentPermissions'
 import i18n from '../i18n'
+import { formatStageLabel, mergeVisualAuditLists } from '../utils/runObservability'
 import { useProjectStore } from './useProjectStore'
 import { useSettingsStore } from './useSettingsStore'
 import { useWorkbenchStore } from './useWorkbenchStore'
@@ -53,6 +55,8 @@ export interface ChatFeedItem {
   diagnostics?: AgentRunDiagnostics
   runTrace?: AgentRunTrace
   brief?: DesignBriefDraft
+  visualAudit?: VisualAuditSummary
+  visualAudits?: VisualAuditSummary[]
   isLiveTrace?: boolean
 }
 
@@ -156,6 +160,21 @@ function mergeRunTraceFromEvent(
       ? Math.max(0, Date.parse(finishedAt) - Date.parse(incoming?.startedAt ?? base.startedAt))
       : undefined)
 
+  const mergedVisualAudits = mergeVisualAuditLists(
+    base.visualAudits,
+    base.visualAudit,
+    incoming?.visualAudits,
+    incoming?.visualAudit,
+    ev.visualAudits,
+    ev.visualAudit,
+  )
+  const latestVisualAudit =
+    ev.visualAudit ??
+    incoming?.visualAudit ??
+    (mergedVisualAudits.length > 0
+      ? mergedVisualAudits[mergedVisualAudits.length - 1]
+      : base.visualAudit)
+
   return {
     ...base,
     ...(incoming ?? {}),
@@ -171,6 +190,8 @@ function mergeRunTraceFromEvent(
     progress: ev.progress ?? incoming?.progress ?? base.progress,
     diagnostics: ev.diagnostics ?? incoming?.diagnostics ?? base.diagnostics,
     brief: ev.brief ?? incoming?.brief ?? base.brief,
+    ...(latestVisualAudit ? { visualAudit: latestVisualAudit } : {}),
+    ...(mergedVisualAudits.length > 0 ? { visualAudits: mergedVisualAudits } : {}),
     startedAt: incoming?.startedAt ?? base.startedAt,
     ...(finishedAt ? { finishedAt } : {}),
     ...(typeof durationMs === 'number' && Number.isFinite(durationMs) ? { durationMs } : {}),
@@ -206,7 +227,7 @@ function buildClientErrorMessage(params: {
   summaryPrefixEn: string
 }): { item: ChatFeedItem; displayText: string } {
   const raw = params.rawError instanceof Error ? params.rawError.message : String(params.rawError)
-  const codeMatch = /\b(FLY_[A-Z0-9_]+|MODEL_[A-Z0-9_]+|STREAM_[A-Z0-9_]+)\b/.exec(raw)
+  const codeMatch = /\b(FLY_[A-Z0-9_]+|MODEL_[A-Z0-9_]+|STREAM_[A-Z0-9_]+|CDP_[A-Z0-9_]+)\b/.exec(raw)
   const errorCode = codeMatch ? codeMatch[1] : undefined
   const nowIso = new Date().toISOString()
   const summaryZh = raw || params.summaryPrefixZh
@@ -262,7 +283,7 @@ interface AgentState {
   activeRunTrace: AgentRunTrace | null
   liveStatusMessage: string
   liveStatusMessageEn: string
-  activeTargetMode: 'new' | 'iterate' | 'scoped' | null
+  activeTargetMode: 'new' | 'iterate' | 'scoped' | 'audit' | null
   expectedVariantCount: number
   lastCompletedAt: number | null
   lastIteratedArtboardId: string | null
@@ -302,6 +323,18 @@ interface AgentState {
       regionSummary?: RegionSelectionSummary
     },
   ) => Promise<{ runId: string; code?: string }>
+  runVisualAudit: (
+    projectId: string,
+    artboardId: string,
+    viewportPreset?: ViewportPreset,
+  ) => Promise<{ runId: string; code?: string }>
+  runVisualSelfHeal: (
+    projectId: string,
+    artboardId: string,
+    sourceRunId?: string,
+    viewportPreset?: ViewportPreset,
+    maxRounds?: number,
+  ) => Promise<{ runId: string; code?: string }>
   cancelRun: () => Promise<void>
   resolvePermission: (
     runId: string,
@@ -313,6 +346,115 @@ interface AgentState {
 
 let sessionLoadSeq = 0
 let lastLoadedProjectId: string | null = null
+
+async function executeVisualAuditAction(
+  set: (
+    partial:
+      | AgentState
+      | Partial<AgentState>
+      | ((state: AgentState) => AgentState | Partial<AgentState>),
+  ) => void,
+  get: () => AgentState,
+  params: {
+    mode: 'audit' | 'self_heal'
+    invoke: () => Promise<{ runId: string; code?: string }>
+  },
+): Promise<{ runId: string; code?: string }> {
+  const startSeq = sessionLoadSeq
+  if (get().isGenerating) return { runId: '' }
+  const isHeal = params.mode === 'self_heal'
+
+  let res: { runId: string; code?: string }
+  try {
+    res = await params.invoke()
+  } catch (err) {
+    if (startSeq !== sessionLoadSeq) return { runId: '' }
+    const { item, displayText } = buildClientErrorMessage({
+      id: `err-visual-${params.mode}-${Date.now()}`,
+      stage: 'visual_audit',
+      rawError: err,
+      summaryPrefixZh: isHeal ? 'Visual Self-Heal 启动失败' : 'Visual Audit 启动失败',
+      summaryPrefixEn: isHeal ? 'Failed to start Visual Self-Heal' : 'Failed to start Visual Audit',
+    })
+    set((s) => ({
+      isGenerating: false,
+      activeRunId: null,
+      activeRunTrace: null,
+      activeTargetMode: null,
+      messages: [...s.messages, item],
+    }))
+    const wb = useWorkbenchStore.getState()
+    wb.revealFlowPanel({ focusRunId: item.runId, focusTarget: 'latest' })
+    wb.setCompanionMood('error', displayText)
+    wb.showToast(displayText)
+    return { runId: '', code: item.errorCode }
+  }
+
+  if (startSeq !== sessionLoadSeq) return res
+  if (res.code === ERROR_CODES.MODEL_NOT_CONFIGURED) {
+    set({ isGenerating: false, activeRunId: null, activeRunTrace: null, activeTargetMode: null })
+    useWorkbenchStore.getState().setCompanionMood('warn', i18n.t('missing_key_title'))
+    return res
+  }
+  if (!res.runId) return res
+
+  const alreadySettled = settledRunIds.has(res.runId)
+  const alreadySeenStream = seenStreamRunIds.has(res.runId)
+  const runningTextZh = isHeal
+    ? '正在执行 Visual Self-Heal 自动修复...'
+    : '正在执行 Visual Audit 视觉自检...'
+  const runningTextEn = isHeal ? 'Running Visual Self-Heal...' : 'Running Visual Audit...'
+  const initialTrace: AgentRunTrace = {
+    runId: res.runId,
+    status: 'running',
+    stage: 'visual_audit',
+    thinking: '',
+    thinkingBytes: 0,
+    hasNativeThinking: false,
+    steps: [],
+    startedAt: new Date().toISOString(),
+  }
+
+  set((s) => {
+    if (alreadySettled) return s
+    const nextTrace = s.activeRunTrace?.runId === res.runId ? s.activeRunTrace : initialTrace
+    const nextMessages = upsertRunTraceMessage(s.messages, res.runId, (existing) => ({
+      ...(existing ?? {
+        id: `trace-${res.runId}`,
+        runId: res.runId,
+        role: 'phase' as const,
+        text: runningTextZh,
+        textEn: runningTextEn,
+      }),
+      id: existing?.id ?? `trace-${res.runId}`,
+      runId: res.runId,
+      role: 'phase',
+      badge: existing?.badge ?? 'RUNNING',
+      runTrace: existing?.runTrace ?? nextTrace,
+      isLiveTrace: existing?.isLiveTrace ?? true,
+    }))
+    return {
+      messages: nextMessages,
+      isGenerating: true,
+      activeRunId: res.runId,
+      activeTargetMode: 'audit',
+      expectedVariantCount: 0,
+      activeRunTrace: nextTrace,
+      liveStatusMessage: s.liveStatusMessage || runningTextZh,
+      liveStatusMessageEn: s.liveStatusMessageEn || runningTextEn,
+    }
+  })
+
+  const wb = useWorkbenchStore.getState()
+  wb.revealFlowPanel({ focusRunId: res.runId, focusTarget: 'latest' })
+  if (!alreadySettled && !alreadySeenStream) {
+    wb.setCompanionMood(
+      'working',
+      i18n.t(isHeal ? 'companion_visual_self_heal' : 'companion_visual_audit'),
+    )
+  }
+  return res
+}
 
 export const useAgentStore = create<AgentState>((set, get) => ({
   draftText: '',
@@ -435,6 +577,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         diagnostics: m.diagnostics,
         runTrace: m.runTrace,
         brief: m.brief,
+        visualAudit: m.visualAudit ?? m.runTrace?.visualAudit,
+        visualAudits: m.visualAudits ?? m.runTrace?.visualAudits,
         isLiveTrace: false,
       })),
       briefDraft: session?.briefDraft ?? null,
@@ -855,6 +999,32 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     return res
   },
 
+  runVisualAudit: async (projectId, artboardId, viewportPreset) => {
+    return executeVisualAuditAction(set, get, {
+      mode: 'audit',
+      invoke: () =>
+        window.flyApi.agent.runVisualAudit({
+          projectId,
+          artboardId,
+          ...(viewportPreset ? { viewportPreset } : {}),
+        }),
+    })
+  },
+
+  runVisualSelfHeal: async (projectId, artboardId, sourceRunId, viewportPreset, maxRounds) => {
+    return executeVisualAuditAction(set, get, {
+      mode: 'self_heal',
+      invoke: () =>
+        window.flyApi.agent.runVisualSelfHeal({
+          projectId,
+          artboardId,
+          ...(sourceRunId ? { sourceRunId } : {}),
+          ...(viewportPreset ? { viewportPreset } : {}),
+          ...(typeof maxRounds === 'number' ? { maxRounds } : {}),
+        }),
+    })
+  },
+
   cancelRun: async () => {
     const runId = get().activeRunId
     if (!runId) {
@@ -1010,6 +1180,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           steps: nextTrace.steps,
           badge: ev.badge ?? 'RUNNING',
           runTrace: nextTrace,
+          ...(nextTrace.visualAudit ? { visualAudit: nextTrace.visualAudit } : {}),
+          ...(nextTrace.visualAudits ? { visualAudits: nextTrace.visualAudits } : {}),
           isLiveTrace: true,
         }))
         return {
@@ -1024,8 +1196,13 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       if (ev.notice && displayMsg) {
         wb.showToast(displayMsg)
       }
-      if (displayMsg && ev.type !== 'thinking_delta') {
-        wb.setCompanionMood('working', displayMsg)
+      if (ev.type !== 'thinking_delta') {
+        const companionText =
+          displayMsg ||
+          (ev.stage === 'visual_audit' ? formatStageLabel('visual_audit', i18n.language) : '')
+        if (companionText) {
+          wb.setCompanionMood('working', companionText)
+        }
       }
       return
     }
@@ -1092,7 +1269,16 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         })
       }
 
-      const isWarn = ev.badge === 'WARN' || ev.trace?.status === 'warn'
+      const incomingAudits = mergeVisualAuditLists(
+        ev.trace?.visualAudits,
+        ev.trace?.visualAudit,
+        ev.visualAudits,
+        ev.visualAudit,
+      )
+      const hasAuditWarn = incomingAudits.some(
+        (a) => a.rolledBack || a.status === 'warn' || a.status === 'failed',
+      )
+      const isWarn = ev.badge === 'WARN' || ev.trace?.status === 'warn' || hasAuditWarn
       set((s) => {
         const nextOverlay = reduceSandboxStreamOverlay(
           { pendingPermissions: s.pendingPermissions, runtimeProgress: s.runtimeProgress },
@@ -1119,6 +1305,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           badge: ev.badge ?? (isWarn ? 'WARN' : 'DONE'),
           diagnostics: ev.diagnostics ?? nextTrace.diagnostics,
           runTrace: nextTrace,
+          ...(nextTrace.visualAudit ? { visualAudit: nextTrace.visualAudit } : {}),
+          ...(nextTrace.visualAudits ? { visualAudits: nextTrace.visualAudits } : {}),
           isLiveTrace: false,
         }))
         return {
@@ -1180,6 +1368,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
             steps: nextTrace.steps,
             diagnostics: ev.diagnostics ?? nextTrace.diagnostics,
             runTrace: nextTrace,
+            ...(nextTrace.visualAudit ? { visualAudit: nextTrace.visualAudit } : {}),
+            ...(nextTrace.visualAudits ? { visualAudits: nextTrace.visualAudits } : {}),
             isLiveTrace: false,
           }))
         } else if (!isErr && s.messages.some((m) => m.runId === ev.runId && m.isLiveTrace)) {

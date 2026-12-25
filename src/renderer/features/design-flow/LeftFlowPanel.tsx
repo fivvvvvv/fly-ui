@@ -63,7 +63,8 @@ export const LeftFlowPanel: React.FC<LeftFlowPanelProps> = ({ onFocusArtboard })
 
   const activeThinkingLen = activeRunTrace?.thinking.length ?? 0
   const activeStepsCount = activeRunTrace?.steps.length ?? 0
-  const scrollSignal = `${messages.length}:${activeThinkingLen}:${activeStepsCount}:${briefDraft?.id ?? ''}:${pendingPermissions.length}:${flowScrollRequestSeq}`
+  const activeVisualAuditCount = activeRunTrace?.visualAudits?.length ?? (activeRunTrace?.visualAudit ? 1 : 0)
+  const scrollSignal = `${messages.length}:${activeThinkingLen}:${activeStepsCount}:${activeVisualAuditCount}:${briefDraft?.id ?? ''}:${pendingPermissions.length}:${flowScrollRequestSeq}`
 
   useEffect(() => {
     const feed = feedRef.current
