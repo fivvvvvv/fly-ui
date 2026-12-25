@@ -480,6 +480,16 @@ export function parseStandaloneVerifyCliArgs(argv) {
   }
 }
 
+export function linkRepoNodeModules(repoRoot, workDir) {
+  const repoNodeModules = join(repoRoot, 'node_modules')
+  assert.ok(existsSync(repoNodeModules), `Missing repo node_modules at ${repoNodeModules}`)
+  symlinkSync(
+    repoNodeModules,
+    join(workDir, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  )
+}
+
 /**
  * Verify that an `app-runtime` Artboard directory on disk is a clean, self-contained,
  * standalone runnable Vite + React 19 + Tailwind CSS v4 project (`typecheck`, `build`,
@@ -573,13 +583,7 @@ export async function verifyStandaloneReactArtboard(options) {
         )
       }
     } else {
-      const repoNodeModules = join(repoRoot, 'node_modules')
-      assert.ok(existsSync(repoNodeModules), `Missing repo node_modules at ${repoNodeModules}`)
-      symlinkSync(
-        repoNodeModules,
-        join(workDir, 'node_modules'),
-        process.platform === 'win32' ? 'junction' : 'dir',
-      )
+      linkRepoNodeModules(repoRoot, workDir)
     }
 
     // 3) Run the generated project's own `npm run typecheck` (`tsc --noEmit`)

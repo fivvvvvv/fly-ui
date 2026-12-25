@@ -1094,6 +1094,7 @@ describe('Issue #23 Standalone React Project Verifier (typecheck, build, preview
         verifyDev: boolean
         verifyTypecheck: boolean
       }
+      linkRepoNodeModules: (repoRoot: string, workDir: string) => void
       verifyStandaloneReactArtboard: (opts: Record<string, unknown>) => Promise<{
         ok: boolean
         typecheckOk?: boolean
@@ -1207,11 +1208,7 @@ describe('Issue #23 Standalone React Project Verifier (typecheck, build, preview
         verifyDev: false,
         runRealInstall: async (workDir: string) => {
           installCalledInDir = workDir
-          symlinkSync(
-            join(repoRoot, 'node_modules'),
-            join(workDir, 'node_modules'),
-            process.platform === 'win32' ? 'junction' : 'dir',
-          )
+          standaloneMod.linkRepoNodeModules(repoRoot, workDir)
         },
       })
       expect(realInstallRes.ok).toBe(true)

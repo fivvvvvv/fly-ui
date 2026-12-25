@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -909,27 +912,38 @@ describe('AppDatabase, ProjectWorkspaceStore & Async SafeStorageSecretStore', ()
     writeFileSync(join(abDir, 'dist', 'index.html'), '<html>built</html>', 'utf8')
     writeFileSync(join(abDir, '.vite', 'cache.json'), '{}', 'utf8')
 
+    const linkedNodeModules = join(abDir, 'node_modules')
     symlinkSync(
       externalPkgDir,
-      join(abDir, 'node_modules'),
+      linkedNodeModules,
       process.platform === 'win32' ? 'junction' : 'dir',
     )
 
-    const snapshotFiles = readDirectoryTreeMap(abDir)
-    expect(Object.keys(snapshotFiles)).toEqual(['src/App.tsx'])
+    try {
+      const snapshotFiles = readDirectoryTreeMap(abDir)
+      expect(Object.keys(snapshotFiles)).toEqual(['src/App.tsx'])
 
-    replaceDirectoryTree(abDir, {
-      'src/App.tsx': Buffer.from('export default function App() { return <div /> }\n', 'utf8'),
-      'node_modules/evil/index.js': Buffer.from('pwned', 'utf8'),
-      'dist/stale.js': Buffer.from('stale', 'utf8'),
-      '.vite/deps.json': Buffer.from('{}', 'utf8'),
-    })
-    expect(readFileSync(join(abDir, 'node_modules', 'marker.txt'), 'utf8')).toBe('keep-me')
-    expect(existsSync(join(abDir, 'node_modules', 'evil', 'index.js'))).toBe(false)
-    expect(existsSync(join(abDir, 'dist', 'stale.js'))).toBe(false)
-    expect(existsSync(join(abDir, '.vite', 'deps.json'))).toBe(false)
-    expect(readFileSync(join(abDir, 'dist', 'index.html'), 'utf8')).toBe('<html>built</html>')
-    expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('<div />')
+      replaceDirectoryTree(abDir, {
+        'src/App.tsx': Buffer.from('export default function App() { return <div /> }\n', 'utf8'),
+        'node_modules/evil/index.js': Buffer.from('pwned', 'utf8'),
+        'dist/stale.js': Buffer.from('stale', 'utf8'),
+        '.vite/deps.json': Buffer.from('{}', 'utf8'),
+      })
+      expect(readFileSync(join(abDir, 'node_modules', 'marker.txt'), 'utf8')).toBe('keep-me')
+      expect(existsSync(join(abDir, 'node_modules', 'evil', 'index.js'))).toBe(false)
+      expect(existsSync(join(abDir, 'dist', 'stale.js'))).toBe(false)
+      expect(existsSync(join(abDir, '.vite', 'deps.json'))).toBe(false)
+      expect(readFileSync(join(abDir, 'dist', 'index.html'), 'utf8')).toBe('<html>built</html>')
+      expect(readFileSync(join(abDir, 'src', 'App.tsx'), 'utf8')).toContain('<div />')
+    } finally {
+      if (existsSync(linkedNodeModules) && lstatSync(linkedNodeModules).isSymbolicLink()) {
+        try {
+          unlinkSync(linkedNodeModules)
+        } catch {
+          rmdirSync(linkedNodeModules)
+        }
+      }
+    }
   })
 })
 
