@@ -1,5 +1,8 @@
+import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
+  AgentRunVisualAuditInputSchema,
+  AgentRunVisualSelfHealInputSchema,
   CancelRunInputSchema,
   ConfirmBriefInputSchema,
   GetSessionInputSchema,
@@ -10,6 +13,7 @@ import {
 } from '@shared/ipc/schemas'
 import type { AgentStreamEvent } from '@shared/types/domain'
 import { BuiltInAgentProvider } from '../agent/builtInAgentProvider'
+import type { IAgentExecutionProvider } from '../agent/types'
 import { ModelRouter } from '../model/modelRouter'
 import { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import { sanitizeDiagnosticText } from '../utils/diagnosticSanitizer'
@@ -84,7 +88,7 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     activeRunIdProvider: () => currentActiveRunId,
   })
 
-  const provider = new BuiltInAgentProvider({
+  const provider: IAgentExecutionProvider = new BuiltInAgentProvider({
     database,
     secretStore,
     workspaceStore,
@@ -184,6 +188,50 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   ipcMain.handle(IPC_CHANNELS.AGENT_GET_SESSION, (_e, raw) => {
     const input = parseOrThrow(GetSessionInputSchema, raw)
     return workspaceStore.getSession(input.projectId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(AgentRunVisualAuditInputSchema, raw)
+      if (typeof provider.runVisualAudit === 'function') {
+        return await provider.runVisualAudit(input)
+      }
+      const artboards = workspaceStore.listArtboards(input.projectId)
+      if (!artboards.some((item) => item.artboard.id === input.artboardId)) {
+        throw new Error(
+          `${ERROR_CODES.NOT_FOUND}: Artboard ${input.artboardId} not found in project ${input.projectId}`,
+        )
+      }
+      return {
+        runId: `visual-audit-pending-${input.artboardId}`,
+        code: ERROR_CODES.PHASE_NOT_IMPLEMENTED,
+      }
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, err)
+      throw err
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(AgentRunVisualSelfHealInputSchema, raw)
+      if (typeof provider.runVisualSelfHeal === 'function') {
+        return await provider.runVisualSelfHeal(input)
+      }
+      const artboards = workspaceStore.listArtboards(input.projectId)
+      if (!artboards.some((item) => item.artboard.id === input.artboardId)) {
+        throw new Error(
+          `${ERROR_CODES.NOT_FOUND}: Artboard ${input.artboardId} not found in project ${input.projectId}`,
+        )
+      }
+      return {
+        runId: `visual-self-heal-pending-${input.artboardId}`,
+        code: ERROR_CODES.PHASE_NOT_IMPLEMENTED,
+      }
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, err)
+      throw err
+    }
   })
 
   return {

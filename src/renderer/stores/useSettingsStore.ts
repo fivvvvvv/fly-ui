@@ -1,9 +1,10 @@
 import { create } from 'zustand'
-import type {
-  AppLocale,
-  AppTheme,
-  CompanionSpecies,
-  ModelProviderId,
+import {
+  type AppLocale,
+  type AppTheme,
+  CDP_AUDIT_DEFAULT_MAX_ROUNDS,
+  type CompanionSpecies,
+  type ModelProviderId,
 } from '@shared/constants/workbench'
 import type {
   AppPreferences,
@@ -64,6 +65,7 @@ const DEFAULT_PREFERENCES: AppPreferences = {
   companionVisible: true,
   companionSpecies: 'swift',
   cdpAuditEnabled: true,
+  cdpAuditMaxRounds: CDP_AUDIT_DEFAULT_MAX_ROUNDS,
   trustMode: false,
   fastSkip: false,
 }

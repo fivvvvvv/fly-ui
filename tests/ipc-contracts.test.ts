@@ -9,8 +9,13 @@ import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import type {
   AgentStreamEvent,
+  AppPreferences,
   AppSettingsSnapshot,
   Artboard,
+  CdpAuditSummary,
+  CdpCapturePngResult,
+  CdpComputedStylesResult,
+  CdpDiagnosticsCounters,
   DesignBriefDraft,
   DesignSkillSummary,
   ModelConnectionTestResult,
@@ -18,8 +23,13 @@ import type {
   SkillHubSearchResult,
   SkillOperationResult,
 } from '@shared/types/domain'
+import type { CdpHostFactory, CdpSessionTransport } from '@main/cdp/cdpTypes'
 import { DEMO_PROJECT_ID } from '@main/demo/demoProject'
-import { registerIpcHandlers, type IpcRegistrar } from '@main/ipc/registerHandlers'
+import {
+  registerIpcHandlers,
+  type IpcRegistrar,
+  type RegisteredIpcRuntime,
+} from '@main/ipc/registerHandlers'
 import { StaticPreviewServer } from '@main/preview/staticPreviewServer'
 import { SandboxApprovalManager } from '@main/sandbox/sandboxApprovalManager'
 import { SandboxExecutor } from '@main/sandbox/sandboxExecutor'
@@ -57,12 +67,122 @@ const mockAsyncCipher: SecretCipher = {
   }),
 }
 
+const IPC_MOCK_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+function createMockCdpHostFactory(): CdpHostFactory {
+  return async () => {
+    let attached = false
+    let destroyed = false
+    const transport: CdpSessionTransport = {
+      async attach() {
+        attached = true
+      },
+      async detach() {
+        attached = false
+      },
+      isAttached() {
+        return attached
+      },
+      async sendCommand<T = Record<string, unknown>>(
+        method: string,
+        params?: Record<string, unknown>,
+      ): Promise<T> {
+        if (method === 'Runtime.evaluate') {
+          const expr = String(params?.expression ?? '')
+          if (expr.includes('__fly_cdp_ready_probe')) {
+            return { result: { value: { ready: true, earlyError: false } } } as T
+          }
+          if (expr.includes('__fly_cdp_target_clip')) {
+            if (expr.includes('missing-loc')) {
+              return { result: { value: { found: false } } } as T
+            }
+            return {
+              result: {
+                value: {
+                  found: true,
+                  zeroSize: false,
+                  rect: { x: 16, y: 24, width: 240, height: 80 },
+                },
+              },
+            } as T
+          }
+          if (expr.includes('__fly_cdp_deterministic_audit')) {
+            return {
+              result: {
+                value: {
+                  compileErrors: [],
+                  runtimeErrors: [],
+                  brokenImages: [],
+                  overflowElements: [],
+                  truncatedTexts: [],
+                  overlaps: [],
+                  zeroSizeElements: [],
+                  matchedLocs: ['index.html:4:5'],
+                  visibleTextLength: 120,
+                  visiblePaintNodes: 6,
+                  rootOverflowPx: 0,
+                  pageWidth: 1280,
+                  pageHeight: 900,
+                },
+              },
+            } as T
+          }
+          if (expr.includes('__fly_cdp_inspect_styles')) {
+            return {
+              result: {
+                value: {
+                  found: true,
+                  truncated: false,
+                  nodes: [
+                    {
+                      tagName: 'h1',
+                      loc: 'index.html:4:5',
+                      textPreview: 'Demo Heading',
+                      rect: { x: 24, y: 32, width: 320, height: 40 },
+                      styles: { color: 'rgb(20, 20, 19)', fontSize: '28px' },
+                      childrenCount: 0,
+                      depth: 1,
+                    },
+                  ],
+                },
+              },
+            } as T
+          }
+        }
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssContentSize: { width: 1280, height: 900 } } as T
+        }
+        if (method === 'Page.captureScreenshot') {
+          return { data: IPC_MOCK_PNG_BASE64 } as T
+        }
+        return {} as T
+      },
+      onEvent() {
+        return () => {}
+      },
+      async loadUrl() {},
+      async setViewport() {},
+      async clearStorageData() {},
+      async destroy() {
+        attached = false
+        destroyed = true
+      },
+      isDestroyed() {
+        return destroyed
+      },
+    }
+    return transport
+  }
+}
+
 describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   let tempDir: string
   let dbPath: string
   let ipc: MockIpcRegistrar
   let db: AppDatabase
   let server: StaticPreviewServer
+  let ipcRuntime: RegisteredIpcRuntime
   let events: AgentStreamEvent[]
   let docsDir: string
   let pickedDir: string
@@ -83,11 +203,12 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     await server.start()
     events = []
 
-    registerIpcHandlers({
+    ipcRuntime = registerIpcHandlers({
       ipcMain: ipc,
       database: db,
       secretStore,
       previewServer: server,
+      cdpHostFactory: createMockCdpHostFactory(),
       platform: 'darwin',
       userDataPath: tempDir,
       documentsPath: docsDir,
@@ -101,6 +222,7 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
   })
 
   afterEach(async () => {
+    await ipcRuntime?.cdpEngine.dispose()
     await server.stop()
     try {
       db.close()
@@ -1371,6 +1493,100 @@ describe('IPC Contracts (Domain Handlers + Zod + Security)', () => {
     } finally {
       await new Promise<void>((r) => llmServer.close(() => r()))
     }
+  })
+
+  it('wires Phase 5A CDP channels, cdpAuditMaxRounds preferences, and manual visual audit/self-heal contracts with zero debugger leaks', async () => {
+    // 1) Preferences persistence & Zod bounds for cdpAuditMaxRounds (0..3)
+    const prefsUpdated = await ipc.invoke<AppPreferences>(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, {
+      cdpAuditMaxRounds: 2,
+    })
+    expect(prefsUpdated.cdpAuditMaxRounds).toBe(2)
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, { cdpAuditMaxRounds: 4 }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+    await expect(
+      ipc.invoke(IPC_CHANNELS.SETTINGS_SET_PREFERENCES, { cdpAuditMaxRounds: -1 }),
+    ).rejects.toThrow(ERROR_CODES.INVALID_PAYLOAD)
+
+    // 2) cdp:capturePng (success + explicit loc miss returns NODE_NOT_FOUND)
+    const pngOk = await ipc.invoke<CdpCapturePngResult>(IPC_CHANNELS.CDP_CAPTURE_PNG, {
+      projectId: DEMO_PROJECT_ID,
+      artboardId: 'ab-v1',
+      scale: 2,
+      transparent: true,
+      fullPage: true,
+    })
+    expect(pngOk.ok).toBe(true)
+    expect(pngOk.scale).toBe(2)
+    expect(pngOk.transparent).toBe(true)
+    expect(pngOk.dataBase64).toBe(IPC_MOCK_PNG_BASE64)
+
+    const pngMiss = await ipc.invoke<CdpCapturePngResult>(IPC_CHANNELS.CDP_CAPTURE_PNG, {
+      projectId: DEMO_PROJECT_ID,
+      artboardId: 'ab-v1',
+      loc: 'missing-loc:1:1',
+    })
+    expect(pngMiss.ok).toBe(false)
+    expect(pngMiss.errorCode).toBe(ERROR_CODES.CDP_NODE_NOT_FOUND)
+
+    // 3) cdp:runVisualAudit returns extended deterministic metrics & bilingual summary
+    const audit = await ipc.invoke<CdpAuditSummary>(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, {
+      projectId: DEMO_PROJECT_ID,
+      artboardId: 'ab-v1',
+      viewportPreset: 'desktop',
+    })
+    expect(audit.passed).toBe(true)
+    expect(audit.viewportPreset).toBe('desktop')
+    expect(audit.hardFaultCount).toBe(0)
+    expect(audit.summaryEn).toContain('passed')
+    expect(audit.metrics.brokenImages).toBe(0)
+
+    // 4) cdp:inspectComputedStyles returns structured node geometry & styles
+    const styles = await ipc.invoke<CdpComputedStylesResult>(
+      IPC_CHANNELS.CDP_INSPECT_COMPUTED_STYLES,
+      {
+        projectId: DEMO_PROJECT_ID,
+        artboardId: 'ab-v1',
+      },
+    )
+    expect(styles.ok).toBe(true)
+    expect(styles.nodes).toHaveLength(1)
+    expect(styles.nodes[0]?.styles.fontSize).toBe('28px')
+
+    // 5) cdp:getDiagnostics proves zero attached debugger leaks
+    const diag = await ipc.invoke<CdpDiagnosticsCounters>(IPC_CHANNELS.CDP_GET_DIAGNOSTICS)
+    expect(diag.attachedDebuggers).toBe(0)
+    expect(diag.totalSessionsCreated).toBe(4)
+    expect(diag.totalSessionsDisposed).toBe(4)
+
+    // 6) Manual agent:runVisualAudit & agent:runVisualSelfHeal contracts registered & validated
+    const manualAudit = await ipc.invoke<{ runId: string; code?: string }>(
+      IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT,
+      {
+        projectId: DEMO_PROJECT_ID,
+        artboardId: 'ab-v1',
+        viewportPreset: 'desktop',
+      },
+    )
+    expect(manualAudit.runId).toBeTruthy()
+
+    const manualHeal = await ipc.invoke<{ runId: string; code?: string }>(
+      IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL,
+      {
+        projectId: DEMO_PROJECT_ID,
+        artboardId: 'ab-v1',
+        maxRounds: 2,
+      },
+    )
+    expect(manualHeal.runId).toBeTruthy()
+
+    await expect(
+      ipc.invoke(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, {
+        projectId: DEMO_PROJECT_ID,
+        artboardId: 'ab-does-not-exist',
+      }),
+    ).rejects.toThrow(ERROR_CODES.NOT_FOUND)
   })
 })
 

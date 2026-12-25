@@ -1,9 +1,13 @@
 import type { z } from 'zod'
 import type {
   AddMcpServerInputSchema,
+  AgentRunVisualAuditInputSchema,
+  AgentRunVisualSelfHealInputSchema,
   CallMcpToolInputSchema,
   CancelRunInputSchema,
-  CdpArtboardInputSchema,
+  CdpCapturePngInputSchema,
+  CdpInspectComputedStylesInputSchema,
+  CdpRunVisualAuditInputSchema,
   ConfirmBriefInputSchema,
   CreateProjectInputSchema,
   CreateSnapshotInputSchema,
@@ -55,6 +59,9 @@ import type {
   AppSettingsSnapshot,
   Artboard,
   CdpAuditSummary,
+  CdpCapturePngResult,
+  CdpComputedStylesResult,
+  CdpDiagnosticsCounters,
   DesignBriefDraft,
   DesignSkillSummary,
   EnsureGitignoreResult,
@@ -135,6 +142,12 @@ export interface FlyApi {
       input: z.infer<typeof ResolvePermissionInputSchema>,
     ): Promise<{ resolved: boolean; decision: PermissionDecision }>
     getSession(input: z.infer<typeof GetSessionInputSchema>): Promise<AgentSessionSnapshot | null>
+    runVisualAudit(
+      input: z.infer<typeof AgentRunVisualAuditInputSchema>,
+    ): Promise<{ runId: string; code?: string }>
+    runVisualSelfHeal(
+      input: z.infer<typeof AgentRunVisualSelfHealInputSchema>,
+    ): Promise<{ runId: string; code?: string }>
     onStreamEvent(listener: (event: AgentStreamEvent) => void): () => void
   }
   canvas: {
@@ -149,9 +162,12 @@ export interface FlyApi {
     updatePosition(input: z.infer<typeof UpdateArtboardPositionInputSchema>): Promise<{ ok: boolean }>
   }
   cdp: {
-    capturePng(input: z.infer<typeof CdpArtboardInputSchema>): Promise<PhasePlaceholderResult>
-    runVisualAudit(input: z.infer<typeof CdpArtboardInputSchema>): Promise<CdpAuditSummary>
-    inspectComputedStyles(input: z.infer<typeof CdpArtboardInputSchema>): Promise<PhasePlaceholderResult>
+    capturePng(input: z.infer<typeof CdpCapturePngInputSchema>): Promise<CdpCapturePngResult>
+    runVisualAudit(input: z.infer<typeof CdpRunVisualAuditInputSchema>): Promise<CdpAuditSummary>
+    inspectComputedStyles(
+      input: z.infer<typeof CdpInspectComputedStylesInputSchema>,
+    ): Promise<CdpComputedStylesResult>
+    getDiagnostics(): Promise<CdpDiagnosticsCounters>
   }
   mcp: {
     listServers(): Promise<McpServerSummary[]>

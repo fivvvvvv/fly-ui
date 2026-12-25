@@ -39,6 +39,8 @@ const flyApi: FlyApi = {
     cancelRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_CANCEL_RUN, input),
     resolvePermission: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RESOLVE_PERMISSION, input),
     getSession: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_GET_SESSION, input),
+    runVisualAudit: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, input),
+    runVisualSelfHeal: (input) => ipcRenderer.invoke(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, input),
     onStreamEvent: (listener) => {
       const wrapped = (_event: IpcRendererEvent, payload: AgentStreamEvent) => {
         listener(payload)
@@ -65,6 +67,7 @@ const flyApi: FlyApi = {
     runVisualAudit: (input) => ipcRenderer.invoke(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, input),
     inspectComputedStyles: (input) =>
       ipcRenderer.invoke(IPC_CHANNELS.CDP_INSPECT_COMPUTED_STYLES, input),
+    getDiagnostics: () => ipcRenderer.invoke(IPC_CHANNELS.CDP_GET_DIAGNOSTICS),
   },
   mcp: {
     listServers: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_LIST_SERVERS),

@@ -34,6 +34,8 @@ export const IPC_CHANNELS = {
   AGENT_CANCEL_RUN: 'agent:cancelRun',
   AGENT_RESOLVE_PERMISSION: 'agent:resolvePermission',
   AGENT_GET_SESSION: 'agent:getSession',
+  AGENT_RUN_VISUAL_AUDIT: 'agent:runVisualAudit',
+  AGENT_RUN_VISUAL_SELF_HEAL: 'agent:runVisualSelfHeal',
   AGENT_STREAM_EVENT: 'agent:onStreamEvent',
 
   // canvas:*
@@ -51,6 +53,7 @@ export const IPC_CHANNELS = {
   CDP_CAPTURE_PNG: 'cdp:capturePng',
   CDP_RUN_VISUAL_AUDIT: 'cdp:runVisualAudit',
   CDP_INSPECT_COMPUTED_STYLES: 'cdp:inspectComputedStyles',
+  CDP_GET_DIAGNOSTICS: 'cdp:getDiagnostics',
 
   // mcp:*
   MCP_LIST_SERVERS: 'mcp:listServers',

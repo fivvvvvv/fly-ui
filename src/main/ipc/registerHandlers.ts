@@ -1,3 +1,4 @@
+import { CdpEngine } from '../cdp/cdpEngine'
 import { RepoDevServerManager } from '../sandbox/repoDevServerManager'
 import { ProjectWorkspaceStore } from '../storage/projectWorkspaceStore'
 import { registerAgentHandlers } from './agentHandlers'
@@ -19,6 +20,7 @@ export type { IpcRegistrar, MainIpcDependencies, ResolvedIpcDependencies }
 
 export interface RegisteredIpcRuntime {
   repoDevManager: RepoDevServerManager
+  cdpEngine: CdpEngine
 }
 
 export function registerIpcHandlers(deps: MainIpcDependencies): RegisteredIpcRuntime {
@@ -37,9 +39,27 @@ export function registerIpcHandlers(deps: MainIpcDependencies): RegisteredIpcRun
     syncPreviewForProject(workspaceStore, deps.previewServer, recent[0].id)
   }
 
+  const cdpEngine =
+    deps.cdpEngine ??
+    new CdpEngine({
+      previewBaseUrlProvider: () => deps.previewServer.getBaseUrl(),
+      resolveArtboardInfo: (projectId, artboardId) => {
+        const found = workspaceStore
+          .listArtboards(projectId)
+          .find((item) => item.artboard.id === artboardId)
+        if (!found) return null
+        return {
+          previewPath: found.artboard.previewPath,
+          artifactTier: found.artboard.artifactTier,
+        }
+      },
+      hostFactory: deps.cdpHostFactory,
+    })
+
   const resolvedDeps: ResolvedIpcDependencies = {
     ...deps,
     workspaceStore,
+    cdpEngine,
   }
 
   const agentCtrl = registerAgentHandlers(resolvedDeps)
@@ -62,5 +82,5 @@ export function registerIpcHandlers(deps: MainIpcDependencies): RegisteredIpcRun
   registerExportHandlers(resolvedDeps)
   registerSettingsHandlers(resolvedDeps, agentCtrl)
 
-  return { repoDevManager }
+  return { repoDevManager, cdpEngine }
 }

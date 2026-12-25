@@ -1265,4 +1265,103 @@ describe('Issue #22: Session Snapshot Run Trace Persistence & 16 KB Thinking Str
     )
     expect(errMsg!.runTrace!.thinking.includes('\uFFFD')).toBe(false)
   })
+
+  it('persists cdpAuditMaxRounds preference with default 1 and clamps to 0..3 across restarts', () => {
+    const initialPrefs = db.getPreferences()
+    expect(initialPrefs.cdpAuditMaxRounds).toBe(1)
+
+    const updated0 = db.updatePreferences({ cdpAuditMaxRounds: 0 })
+    expect(updated0.cdpAuditMaxRounds).toBe(0)
+
+    const updated3 = db.updatePreferences({ cdpAuditMaxRounds: 3 })
+    expect(updated3.cdpAuditMaxRounds).toBe(3)
+
+    // Out-of-bounds values passed programmatically are clamped to [0, 3]
+    const clampedHigh = db.updatePreferences({ cdpAuditMaxRounds: 99 })
+    expect(clampedHigh.cdpAuditMaxRounds).toBe(3)
+
+    const clampedLow = db.updatePreferences({ cdpAuditMaxRounds: -5 })
+    expect(clampedLow.cdpAuditMaxRounds).toBe(0)
+
+    db.updatePreferences({ cdpAuditMaxRounds: 2 })
+    db.close()
+
+    const reopened = new AppDatabase({ dbPath, defaultTheme: 'obsidian' })
+    try {
+      expect(reopened.getPreferences().cdpAuditMaxRounds).toBe(2)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('strips any accidental dataBase64 payloads inside visualAudit summaries when persisting session JSON', () => {
+    const project = workspaceStore.createProject({
+      name: 'Visual Audit Session Hygiene',
+      mode: 'standalone',
+      activeSkillSlug: 'superdesign',
+    })
+    const now = new Date().toISOString()
+    const fakeSummaryWithBase64 = {
+      artboardId: 'ab-1',
+      viewportPreset: 'desktop' as const,
+      passed: true,
+      status: 'passed' as const,
+      mode: 'auto' as const,
+      visionStatus: 'used' as const,
+      maxRounds: 1,
+      roundsExecuted: 1,
+      rolledBack: false,
+      metrics: {
+        runtimeErrors: 0,
+        compileErrors: 0,
+        consoleErrors: 0,
+        brokenImages: 0,
+        failedResources: 0,
+        overflowIssues: 0,
+        truncationIssues: 0,
+        overlapIssues: 0,
+        zeroSizeElements: 0,
+        blankScreen: false,
+        readyTimedOut: false,
+        hardFaultCount: 0,
+      },
+      issues: [],
+      rounds: [],
+      summary: '视觉自检通过',
+      summaryEn: 'Visual audit passed',
+      auditedAt: now,
+      dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8',
+    }
+
+    workspaceStore.upsertRunTraceMessage(project.id, {
+      runId: 'run-va-1',
+      role: 'phase',
+      text: '视觉自检通过',
+      textEn: 'Visual audit passed',
+      badge: 'DONE',
+      visualAudit: fakeSummaryWithBase64 as never,
+      runTrace: {
+        runId: 'run-va-1',
+        status: 'complete',
+        stage: 'visual_audit',
+        thinking: '',
+        thinkingBytes: 0,
+        steps: [],
+        startedAt: now,
+        finishedAt: now,
+        visualAudit: fakeSummaryWithBase64 as never,
+      },
+    })
+
+    const rawSessionDisk = readFileSync(
+      join(project.rootPath, '.fly-ui', 'sessions', 'current.json'),
+      'utf8',
+    )
+    expect(rawSessionDisk).not.toContain('dataBase64')
+    expect(rawSessionDisk).not.toContain('iVBORw0KGgo')
+    const session = workspaceStore.getSession(project.id)
+    const msg = session?.messages.find((m) => m.runId === 'run-va-1')
+    expect(msg?.runTrace?.stage).toBe('visual_audit')
+    expect(msg?.runTrace?.visualAudit?.passed).toBe(true)
+  })
 })
