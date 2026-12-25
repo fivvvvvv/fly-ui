@@ -271,6 +271,14 @@ function defaultTokens(): PlaceholderTokensInput {
   }
 }
 
+function isPureCdpObservationQuery(rawQueryOrUrl: string): boolean {
+  if (!rawQueryOrUrl) return false
+  const qIdx = rawQueryOrUrl.indexOf('?')
+  const query = qIdx === -1 ? rawQueryOrUrl : rawQueryOrUrl.slice(qIdx + 1)
+  if (!query) return false
+  return new URLSearchParams(query).get('fly_cdp') === '1'
+}
+
 function buildCompileErrorOverlayModule(
   message: string,
   options?: { kind?: 'compile' | 'css'; sourceFile?: string },
@@ -289,6 +297,9 @@ function buildCompileErrorOverlayModule(
   return `
 (function () {
   var errPayload = ${payloadJson};
+  if (typeof console !== 'undefined' && typeof console.error === 'function') {
+    console.error('[Fly-UI compile error]', errPayload.message, errPayload);
+  }
   if (typeof window.__FLY_REPORT_PREVIEW_ERROR__ === 'function') {
     window.__FLY_REPORT_PREVIEW_ERROR__(errPayload);
     return;
@@ -329,7 +340,12 @@ export default function FlyCompileErrorFallback() { return null; }
 `
 }
 
-function buildCompileErrorHtml(artboardId: string, message: string, sourceFile?: string): string {
+function buildCompileErrorHtml(
+  artboardId: string,
+  message: string,
+  sourceFile?: string,
+  pureCdpMode = false,
+): string {
   const safeMsg = escapeHtmlText(message)
   const pendingPayload = JSON.stringify({
     kind: 'compile',
@@ -361,11 +377,15 @@ function buildCompileErrorHtml(artboardId: string, message: string, sourceFile?:
   </div>
   <script>
     window.__FLY_PENDING_ERRORS__ = window.__FLY_PENDING_ERRORS__ || [];
-    window.__FLY_PENDING_ERRORS__.push(${pendingPayload});
+    var __flyCompileErr = ${pendingPayload};
+    window.__FLY_PENDING_ERRORS__.push(__flyCompileErr);
+    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+      console.error('[Fly-UI compile error]', __flyCompileErr.message, __flyCompileErr);
+    }
   </script>
 </body>
 </html>`
-  return injectPreviewBridge(rawHtml, artboardId)
+  return pureCdpMode ? rawHtml : injectPreviewBridge(rawHtml, artboardId)
 }
 
 function injectPreviewErrorBoundaryIntoEntry(code: string): string {
@@ -375,20 +395,45 @@ function injectPreviewErrorBoundaryIntoEntry(code: string): string {
   if (!/<App(?:\s+[^>]*)?\/>/.test(code)) {
     return code
   }
-  const boundaryDecl = `import { Component as __FlyErrComp } from 'react';
+  const boundaryDecl = `import { Component as __FlyErrComp, createElement as __FlyCreateElement } from 'react';
 class __FlyPreviewErrorBoundary extends __FlyErrComp {
   constructor(props) { super(props); this.state = { error: null }; }
   static getDerivedStateFromError(error) { return { error }; }
   componentDidCatch(error, info) {
+    var msg = error && error.message ? error.message : String(error);
+    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+      console.error('[Fly-UI React ErrorBoundary]', msg, error, info && info.componentStack ? info.componentStack : '');
+    }
     window.dispatchEvent(new CustomEvent('app:render-error', {
       detail: {
-        message: error && error.message ? error.message : String(error),
+        message: msg,
         stack: error && error.stack ? error.stack : undefined,
         componentStack: info && info.componentStack ? info.componentStack : undefined,
       },
     }));
   }
-  render() { return this.state.error ? null : this.props.children; }
+  render() {
+    if (this.state.error) {
+      var errMsg = this.state.error && this.state.error.message ? this.state.error.message : String(this.state.error);
+      return __FlyCreateElement(
+        'div',
+        {
+          role: 'alert',
+          'data-fly-runtime-error': 'true',
+          'data-fly-error-kind': 'react',
+          style: {
+            padding: '16px',
+            color: '#fca5a5',
+            background: '#111827',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: '12px',
+          },
+        },
+        errMsg,
+      );
+    }
+    return this.props.children;
+  }
 }
 `
   const wrapped = code.replace(
@@ -911,6 +956,7 @@ export class PreviewEngine {
       },
       transformIndexHtml: (html: string, ctx: { originalUrl?: string }) => {
         const rawUrl = ctx.originalUrl ?? ''
+        const pureCdpMode = isPureCdpObservationQuery(rawUrl)
         const m = /^\/artboard\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)/.exec(rawUrl)
         const artboardId = m?.[2] ?? 'artboard'
         const record = m ? this.pages.get(this.key(m[1], m[2])) : undefined
@@ -919,7 +965,7 @@ export class PreviewEngine {
         if (record) {
           out = injectProjectTokenStyleIntoHtml(out, record.tokens)
         }
-        return injectPreviewBridge(out, artboardId)
+        return pureCdpMode ? out : injectPreviewBridge(out, artboardId)
       },
     }
 
@@ -1097,15 +1143,16 @@ export class PreviewEngine {
 
       const isIndexEntry = restRaw === '' || restRaw === 'index.html'
       if (isIndexEntry) {
+        const pureCdpMode = isPureCdpObservationQuery(rawQuery)
         if (record.artifactTier === 'app-runtime') {
-          await this.serveAppRuntimeHtml(req, res, method, record, rawUrl)
+          await this.serveAppRuntimeHtml(req, res, method, record, rawUrl, pureCdpMode)
           return
         }
         if (record.artifactTier === 'source-tree') {
           this.serveSourceTreeHtml(res, method, record)
           return
         }
-        this.serveStaticHtml(res, method, record)
+        this.serveStaticHtml(res, method, record, pureCdpMode)
         return
       }
 
@@ -1215,11 +1262,16 @@ export class PreviewEngine {
     return true
   }
 
-  private serveStaticHtml(res: ServerResponse, method: string, record: InternalArtboardRecord): void {
+  private serveStaticHtml(
+    res: ServerResponse,
+    method: string,
+    record: InternalArtboardRecord,
+    pureCdpMode = false,
+  ): void {
     const withLocators = instrumentHtmlSource(record.html, 'index.html')
     const withOfflineIcons = inlineLucideIconsInHtml(withLocators)
     const withTokens = injectProjectTokenStyleIntoHtml(withOfflineIcons, record.tokens)
-    const instrumented = injectPreviewBridge(withTokens, record.artboardId)
+    const finalHtml = pureCdpMode ? withTokens : injectPreviewBridge(withTokens, record.artboardId)
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -1230,7 +1282,7 @@ export class PreviewEngine {
       res.end()
       return
     }
-    res.end(instrumented)
+    res.end(finalHtml)
   }
 
   private async serveAppRuntimeHtml(
@@ -1239,6 +1291,7 @@ export class PreviewEngine {
     method: string,
     record: InternalArtboardRecord,
     originalUrl: string,
+    pureCdpMode = false,
   ): Promise<void> {
     try {
       const vite = await this.ensureViteServer(record.projectId)
@@ -1250,12 +1303,18 @@ export class PreviewEngine {
         readFileSync(join(runtimeBase.templateDir, 'index.html'), 'utf8')
 
       const baseRoute = `/artboard/${record.projectId}/${record.artboardId}/`
-      const normalizedHtmlUrl = originalUrl.endsWith('.html')
-        ? originalUrl
+      const pathnameOnly = originalUrl.split('?')[0] ?? ''
+      const normalizedHtmlUrl = pathnameOnly.endsWith('.html')
+        ? pathnameOnly
         : `${baseRoute}index.html`
 
       const normalizedHtml = normalizeAppRuntimeEntryPaths(rawHtml)
-      const transformed = await vite.transformIndexHtml(normalizedHtmlUrl, normalizedHtml, baseRoute)
+      const transformOriginalUrl = pureCdpMode ? `${baseRoute}?fly_cdp=1` : baseRoute
+      const transformed = await vite.transformIndexHtml(
+        normalizedHtmlUrl,
+        normalizedHtml,
+        transformOriginalUrl,
+      )
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -1269,7 +1328,7 @@ export class PreviewEngine {
       res.end(transformed)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      const errHtml = buildCompileErrorHtml(record.artboardId, message, 'index.html')
+      const errHtml = buildCompileErrorHtml(record.artboardId, message, 'index.html', pureCdpMode)
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',

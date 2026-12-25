@@ -5,6 +5,7 @@ import type {
   CompanionSpecies,
   ModelProviderId,
   ModelRoleSlot,
+  ViewportPreset,
   WorkbenchLayout,
 } from '../constants/workbench'
 
@@ -462,7 +463,101 @@ export type AgentRunStage =
   | 'scoped_iteration'
   | 'vision_analysis'
   | 'preflight'
+  | 'visual_audit'
   | 'committing'
+
+export type VisualAuditIssueSeverity = 'critical' | 'high' | 'medium' | 'low'
+
+export type VisualAuditIssueCategory =
+  | 'runtime_error'
+  | 'compile_error'
+  | 'broken_image'
+  | 'failed_resource'
+  | 'horizontal_overflow'
+  | 'text_truncation'
+  | 'overlap'
+  | 'zero_size'
+  | 'blank_screen'
+  | 'contrast'
+  | 'visual_defect'
+
+export interface VisualAuditIssue {
+  id: string
+  category: VisualAuditIssueCategory
+  severity: VisualAuditIssueSeverity
+  source: 'deterministic' | 'vision'
+  message: string
+  messageEn: string
+  loc?: string
+  selector?: string
+  suggestion?: string
+  suggestionEn?: string
+  fixed?: boolean
+  detail?: string
+}
+
+export interface VisualAuditDeterministicMetrics {
+  runtimeErrors: number
+  compileErrors: number
+  consoleErrors: number
+  brokenImages: number
+  failedResources: number
+  overflowIssues: number
+  truncationIssues: number
+  overlapIssues: number
+  zeroSizeElements: number
+  blankScreen: boolean
+  readyTimedOut: boolean
+  hardFaultCount: number
+}
+
+export interface VisualAuditRoundSummary {
+  round: number
+  phase: 'initial' | 'self_heal' | 'recheck'
+  passed: boolean
+  hardFaultCount: number
+  issueCount: number
+  snapshotIdBeforeHeal?: string
+  healedFiles?: string[]
+  rolledBack?: boolean
+  rollbackReason?: string
+  rollbackReasonEn?: string
+  completedAt: string
+}
+
+export type VisualAuditVisionStatus =
+  | 'used'
+  | 'skipped_not_needed'
+  | 'degraded_no_vision'
+  | 'degraded_error'
+
+/**
+ * 紧凑结构化 Visual Audit / Visual Self-Heal 摘要（严格不含大体积 PNG dataBase64）
+ */
+export interface VisualAuditSummary {
+  artboardId: string
+  artboardTitle?: string
+  artboardTitleEn?: string
+  viewportPreset: ViewportPreset
+  passed: boolean
+  status: 'passed' | 'healed' | 'warn' | 'failed' | 'skipped'
+  mode: 'auto' | 'manual_audit' | 'manual_self_heal'
+  visionStatus: VisualAuditVisionStatus
+  visionNotice?: string
+  visionNoticeEn?: string
+  maxRounds: number
+  roundsExecuted: number
+  rolledBack: boolean
+  rollbackSnapshotId?: string
+  rollbackReason?: string
+  rollbackReasonEn?: string
+  metrics: VisualAuditDeterministicMetrics
+  issues: VisualAuditIssue[]
+  rounds: VisualAuditRoundSummary[]
+  summary: string
+  summaryEn: string
+  auditedAt: string
+}
 
 export interface AgentRunRouteMeta {
   routeId?: string
@@ -564,6 +659,8 @@ export interface AgentRunTrace {
   diagnostics?: AgentRunDiagnostics
   brief?: DesignBriefDraft
   retryPayload?: AgentRunRetryPayload
+  visualAudit?: VisualAuditSummary
+  visualAudits?: VisualAuditSummary[]
 }
 
 export interface AgentStreamFailoverMeta {
@@ -630,6 +727,8 @@ export interface AgentSessionMessage {
   diagnostics?: AgentRunDiagnostics
   runTrace?: AgentRunTrace
   brief?: DesignBriefDraft
+  visualAudit?: VisualAuditSummary
+  visualAudits?: VisualAuditSummary[]
   createdAt: string
 }
 
@@ -677,6 +776,8 @@ export interface AgentStreamEvent {
   iteratedArtboardId?: string
   tokens?: ProjectTokens
   pendingTokenReset?: boolean
+  visualAudit?: VisualAuditSummary
+  visualAudits?: VisualAuditSummary[]
   notice?: {
     kind: string
     message: string
@@ -717,6 +818,7 @@ export interface AppPreferences {
   companionVisible: boolean
   companionSpecies: CompanionSpecies
   cdpAuditEnabled: boolean
+  cdpAuditMaxRounds: number
   trustMode: boolean
   fastSkip?: boolean
   pythonMirrorUrl?: string
@@ -746,6 +848,26 @@ export interface AppSettingsSnapshot {
   }
 }
 
+export interface CdpCapturePngResult {
+  ok: boolean
+  artboardId: string
+  viewportPreset: ViewportPreset
+  width: number
+  height: number
+  scale: 1 | 2 | 3
+  fullPage: boolean
+  transparent: boolean
+  truncatedHeight?: boolean
+  clipped?: boolean
+  targetLoc?: string
+  targetSelector?: string
+  dataBase64?: string
+  byteLength?: number
+  errorCode?: string
+  message?: string
+  messageEn?: string
+}
+
 export interface CdpAuditSummary {
   artboardId: string
   passed: boolean
@@ -753,6 +875,53 @@ export interface CdpAuditSummary {
   overflowIssues: number
   brokenImages: number
   summary: string
+  summaryEn: string
+  viewportPreset: ViewportPreset
+  metrics: VisualAuditDeterministicMetrics
+  issues: VisualAuditIssue[]
+  hardFaultCount: number
+  matchedLocs?: string[]
+  pageWidth?: number
+  pageHeight?: number
+  readyTimedOut?: boolean
+  auditedAt?: string
+}
+
+export interface CdpComputedStyleNode {
+  tagName: string
+  id?: string
+  className?: string
+  loc?: string
+  textPreview?: string
+  rect: {
+    x: number
+    y: number
+    width: number
+    height: number
+  }
+  styles: Record<string, string>
+  childrenCount: number
+  depth: number
+}
+
+export interface CdpComputedStylesResult {
+  ok: boolean
+  artboardId: string
+  viewportPreset: ViewportPreset
+  targetLoc?: string
+  targetSelector?: string
+  nodes: CdpComputedStyleNode[]
+  truncated?: boolean
+  errorCode?: string
+  message?: string
+  messageEn?: string
+}
+
+export interface CdpDiagnosticsCounters {
+  activeHosts: number
+  attachedDebuggers: number
+  totalSessionsCreated: number
+  totalSessionsDisposed: number
 }
 
 export type FlyApplyTokensPayload = Pick<ProjectTokens, 'accent' | 'radius' | 'fontFamily'> &

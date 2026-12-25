@@ -1234,3 +1234,142 @@ describe('Issue #23 Standalone React Project Verifier (typecheck, build, preview
     }
   }, 45000)
 })
+
+describe('PreviewEngine Pure CDP Observation Mode (?fly_cdp=1)', () => {
+  it('omits flyPreviewBridge UI while preserving data-fly-loc and tokens for static artboards on ?fly_cdp=1', async () => {
+    const engine = new PreviewEngine()
+    const baseUrl = await engine.start()
+    try {
+      engine.activateProject('proj-cdp-static', [
+        {
+          artboardId: 'ab-static',
+          artifactTier: 'static',
+          html: `<!DOCTYPE html>
+<html lang="en">
+  <body>
+    <main class="hero">
+      <h1>Clean CDP Target</h1>
+      <button type="button">Launch</button>
+    </main>
+  </body>
+</html>`,
+          tokens: { accent: '#10B981', radius: 12, fontFamily: 'Inter, sans-serif' },
+        },
+      ])
+
+      // Normal interactive mode keeps flyPreviewBridge & data-fly-loc
+      const normalRes = await fetch(`${baseUrl}/artboard/proj-cdp-static/ab-static/`)
+      expect(normalRes.status).toBe(200)
+      const normalHtml = await normalRes.text()
+      expect(normalHtml).toContain('data-fly-bridge="true"')
+      expect(normalHtml).toContain('data-fly-loc="index.html:')
+      expect(normalHtml).toContain('--proj-accent:#10B981')
+
+      // Pure CDP mode skips flyPreviewBridge but keeps data-fly-loc & project tokens
+      const cdpRes = await fetch(`${baseUrl}/artboard/proj-cdp-static/ab-static/?fly_cdp=1`)
+      expect(cdpRes.status).toBe(200)
+      const cdpHtml = await cdpRes.text()
+      expect(cdpHtml).not.toContain('data-fly-bridge')
+      expect(cdpHtml).not.toContain('fly-bridge-selected')
+      expect(cdpHtml).toContain('data-fly-loc="index.html:')
+      expect(cdpHtml).toContain('--proj-accent:#10B981')
+    } finally {
+      await engine.stop()
+    }
+  })
+
+  it('omits flyPreviewBridge UI on app-runtime ?fly_cdp=1 while keeping data-fly-loc, compile errors, and ErrorBoundary markers + console.error', async () => {
+    const root = makeTempDir('fly-ui-cdp-app-')
+    const abDir = join(root, 'ab-app')
+    mkdirSync(join(abDir, 'src'), { recursive: true })
+    writeFileSync(
+      join(abDir, 'index.html'),
+      '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+    )
+    // Entry without custom ErrorBoundary to test injectPreviewErrorBoundaryIntoEntry
+    writeFileSync(
+      join(abDir, 'src/main.tsx'),
+      [
+        "import { createRoot } from 'react-dom/client'",
+        "import App from './App'",
+        "const root = document.getElementById('root')",
+        'if (root) createRoot(root).render(<App />)',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(abDir, 'src/App.tsx'),
+      'export default function App() {\n  return <section className="hero"><h1>App Runtime CDP</h1></section>\n}\n',
+    )
+
+    const abBrokenDir = join(root, 'ab-broken')
+    mkdirSync(join(abBrokenDir, 'src'), { recursive: true })
+    writeFileSync(
+      join(abBrokenDir, 'index.html'),
+      '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>',
+    )
+    writeFileSync(
+      join(abBrokenDir, 'src/main.tsx'),
+      "import App from './App'; console.log(App)\n",
+    )
+    writeFileSync(
+      join(abBrokenDir, 'src/App.tsx'),
+      'export default function App() { return <div><span>unclosed</div> }\n',
+    )
+
+    const engine = new PreviewEngine()
+    const baseUrl = await engine.start()
+    try {
+      engine.activateProject('proj-cdp-app', [
+        {
+          artboardId: 'ab-app',
+          artifactTier: 'app-runtime',
+          artboardDir: abDir,
+          html: '',
+        },
+        {
+          artboardId: 'ab-broken',
+          artifactTier: 'app-runtime',
+          artboardDir: abBrokenDir,
+          html: '',
+        },
+      ])
+
+      // 1) Normal app-runtime HTML includes flyPreviewBridge
+      const normalHtml = await (await fetch(`${baseUrl}/artboard/proj-cdp-app/ab-app/`)).text()
+      expect(normalHtml).toContain('data-fly-bridge="true"')
+
+      // 2) ?fly_cdp=1 HTML skips flyPreviewBridge
+      const cdpHtml = await (await fetch(`${baseUrl}/artboard/proj-cdp-app/ab-app/?fly_cdp=1`)).text()
+      expect(cdpHtml).not.toContain('data-fly-bridge')
+      expect(cdpHtml).not.toContain('fly-bridge-selected')
+
+      // 3) Babel JSX instrumentation retains data-fly-loc
+      const appJs = await (await fetch(`${baseUrl}/artboard/proj-cdp-app/ab-app/src/App.tsx`)).text()
+      expect(appJs).toContain('data-fly-loc')
+      expect(appJs).toContain('src/App.tsx:')
+
+      // 4) Injected ErrorBoundary emits data-fly-runtime-error DOM marker + console.error
+      const mainJs = await (await fetch(`${baseUrl}/artboard/proj-cdp-app/ab-app/src/main.tsx`)).text()
+      expect(mainJs).toContain('data-fly-runtime-error')
+      expect(mainJs).toContain('console.error')
+
+      // 5) Template preview-runtime/template/src/main.tsx also emits data-fly-runtime-error + console.error
+      const templateMain = readFileSync(
+        join(process.cwd(), 'resources', 'preview-runtime', 'template', 'src', 'main.tsx'),
+        'utf8',
+      )
+      expect(templateMain).toContain('data-fly-runtime-error')
+      expect(templateMain).toContain('console.error')
+
+      // 6) Compile error overlay module keeps data-fly-compile-error + console.error without bridge
+      const brokenRes = await fetch(`${baseUrl}/artboard/proj-cdp-app/ab-broken/src/App.tsx`)
+      expect(brokenRes.headers.get('x-fly-compile-error')).toBe('1')
+      const brokenJs = await brokenRes.text()
+      expect(brokenJs).toContain('data-fly-compile-error')
+      expect(brokenJs).toContain('data-fly-runtime-error')
+      expect(brokenJs).toContain('console.error')
+    } finally {
+      await engine.stop()
+    }
+  }, 30000)
+})

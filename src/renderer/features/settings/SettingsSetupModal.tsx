@@ -8,6 +8,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  ScanEye,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -46,6 +47,8 @@ export const SettingsSetupModal: React.FC = () => {
   const setLocale = useSettingsStore((s) => s.setLocale)
   const toggleCompanionVisible = useSettingsStore((s) => s.toggleCompanionVisible)
   const setCompanionSpecies = useSettingsStore((s) => s.setCompanionSpecies)
+  const setCdpAuditEnabled = useSettingsStore((s) => s.setCdpAuditEnabled)
+  const setCdpAuditMaxRounds = useSettingsStore((s) => s.setCdpAuditMaxRounds)
   const setTrustMode = useSettingsStore((s) => s.setTrustMode)
   const setPythonMirrorUrl = useSettingsStore((s) => s.setPythonMirrorUrl)
   const saveModelConnection = useSettingsStore((s) => s.saveModelConnection)
@@ -596,6 +599,85 @@ export const SettingsSetupModal: React.FC = () => {
                 { value: 'cat', label: t('species_cat') },
               ]}
             />
+          </div>
+        </div>
+
+        <div className="opt-divider" />
+
+        {/* Offscreen CDP Engine & Visual Audit */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="opt-section-label">{t('settings_va_title')}</div>
+
+          <div className="opt-row">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingRight: 12 }}>
+              <span style={{ fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <ScanEye
+                  size={13}
+                  style={{
+                    color: preferences.cdpAuditEnabled
+                      ? 'var(--status-live)'
+                      : 'var(--text-secondary)',
+                  }}
+                />
+                <span>{t('settings_cdp_audit_enabled')}</span>
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                {t('settings_cdp_audit_enabled_desc')}
+              </span>
+            </div>
+            <StudioSwitch
+              checked={preferences.cdpAuditEnabled}
+              onCheckedChange={(checked) => {
+                void setCdpAuditEnabled(checked).catch((err) => {
+                  showToast(err instanceof Error ? err.message : t('setup_err_save_failed'))
+                })
+              }}
+              ariaLabel={t('settings_cdp_audit_enabled')}
+              testId="settings-cdp-audit-toggle"
+            />
+          </div>
+
+          <div className="opt-row">
+            <span
+              style={{
+                color: preferences.cdpAuditEnabled
+                  ? 'var(--text-primary)'
+                  : 'var(--text-muted)',
+              }}
+            >
+              {t('settings_cdp_audit_rounds')}
+            </span>
+            <SegmentedControl<'0' | '1' | '2' | '3'>
+              value={
+                String(
+                  Math.min(3, Math.max(0, preferences.cdpAuditMaxRounds ?? 1)),
+                ) as '0' | '1' | '2' | '3'
+              }
+              disabled={!preferences.cdpAuditEnabled}
+              ariaLabel={t('settings_cdp_audit_rounds')}
+              testId="settings-cdp-audit-rounds"
+              onChange={(val) => {
+                void setCdpAuditMaxRounds(Number(val)).catch((err) => {
+                  showToast(err instanceof Error ? err.message : t('setup_err_save_failed'))
+                })
+              }}
+              options={[
+                { value: '0', label: '0', title: t('settings_cdp_audit_rounds_0_title') },
+                { value: '1', label: '1' },
+                { value: '2', label: '2' },
+                { value: '3', label: '3' },
+              ]}
+            />
+          </div>
+
+          <div className="settings-va-hint" data-testid="settings-cdp-audit-hint">
+            {!preferences.cdpAuditEnabled
+              ? t('settings_cdp_audit_disabled_hint')
+              : (preferences.cdpAuditMaxRounds ?? 1) === 0
+                ? t('settings_cdp_audit_readonly_hint')
+                : t('settings_cdp_audit_rounds_hint', {
+                    count: preferences.cdpAuditMaxRounds ?? 1,
+                  })}
           </div>
         </div>
 

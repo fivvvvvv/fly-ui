@@ -1,5 +1,7 @@
 import { IPC_CHANNELS } from '@shared/ipc/channels'
 import {
+  AgentRunVisualAuditInputSchema,
+  AgentRunVisualSelfHealInputSchema,
   CancelRunInputSchema,
   ConfirmBriefInputSchema,
   GetSessionInputSchema,
@@ -10,13 +12,14 @@ import {
 } from '@shared/ipc/schemas'
 import type { AgentStreamEvent } from '@shared/types/domain'
 import { BuiltInAgentProvider } from '../agent/builtInAgentProvider'
+import type { IAgentExecutionProvider } from '../agent/types'
 import { ModelRouter } from '../model/modelRouter'
 import { SandboxApprovalManager } from '../sandbox/sandboxApprovalManager'
 import { sanitizeDiagnosticText } from '../utils/diagnosticSanitizer'
 import { type AgentRunController, type ResolvedIpcDependencies, parseOrThrow } from './shared'
 
 export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunController {
-  const { ipcMain, workspaceStore, database, secretStore, previewServer } = deps
+  const { ipcMain, workspaceStore, database, secretStore, previewServer, cdpEngine } = deps
   const runProjectMap = new Map<string, string>()
   let currentActiveRunId: string | undefined
 
@@ -84,13 +87,14 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     activeRunIdProvider: () => currentActiveRunId,
   })
 
-  const provider = new BuiltInAgentProvider({
+  const provider: IAgentExecutionProvider = new BuiltInAgentProvider({
     database,
     secretStore,
     workspaceStore,
     previewServer,
     modelRouter,
     approvalManager,
+    cdpEngine,
     userDataPath: deps.userDataPath,
     bundledSkillsDir: deps.bundledSkillsDir,
     env: deps.env,
@@ -151,10 +155,14 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_CANCEL_RUN, (_e, raw) => {
+  ipcMain.handle(IPC_CHANNELS.AGENT_CANCEL_RUN, async (_e, raw) => {
     try {
       const input = parseOrThrow(CancelRunInputSchema, raw)
-      return { cancelled: provider.cancelRun(input.runId) }
+      const cancelled = provider.cancelRun(input.runId)
+      if (cancelled) {
+        await provider.waitForRunSettled?.(input.runId)
+      }
+      return { cancelled }
     } catch (err) {
       logIpcFailure(IPC_CHANNELS.AGENT_CANCEL_RUN, err)
       throw err
@@ -184,6 +192,26 @@ export function registerAgentHandlers(deps: ResolvedIpcDependencies): AgentRunCo
   ipcMain.handle(IPC_CHANNELS.AGENT_GET_SESSION, (_e, raw) => {
     const input = parseOrThrow(GetSessionInputSchema, raw)
     return workspaceStore.getSession(input.projectId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(AgentRunVisualAuditInputSchema, raw)
+      return await provider.runVisualAudit(input)
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_RUN_VISUAL_AUDIT, err)
+      throw err
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, async (_e, raw) => {
+    try {
+      const input = parseOrThrow(AgentRunVisualSelfHealInputSchema, raw)
+      return await provider.runVisualSelfHeal(input)
+    } catch (err) {
+      logIpcFailure(IPC_CHANNELS.AGENT_RUN_VISUAL_SELF_HEAL, err)
+      throw err
+    }
   })
 
   return {

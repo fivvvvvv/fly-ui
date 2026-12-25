@@ -1,37 +1,73 @@
+import { ERROR_CODES } from '@shared/constants/workbench'
 import { IPC_CHANNELS } from '@shared/ipc/channels'
-import { CdpArtboardInputSchema } from '@shared/ipc/schemas'
-import { type MainIpcDependencies, makePhaseStub, parseOrThrow } from './shared'
+import {
+  CdpCapturePngInputSchema,
+  CdpInspectComputedStylesInputSchema,
+  CdpRunVisualAuditInputSchema,
+} from '@shared/ipc/schemas'
+import {
+  parseOrThrow,
+  type ResolvedIpcDependencies,
+  syncPreviewForProject,
+} from './shared'
 
-export function registerCdpHandlers(deps: MainIpcDependencies): void {
-  const { ipcMain } = deps
+export function registerCdpHandlers(deps: ResolvedIpcDependencies): void {
+  const { ipcMain, workspaceStore, previewServer, cdpEngine } = deps
 
-  ipcMain.handle(IPC_CHANNELS.CDP_CAPTURE_PNG, (_e, raw) => {
-    const input = parseOrThrow(CdpArtboardInputSchema, raw)
-    return makePhaseStub(
-      5,
-      `Phase 1 占位：Artboard ${input.artboardId} 离屏 CDP PNG 导出将在 Phase 5 启用。`,
-      `Phase 1 stub: Offscreen CDP PNG capture for ${input.artboardId} arrives in Phase 5.`,
-    )
-  })
-
-  ipcMain.handle(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, (_e, raw) => {
-    const input = parseOrThrow(CdpArtboardInputSchema, raw)
-    return {
-      artboardId: input.artboardId,
-      passed: true,
-      consoleErrors: 0,
-      overflowIssues: 0,
-      brokenImages: 0,
-      summary: 'Phase 1 mock CDP visual audit passed (offscreen WebContentsView CDP arrives in Phase 5).',
+  const resolveArtboardForCdp = (projectId: string, artboardId: string) => {
+    const project = workspaceStore.getProjectMeta(projectId)
+    if (!project) {
+      throw new Error(`${ERROR_CODES.NOT_FOUND}: Project ${projectId} not found`)
     }
+    const items = workspaceStore.listArtboards(projectId)
+    const found = items.find((item) => item.artboard.id === artboardId)
+    if (!found) {
+      throw new Error(
+        `${ERROR_CODES.NOT_FOUND}: Artboard ${artboardId} not found in project ${projectId}`,
+      )
+    }
+    if (previewServer.getRawHtml(projectId, artboardId) === null) {
+      syncPreviewForProject(workspaceStore, previewServer, projectId)
+    }
+    return {
+      previewPath: found.artboard.previewPath,
+      artifactTier: found.artboard.artifactTier,
+    }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.CDP_CAPTURE_PNG, async (_e, raw) => {
+    const input = parseOrThrow(CdpCapturePngInputSchema, raw)
+    const target = resolveArtboardForCdp(input.projectId, input.artboardId)
+    return await cdpEngine.capturePng({
+      ...input,
+      previewPath: target.previewPath,
+      artifactTier: target.artifactTier,
+    })
   })
 
-  ipcMain.handle(IPC_CHANNELS.CDP_INSPECT_COMPUTED_STYLES, (_e, raw) => {
-    parseOrThrow(CdpArtboardInputSchema, raw)
-    return makePhaseStub(
-      5,
-      'Phase 1 占位：CDP 计算样式采集将在 Phase 5 启用。',
-      'Phase 1 stub: CDP computed styles inspection arrives in Phase 5.',
-    )
+  ipcMain.handle(IPC_CHANNELS.CDP_RUN_VISUAL_AUDIT, async (_e, raw) => {
+    const input = parseOrThrow(CdpRunVisualAuditInputSchema, raw)
+    const target = resolveArtboardForCdp(input.projectId, input.artboardId)
+    const { audit } = await cdpEngine.runDeterministicAudit({
+      ...input,
+      previewPath: target.previewPath,
+      artifactTier: target.artifactTier,
+      captureScreenshot: false,
+    })
+    return audit
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CDP_INSPECT_COMPUTED_STYLES, async (_e, raw) => {
+    const input = parseOrThrow(CdpInspectComputedStylesInputSchema, raw)
+    const target = resolveArtboardForCdp(input.projectId, input.artboardId)
+    return await cdpEngine.inspectComputedStyles({
+      ...input,
+      previewPath: target.previewPath,
+      artifactTier: target.artifactTier,
+    })
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CDP_GET_DIAGNOSTICS, () => {
+    return cdpEngine.getDiagnosticsCounters()
   })
 }

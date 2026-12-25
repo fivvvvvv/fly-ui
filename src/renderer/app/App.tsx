@@ -47,6 +47,7 @@ export const App: React.FC = () => {
   const setActiveArtboardId = useProjectStore((s) => s.setActiveArtboardId)
 
   const filmstripArtboardId = useCanvasStore((s) => s.filmstripArtboardId)
+  const focusArtboardRequest = useCanvasStore((s) => s.focusArtboardRequest)
   const fitStage = useCanvasStore((s) => s.fitStage)
   const setTransform = useCanvasStore((s) => s.setTransform)
   const exitInteractMode = useCanvasStore((s) => s.exitInteractMode)
@@ -220,6 +221,13 @@ export const App: React.FC = () => {
     }
     return undefined
   }, [focusArtboard, lastIteratedArtboardId, lastIteratedSeq, layout])
+
+  // Focus target Artboard when requested from Run Trace Visual Audit issue locator
+  useEffect(() => {
+    if (!focusArtboardRequest || layout === 'focus') return undefined
+    const rafId = requestAnimationFrame(() => focusArtboard(focusArtboardRequest.artboardId))
+    return () => cancelAnimationFrame(rafId)
+  }, [focusArtboard, focusArtboardRequest, layout])
 
   // Re-fit when switching back to Canvas Stage unless explicitly jumping to a specific Artboard
   useEffect(() => {

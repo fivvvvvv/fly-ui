@@ -82,6 +82,7 @@ export const PrismaticComposer: React.FC = () => {
   const currentProject = useProjectStore((s) => s.currentProject)
   const installedSkills = useSettingsStore((s) => s.installedSkills)
   const cdpAuditEnabled = useSettingsStore((s) => s.preferences.cdpAuditEnabled)
+  const cdpAuditMaxRounds = useSettingsStore((s) => s.preferences.cdpAuditMaxRounds ?? 1)
   const companionVisible = useSettingsStore((s) => s.preferences.companionVisible)
   const companionSpecies = useSettingsStore((s) => s.preferences.companionSpecies)
   const platform = useSettingsStore((s) => s.runtime.platform)
@@ -449,7 +450,11 @@ export const PrismaticComposer: React.FC = () => {
                               </span>
                             </span>
                             <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
-                              {cdpAuditEnabled ? t('opt_audit_on') : t('opt_audit_off')}
+                              {cdpAuditEnabled
+                                ? cdpAuditMaxRounds === 0
+                                  ? t('opt_audit_readonly')
+                                  : t('opt_audit_rounds', { count: cdpAuditMaxRounds })
+                                : t('opt_audit_off')}
                             </span>
                           </div>
                           <div className="opt-row">
@@ -559,8 +564,21 @@ export const PrismaticComposer: React.FC = () => {
                     title={t('cdp_auto')}
                     aria-label={t('cdp_auto')}
                     onClick={async () => {
-                      await toggleCdpAudit()
-                      showToast(!cdpAuditEnabled ? t('toast_cdp_on') : t('toast_cdp_off'))
+                      const nextEnabled = !cdpAuditEnabled
+                      try {
+                        await toggleCdpAudit()
+                        showToast(
+                          nextEnabled
+                            ? cdpAuditMaxRounds === 0
+                              ? t('toast_cdp_on_readonly')
+                              : t('toast_cdp_on', { count: cdpAuditMaxRounds })
+                            : t('toast_cdp_off'),
+                        )
+                      } catch (err) {
+                        showToast(
+                          err instanceof Error ? err.message : t('setup_err_save_failed'),
+                        )
+                      }
                     }}
                   >
                     <Zap

@@ -10,8 +10,9 @@ import type {
   AgentRunTraceStatus,
   AgentStreamEvent,
   DesignBriefDraft,
+  VisualAuditSummary,
 } from '@shared/types/domain'
-import { truncateUtf8ToMaxBytes } from '../storage/projectWorkspaceStore'
+import { stripBase64FieldsDeep, truncateUtf8ToMaxBytes } from '../storage/projectWorkspaceStore'
 
 export class RunTraceRecorder {
   public readonly runId: string
@@ -33,6 +34,7 @@ export class RunTraceRecorder {
     preflightRetries: 0,
   }
   private retryPayload?: AgentRunRetryPayload
+  private visualAudits: VisualAuditSummary[] = []
   private readonly emit: (event: AgentStreamEvent) => void
 
   constructor(opts: {
@@ -86,6 +88,24 @@ export class RunTraceRecorder {
 
   getSteps(): AgentPhaseStep[] {
     return this.steps.map((s) => ({ ...s }))
+  }
+
+  upsertVisualAudit(summary: VisualAuditSummary): void {
+    const clean = stripBase64FieldsDeep(summary)
+    const idx = this.visualAudits.findIndex((item) => item.artboardId === clean.artboardId)
+    if (idx >= 0) {
+      this.visualAudits[idx] = clean
+    } else {
+      this.visualAudits.push(clean)
+    }
+  }
+
+  getVisualAudits(): VisualAuditSummary[] {
+    return this.visualAudits.map((item) => stripBase64FieldsDeep(item))
+  }
+
+  getPrimaryVisualAudit(): VisualAuditSummary | undefined {
+    return this.visualAudits[0] ? stripBase64FieldsDeep(this.visualAudits[0]) : undefined
   }
 
   getProgress(): AgentRunProgressMetrics {
@@ -154,6 +174,7 @@ export class RunTraceRecorder {
     messageEn: string,
     extra?: Partial<Omit<AgentStreamEvent, 'runId' | 'type' | 'message' | 'messageEn'>>,
   ): void {
+    const audits = this.getVisualAudits()
     this.emit({
       runId: this.runId,
       type: 'phase',
@@ -162,6 +183,7 @@ export class RunTraceRecorder {
       steps: this.getSteps(),
       progress: this.getProgress(),
       trace: this.snapshot('running'),
+      ...(audits.length > 0 ? { visualAudit: audits[0], visualAudits: audits } : {}),
       message,
       messageEn,
       ...extra,
@@ -173,6 +195,7 @@ export class RunTraceRecorder {
     messageEn: string,
     extra?: Partial<Omit<AgentStreamEvent, 'runId' | 'type' | 'message' | 'messageEn'>>,
   ): void {
+    const audits = this.getVisualAudits()
     this.emit({
       runId: this.runId,
       type: 'trace_update',
@@ -181,6 +204,7 @@ export class RunTraceRecorder {
       steps: this.getSteps(),
       progress: this.getProgress(),
       trace: this.snapshot('running'),
+      ...(audits.length > 0 ? { visualAudit: audits[0], visualAudits: audits } : {}),
       message,
       messageEn,
       ...extra,
@@ -221,6 +245,12 @@ export class RunTraceRecorder {
       ...(opts?.diagnostics ? { diagnostics: opts.diagnostics } : {}),
       ...(opts?.brief ? { brief: opts.brief } : {}),
       ...(isFinished && this.retryPayload ? { retryPayload: this.retryPayload } : {}),
+      ...(this.visualAudits.length > 0
+        ? {
+            visualAudit: this.getPrimaryVisualAudit(),
+            visualAudits: this.getVisualAudits(),
+          }
+        : {}),
     }
   }
 }

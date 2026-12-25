@@ -222,3 +222,26 @@ export function computeNonOverlappingVariantPosition(
       : Math.max(...existingArtboards.map((a) => a.y + (a.height || 520) + 96))
   return { x: baseColX, y: maxY }
 }
+
+/**
+ * Single source of truth determining whether an Artboard is eligible for
+ * offscreen CDP Visual Audit / Visual Self-Heal:
+ * - Excludes Mounted Repo read-only baselines (`repo-baseline` / `repo-baseline-*`);
+ * - Allows only `static` and `app-runtime` tiers (excludes `source-tree`);
+ * - When `previewPath` is provided, requires `/artboard/` managed preview routing.
+ */
+export function isVisualAuditEligibleArtboard(
+  artboard: Pick<Artboard, 'id' | 'artifactTier'> & { previewPath?: string },
+): boolean {
+  if (artboard.id === 'repo-baseline' || artboard.id.startsWith('repo-baseline-')) {
+    return false
+  }
+  const tier = artboard.artifactTier ?? 'static'
+  if (tier !== 'static' && tier !== 'app-runtime') {
+    return false
+  }
+  if (typeof artboard.previewPath === 'string' && !artboard.previewPath.startsWith('/artboard/')) {
+    return false
+  }
+  return true
+}

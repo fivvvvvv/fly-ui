@@ -1,3 +1,4 @@
+import type { ViewportPreset } from '@shared/constants/workbench'
 import type {
   DesignBriefDraft,
   PromptAttachmentInput,
@@ -72,6 +73,20 @@ export interface AgentRetryRunParams {
   routeId?: string
 }
 
+export interface AgentRunVisualAuditParams {
+  projectId: string
+  artboardId: string
+  viewportPreset?: ViewportPreset
+}
+
+export interface AgentRunVisualSelfHealParams {
+  projectId: string
+  artboardId: string
+  sourceRunId?: string
+  viewportPreset?: ViewportPreset
+  maxRounds?: number
+}
+
 export interface AgentRunResult {
   runId: string
   code?: string
@@ -90,4 +105,7 @@ export interface IAgentExecutionProvider {
   selectAreaForAI(params: AgentScopedEditParams): Promise<AgentRunResult>
   retryRun(params: AgentRetryRunParams): Promise<AgentRunResult>
   cancelRun(runId: string): boolean
+  waitForRunSettled?(runId: string, timeoutMs?: number): Promise<void>
+  runVisualAudit(params: AgentRunVisualAuditParams): Promise<AgentRunResult>
+  runVisualSelfHeal(params: AgentRunVisualSelfHealParams): Promise<AgentRunResult>
 }

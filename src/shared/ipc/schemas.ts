@@ -1,12 +1,15 @@
 import { z } from 'zod'
 import {
   APP_THEMES,
+  CDP_AUDIT_MAX_ROUNDS_LIMIT,
+  CDP_CAPTURE_MAX_HEIGHT,
   COMPANION_SPECIES,
   isHttpOrHttpsUrl,
   LOCALES,
   MODEL_PROVIDERS,
   MODEL_ROLE_SLOTS,
   SKILL_REGISTRIES,
+  VIEWPORT_PRESETS,
   WORKBENCH_LAYOUTS,
 } from '../constants/workbench'
 
@@ -235,6 +238,22 @@ export const GetSessionInputSchema = z.object({
   projectId: z.string().trim().min(1),
 })
 
+export const ViewportPresetSchema = z.enum(VIEWPORT_PRESETS)
+
+export const AgentRunVisualAuditInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  viewportPreset: ViewportPresetSchema.optional(),
+})
+
+export const AgentRunVisualSelfHealInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  sourceRunId: z.string().trim().min(1).optional(),
+  viewportPreset: ViewportPresetSchema.optional(),
+  maxRounds: z.number().int().min(1).max(CDP_AUDIT_MAX_ROUNDS_LIMIT).optional(),
+})
+
 export const CancelRunInputSchema = z.object({
   runId: z.string().trim().min(1),
 })
@@ -346,11 +365,39 @@ export const UpdateArtboardPositionInputSchema = z.object({
   y: z.number().finite(),
 })
 
-export const CdpArtboardInputSchema = z.object({
+export const CdpCapturePngInputSchema = z.object({
   projectId: z.string().trim().min(1),
   artboardId: z.string().trim().min(1),
+  viewportPreset: ViewportPresetSchema.optional(),
+  width: z.number().int().min(160).max(4096).optional(),
+  height: z.number().int().min(160).max(4096).optional(),
   scale: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
-  loc: z.string().optional(),
+  fullPage: z.boolean().optional(),
+  transparent: z.boolean().optional(),
+  loc: z.string().trim().min(1).max(500).optional(),
+  selector: z.string().trim().min(1).max(500).optional(),
+  maxHeight: z.number().int().min(160).max(CDP_CAPTURE_MAX_HEIGHT).optional(),
+})
+
+export const CdpRunVisualAuditInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  viewportPreset: ViewportPresetSchema.optional(),
+  width: z.number().int().min(160).max(4096).optional(),
+  height: z.number().int().min(160).max(4096).optional(),
+  timeoutMs: z.number().int().min(500).max(30_000).optional(),
+})
+
+export const CdpInspectComputedStylesInputSchema = z.object({
+  projectId: z.string().trim().min(1),
+  artboardId: z.string().trim().min(1),
+  viewportPreset: ViewportPresetSchema.optional(),
+  width: z.number().int().min(160).max(4096).optional(),
+  height: z.number().int().min(160).max(4096).optional(),
+  loc: z.string().trim().min(1).max(500).optional(),
+  selector: z.string().trim().min(1).max(500).optional(),
+  maxNodes: z.number().int().min(1).max(300).optional(),
+  properties: z.array(z.string().trim().min(1).max(80)).max(120).optional(),
 })
 
 export const AddMcpServerInputSchema = z.object({
@@ -421,6 +468,7 @@ export const SetPreferencesInputSchema = z.object({
   companionVisible: z.boolean().optional(),
   companionSpecies: z.enum(COMPANION_SPECIES).optional(),
   cdpAuditEnabled: z.boolean().optional(),
+  cdpAuditMaxRounds: z.number().int().min(0).max(CDP_AUDIT_MAX_ROUNDS_LIMIT).optional(),
   trustMode: z.boolean().optional(),
   fastSkip: z.boolean().optional(),
   pythonMirrorUrl: z

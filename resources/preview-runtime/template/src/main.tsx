@@ -15,6 +15,12 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error(
+      '[Fly-UI React ErrorBoundary]',
+      error.message || String(error),
+      error,
+      info.componentStack ?? '',
+    )
     window.dispatchEvent(
       new CustomEvent('app:render-error', {
         detail: {
@@ -31,6 +37,8 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
       return (
         <div
           role="alert"
+          data-fly-runtime-error="true"
+          data-fly-error-kind="react"
           className="min-h-screen flex items-center justify-center p-6 bg-slate-950 text-slate-100"
         >
           <div className="w-full max-w-lg rounded-xl border border-red-400/40 bg-slate-900 p-5 shadow-xl">

@@ -208,6 +208,21 @@ export function truncateUtf8ToMaxBytes(
   }
 }
 
+export function stripBase64FieldsDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripBase64FieldsDeep(item)) as unknown as T
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === 'dataBase64' || k === 'screenshotBase64') continue
+      out[k] = stripBase64FieldsDeep(v)
+    }
+    return out as T
+  }
+  return value
+}
+
 function sanitizeRunTraceForPersistence(trace: AgentRunTrace): AgentRunTrace {
   const rawThinking = typeof trace.thinking === 'string' ? trace.thinking : ''
   const rawBytes = Math.max(trace.thinkingBytes ?? 0, Buffer.byteLength(rawThinking, 'utf8'))
@@ -217,15 +232,20 @@ function sanitizeRunTraceForPersistence(trace: AgentRunTrace): AgentRunTrace {
     thinking: trimmed.text,
     thinkingBytes: rawBytes,
     ...(trimmed.truncated || trace.thinkingTruncated ? { thinkingTruncated: true } : {}),
+    ...(trace.visualAudit ? { visualAudit: stripBase64FieldsDeep(trace.visualAudit) } : {}),
+    ...(trace.visualAudits ? { visualAudits: stripBase64FieldsDeep(trace.visualAudits) } : {}),
   }
 }
 
 function sanitizeSessionForPersistence(session: DiskSessionJson): DiskSessionJson {
   return {
     ...session,
-    messages: session.messages.map((msg) =>
-      msg.runTrace ? { ...msg, runTrace: sanitizeRunTraceForPersistence(msg.runTrace) } : msg,
-    ),
+    messages: session.messages.map((msg) => ({
+      ...msg,
+      ...(msg.runTrace ? { runTrace: sanitizeRunTraceForPersistence(msg.runTrace) } : {}),
+      ...(msg.visualAudit ? { visualAudit: stripBase64FieldsDeep(msg.visualAudit) } : {}),
+      ...(msg.visualAudits ? { visualAudits: stripBase64FieldsDeep(msg.visualAudits) } : {}),
+    })),
   }
 }
 

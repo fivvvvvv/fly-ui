@@ -3,6 +3,8 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   type AppTheme,
+  CDP_AUDIT_DEFAULT_MAX_ROUNDS,
+  CDP_AUDIT_MAX_ROUNDS_LIMIT,
   type ModelProviderId,
   type ModelRoleSlot,
 } from '@shared/constants/workbench'
@@ -20,6 +22,14 @@ import { mergeProjectTokens } from '@shared/utils/workbenchMath'
 export interface AppDatabaseOptions {
   dbPath: string
   defaultTheme?: AppTheme
+}
+
+function clampCdpAuditMaxRounds(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return CDP_AUDIT_DEFAULT_MAX_ROUNDS
+  }
+  const rounded = Math.round(raw)
+  return Math.max(0, Math.min(CDP_AUDIT_MAX_ROUNDS_LIMIT, rounded))
 }
 
 interface ProjectRow {
@@ -223,6 +233,7 @@ export class AppDatabase {
         companionVisible: true,
         companionSpecies: 'swift',
         cdpAuditEnabled: true,
+        cdpAuditMaxRounds: CDP_AUDIT_DEFAULT_MAX_ROUNDS,
         trustMode: false,
         fastSkip: false,
       }
@@ -267,6 +278,7 @@ export class AppDatabase {
       companionVisible: parsed.companionVisible ?? true,
       companionSpecies: parsed.companionSpecies ?? 'swift',
       cdpAuditEnabled: parsed.cdpAuditEnabled ?? true,
+      cdpAuditMaxRounds: clampCdpAuditMaxRounds(parsed.cdpAuditMaxRounds),
       trustMode: parsed.trustMode ?? false,
       fastSkip: parsed.fastSkip ?? false,
       ...(trimmedMirror ? { pythonMirrorUrl: trimmedMirror } : {}),
@@ -278,6 +290,11 @@ export class AppDatabase {
     const next: AppPreferences = {
       ...current,
       ...patch,
+      cdpAuditMaxRounds: clampCdpAuditMaxRounds(
+        patch.cdpAuditMaxRounds !== undefined
+          ? patch.cdpAuditMaxRounds
+          : current.cdpAuditMaxRounds,
+      ),
     }
     if (patch.pythonMirrorUrl !== undefined) {
       const trimmedMirror = patch.pythonMirrorUrl.trim()

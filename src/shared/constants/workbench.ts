@@ -104,6 +104,35 @@ export const VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
   },
 }
 
+/**
+ * 离屏 CDP Engine 独立标准逻辑渲染视口（与 Canvas Stage 微缩卡片 VIEWPORT_SPECS 严格解耦）
+ */
+export const CDP_VIEWPORT_SPECS: Record<ViewportPreset, ViewportSpec> = {
+  desktop: {
+    id: 'desktop',
+    width: 1280,
+    height: 800,
+    label: { zh: '桌面 (1280×800)', en: 'Desktop (1280×800)' },
+  },
+  tablet: {
+    id: 'tablet',
+    width: 768,
+    height: 1024,
+    label: { zh: '平板 (768×1024)', en: 'Tablet (768×1024)' },
+  },
+  mobile: {
+    id: 'mobile',
+    width: 390,
+    height: 844,
+    label: { zh: '手机 (390×844)', en: 'Mobile (390×844)' },
+  },
+}
+
+export const CDP_CAPTURE_MAX_HEIGHT = 12_000
+export const CDP_AUDIT_MAX_HEIGHT = 4_000
+export const CDP_AUDIT_DEFAULT_MAX_ROUNDS = 1
+export const CDP_AUDIT_MAX_ROUNDS_LIMIT = 3
+
 export interface ProviderPresetMeta {
   id: ModelProviderId
   name: string
@@ -202,6 +231,13 @@ export const ERROR_CODES = {
   SECURITY_VIOLATION: 'FLY_SECURITY_VIOLATION',
   INVALID_SKILL: 'FLY_INVALID_SKILL',
   REGISTRY_ERROR: 'FLY_REGISTRY_ERROR',
+  CDP_UNAVAILABLE: 'CDP_UNAVAILABLE',
+  CDP_NODE_NOT_FOUND: 'NODE_NOT_FOUND',
+  CDP_ZERO_SIZE_NODE: 'ZERO_SIZE_NODE',
+  CDP_NAVIGATION_BLOCKED: 'CDP_NAVIGATION_BLOCKED',
+  CDP_TIMEOUT: 'CDP_TIMEOUT',
+  CDP_CAPTURE_FAILED: 'CDP_CAPTURE_FAILED',
+  RUN_IN_PROGRESS: 'RUN_IN_PROGRESS',
 } as const
 
 export const MAX_PERSISTED_THINKING_BYTES = 16 * 1024

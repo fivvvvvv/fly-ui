@@ -1,9 +1,11 @@
 import { create } from 'zustand'
-import type {
-  AppLocale,
-  AppTheme,
-  CompanionSpecies,
-  ModelProviderId,
+import {
+  type AppLocale,
+  type AppTheme,
+  CDP_AUDIT_DEFAULT_MAX_ROUNDS,
+  CDP_AUDIT_MAX_ROUNDS_LIMIT,
+  type CompanionSpecies,
+  type ModelProviderId,
 } from '@shared/constants/workbench'
 import type {
   AppPreferences,
@@ -38,6 +40,8 @@ interface SettingsState {
   toggleCompanionVisible: () => Promise<void>
   cycleCompanionSpecies: () => Promise<CompanionSpecies>
   setCompanionSpecies: (species: CompanionSpecies) => Promise<void>
+  setCdpAuditEnabled: (enabled: boolean) => Promise<void>
+  setCdpAuditMaxRounds: (rounds: number) => Promise<void>
   toggleCdpAudit: () => Promise<void>
   setTrustMode: (enabled: boolean) => Promise<void>
   setFastSkipPreference: (enabled: boolean) => Promise<void>
@@ -64,6 +68,7 @@ const DEFAULT_PREFERENCES: AppPreferences = {
   companionVisible: true,
   companionSpecies: 'swift',
   cdpAuditEnabled: true,
+  cdpAuditMaxRounds: CDP_AUDIT_DEFAULT_MAX_ROUNDS,
   trustMode: false,
   fastSkip: false,
 }
@@ -149,11 +154,33 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ preferences: updated })
   },
 
+  setCdpAuditEnabled: async (enabled) => {
+    const prev = get().preferences.cdpAuditEnabled
+    set((s) => ({ preferences: { ...s.preferences, cdpAuditEnabled: enabled } }))
+    try {
+      const updated = await window.flyApi.settings.setPreferences({ cdpAuditEnabled: enabled })
+      set({ preferences: updated })
+    } catch (err) {
+      set((s) => ({ preferences: { ...s.preferences, cdpAuditEnabled: prev } }))
+      throw err
+    }
+  },
+
+  setCdpAuditMaxRounds: async (rounds) => {
+    const prev = get().preferences.cdpAuditMaxRounds
+    const clamped = Math.min(CDP_AUDIT_MAX_ROUNDS_LIMIT, Math.max(0, Math.round(rounds)))
+    set((s) => ({ preferences: { ...s.preferences, cdpAuditMaxRounds: clamped } }))
+    try {
+      const updated = await window.flyApi.settings.setPreferences({ cdpAuditMaxRounds: clamped })
+      set({ preferences: updated })
+    } catch (err) {
+      set((s) => ({ preferences: { ...s.preferences, cdpAuditMaxRounds: prev } }))
+      throw err
+    }
+  },
+
   toggleCdpAudit: async () => {
-    const next = !get().preferences.cdpAuditEnabled
-    set((s) => ({ preferences: { ...s.preferences, cdpAuditEnabled: next } }))
-    const updated = await window.flyApi.settings.setPreferences({ cdpAuditEnabled: next })
-    set({ preferences: updated })
+    await get().setCdpAuditEnabled(!get().preferences.cdpAuditEnabled)
   },
 
   setTrustMode: async (enabled) => {

@@ -1,11 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Clock, GitFork, Play, RotateCw, Sparkles, Square, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  Clock,
+  GitFork,
+  Play,
+  RotateCw,
+  ScanEye,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react'
 import { VIEWPORT_SPECS } from '@shared/constants/workbench'
 import type { Artboard, IframeToParentMessage, PreviewRuntimeErrorPayload } from '@shared/types/domain'
 import { summarizeSelectedLocs } from '@shared/utils/marqueeSelection'
 import { buildApplyTokensPayload } from '@shared/utils/workbenchMath'
 import {
+  canRunManualVisualAudit,
   computeExpectedSkeletonCount,
   deriveComposerProgressText,
 } from '../../utils/runObservability'
@@ -783,6 +794,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     >
                       <RotateCw size={10} />
                       <span>{t('btn_reload_preview')}</span>
+                    </button>
+                  )}
+                  {canRunManualVisualAudit(ab) && (
+                    <button
+                      type="button"
+                      className="ab-btn"
+                      disabled={isGenerating}
+                      title={t('title_visual_audit')}
+                      onClick={() => {
+                        if (!currentProject || isGenerating) return
+                        void useAgentStore
+                          .getState()
+                          .runVisualAudit(currentProject.id, ab.id, viewportPreset)
+                      }}
+                      data-testid={`visual-audit-btn-${ab.id}`}
+                    >
+                      <ScanEye size={10} />
+                      <span>{t('btn_visual_audit')}</span>
                     </button>
                   )}
                   <button

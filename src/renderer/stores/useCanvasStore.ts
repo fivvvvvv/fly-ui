@@ -8,9 +8,15 @@ import type {
   PatchElementResult,
   SelectedElementInfo,
 } from '@shared/types/domain'
-import { postToAllArtboardIframes, postToArtboardIframe } from '../features/canvas/iframeRegistry'
+import {
+  getArtboardIframe,
+  getPreviewOrigin,
+  postToAllArtboardIframes,
+  postToArtboardIframe,
+} from '../features/canvas/iframeRegistry'
 import { useHistoryStore } from './useHistoryStore'
 import { useProjectStore } from './useProjectStore'
+import { useWorkbenchStore } from './useWorkbenchStore'
 
 export type { ElementPatchValues }
 
@@ -153,6 +159,7 @@ interface CanvasState {
   selectedElement: SelectedElementInfo | null
   marqueeSelection: MarqueeRegionSelection | null
   pendingSelectLocs: Record<string, string>
+  focusArtboardRequest: { artboardId: string; loc?: string; seq: number } | null
   inlineAiOpen: boolean
   filmstripArtboardId: string | null
   spacePressed: boolean
@@ -170,6 +177,7 @@ interface CanvasState {
   setSelectedElement: (el: SelectedElementInfo | null) => void
   setMarqueeSelection: (sel: MarqueeRegionSelection | null) => void
   setPendingSelectLoc: (artboardId: string, loc: string | null) => void
+  focusArtboardElement: (artboardId: string, loc?: string) => void
   bumpSourceRevision: (artboardId: string) => void
   clearArtboardLocCache: (artboardId?: string) => void
   clearArtboardTransientState: (artboardId: string) => void
@@ -198,6 +206,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   selectedElement: null,
   marqueeSelection: null,
   pendingSelectLocs: {},
+  focusArtboardRequest: null,
   inlineAiOpen: false,
   filmstripArtboardId: null,
   spacePressed: false,
@@ -304,6 +313,35 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       else delete next[artboardId]
       return { pendingSelectLocs: next }
     }),
+
+  focusArtboardElement: (artboardId, loc) => {
+    const wb = useWorkbenchStore.getState()
+    if (wb.layout === 'focus') {
+      wb.setLayout('dock', { skipAutoFit: true })
+    }
+    useProjectStore.getState().setActiveArtboardId(artboardId)
+    if (get().interactArtboardId) {
+      get().exitInteractMode()
+    }
+    if (get().canvasToolMode === 'marquee') {
+      get().setCanvasToolMode('select')
+    }
+    if (loc) {
+      if (getArtboardIframe(artboardId) && getPreviewOrigin()) {
+        get().setPendingSelectLoc(artboardId, null)
+        postToArtboardIframe(artboardId, { type: 'FLY_SELECT_LOC', loc })
+      } else {
+        get().setPendingSelectLoc(artboardId, loc)
+      }
+    }
+    set((s) => ({
+      focusArtboardRequest: {
+        artboardId,
+        ...(loc ? { loc } : {}),
+        seq: (s.focusArtboardRequest?.seq ?? 0) + 1,
+      },
+    }))
+  },
 
   bumpSourceRevision: (artboardId) =>
     set((s) => ({
